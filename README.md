@@ -22,6 +22,13 @@ python3.14 -m venv .venv
 python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
 ```
 
+Модели лиц и глаз (YuNet, MediaPipe FaceMesh — около 4 МБ) приложение исполняет само,
+на CPU через OpenCV; их нужно один раз скачать:
+
+```bash
+.venv/bin/photoranker fetch-models
+```
+
 ## Командная строка
 
 ```bash

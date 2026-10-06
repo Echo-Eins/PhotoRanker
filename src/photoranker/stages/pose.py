@@ -13,13 +13,13 @@ from typing import Any, ClassVar
 
 import numpy as np
 
-from photoranker.analysis.multiscale import Candidate, merge_multiscale
+from photoranker.analysis.multiscale import Candidate, merge_multiscale, model_size
 from photoranker.domain.geometry import Box, Rescale, Size
 from photoranker.domain.subjects import COCO17, Keypoints, Pose, Poses
 from photoranker.pipeline.models import LoadedModel, ModelSpec, ModelStage, RawPrediction
 from photoranker.pipeline.roles import POSES, Role
 from photoranker.pipeline.stage import PhotoContext
-from photoranker.stages.detection import model_size, predict_scales
+from photoranker.stages.detection import predict_scales
 
 
 def to_pose_candidates(

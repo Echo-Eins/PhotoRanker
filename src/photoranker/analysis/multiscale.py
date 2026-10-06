@@ -36,7 +36,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from photoranker.domain.geometry import Box, BoxMask
+from photoranker.domain.geometry import Box, BoxMask, Size
 from photoranker.domain.subjects import Keypoints
 
 SMALL_PX = 32
@@ -57,6 +57,12 @@ class Candidate[T]:
     mask: BoxMask | None
     keypoints: Keypoints | None
     value: T
+
+
+def model_size(box: Box, frame: Size, input_side: int) -> float:
+    """Длинная сторона рамки в пикселях входа модели, вписанного длинной стороной в
+    input_side. Ultralytics вписывает изображение ровно в imgsz (увеличивая и уменьшая)."""
+    return max(box.width, box.height) * input_side / frame.long_side
 
 
 def box_containment(a: Box, b: Box) -> float:

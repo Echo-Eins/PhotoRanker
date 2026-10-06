@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 import numpy.typing as npt
 
-from photoranker.analysis.multiscale import Candidate, merge_multiscale
+from photoranker.analysis.multiscale import Candidate, merge_multiscale, model_size
 from photoranker.domain.geometry import Box, BoxMask, Rescale, Size
 from photoranker.domain.subjects import Detection, Detections, SubjectCategory
 from photoranker.imaging.decode import resize_area
@@ -80,12 +80,6 @@ def to_detections(
         items.append(Detection(category_of(label), label, box, score, mask))
     items.sort(key=lambda d: d.score, reverse=True)
     return Detections(model_id, tuple(items))
-
-
-def model_size(box: Box, frame: Size, scale: int) -> float:
-    """Длинная сторона рамки в пикселях входа модели. Ultralytics вписывает изображение в
-    квадрат scale (увеличивая и уменьшая), так что масштаб — scale / длинная сторона кадра."""
-    return max(box.width, box.height) * scale / frame.long_side
 
 
 def predict_scales(

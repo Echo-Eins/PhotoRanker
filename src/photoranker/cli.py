@@ -17,6 +17,7 @@ from photoranker.analysis.sharpness import (
     frame_sharpness,
 )
 from photoranker.analysis.sharpness.render import render_overlay
+from photoranker.assets import FACE_ASSETS, AssetError, fetch, missing
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
 from photoranker.ingest import ingest_directory
@@ -99,13 +100,26 @@ def _model_runtime(args: argparse.Namespace) -> ModelRuntime | None:
 
 
 def cmd_analyze(args: argparse.Namespace) -> int:
+    if args.models_dir:
+        # стадии на CPU (лица) ищут файлы моделей сами — в том числе в рабочих процессах
+        os.environ["PHOTORANKER_MODELS_DIR"] = str(args.models_dir)
+    models_dir = args.models_dir or default_models_dir()
     with Catalog(args.library) as catalog:
         shoot = catalog.shoot_by_name(args.shoot)
         if shoot is None:
             print(f"нет съёмки {args.shoot!r}; сначала: photoranker ingest ПАПКА", file=sys.stderr)
             return 2
+        absent = missing(FACE_ASSETS, models_dir)
+        if absent:
+            print(
+                f"нет файлов моделей лиц в {models_dir} ({', '.join(a.name for a in absent)}): "
+                "пропускаю faces; скачать — photoranker fetch-models",
+                file=sys.stderr,
+            )
         pipeline = default_pipeline(
-            sharpness_max_megapixels=args.sharpness_mp, detection=not args.no_models
+            sharpness_max_megapixels=args.sharpness_mp,
+            detection=not args.no_models,
+            faces=not absent,
         )
         runtime = _model_runtime(args)
         roles: list[str] | None = args.role or None
@@ -137,6 +151,18 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     for scope, role, error in report.failures[:20]:
         print(f"  {scope} {role}: {error}")
     return 1 if report.failed else 0
+
+
+def cmd_fetch_models(args: argparse.Namespace) -> int:
+    models_dir = args.models_dir or default_models_dir()
+    try:
+        fetch(FACE_ASSETS, models_dir, force=args.force)
+    except (OSError, AssetError) as e:
+        print(f"не удалось: {e}", file=sys.stderr)
+        return 1
+    for asset in FACE_ASSETS:
+        print(f"  {asset.name}: {asset.source}; лицензия {asset.license}")
+    return 0
 
 
 def cmd_shoots(args: argparse.Namespace) -> int:
@@ -311,8 +337,19 @@ def main(argv: list[str] | None = None) -> int:
         "--models-dir", type=Path, help="каталог весов (по умолчанию ~/.cache/photoranker/models)"
     )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda или cuda:N")
-    p.add_argument("--no-models", action="store_true", help="без моделей: только CPU-стадии")
+    p.add_argument(
+        "--no-models", action="store_true", help="без процесса моделей (GPU): только CPU-стадии"
+    )
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser(
+        "fetch-models", help="скачать модели, которые приложение исполняет само (лица)"
+    )
+    p.add_argument(
+        "--models-dir", type=Path, help="каталог моделей (по умолчанию ~/.cache/photoranker/models)"
+    )
+    p.add_argument("--force", action="store_true", help="перекачать, даже если файлы на месте")
+    p.set_defaults(func=cmd_fetch_models)
 
     p = sub.add_parser("shoots", help="список съёмок")
     p.set_defaults(func=cmd_shoots)

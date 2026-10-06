@@ -1,0 +1,156 @@
+"""Геометрия сетки лица MediaPipe FaceMesh V2 (478 точек): кроп, рамка по точкам, веки.
+
+Чистые функции без моделей; модели исполняет stages/faces.py. Пред- и постобработка
+повторяют графы MediaPipe (face_landmarks_detector_graph.cc, face_blendshapes_graph.cc):
+- вход модели точек — квадрат 256×256 вокруг лица, повёрнутый так, чтобы линия глаз была
+  горизонтальной (карточка модели: крен не больше 8°), со стороной 1,5 размера лица;
+  значения — RGB в [0, 1];
+- выход — 478 точек в пикселях входа и логит присутствия лица;
+- рамка для уточняющего прохода строится по самим точкам: рамка всех точек по осям
+  кадра, крен — по линии 33 → 263, сторона — 1,5 большей стороны;
+- вход модели blendshapes — 146 точек (x, y) в пикселях кадра.
+
+Координаты — непрерывные, как во всём проекте: пиксель i занимает [i, i + 1).
+«Правый», «левый» — стороны самого человека; проверено на снимках: точки 33/133/468 у
+человека анфас лежат на снимке слева — это его правый глаз; eyeBlinkLeft закрывается при
+подмигивании левым глазом.
+"""
+
+import math
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+import numpy.typing as npt
+
+from photoranker.domain.geometry import Point, Size
+from photoranker.imaging.decode import RGB8, resize_area
+
+MESH_POINTS = 478
+MESH_INPUT = 256
+ROI_SCALE = 1.5
+IRIS_RIGHT, IRIS_LEFT = 468, 473
+NOSE_TIP = 1
+MOUTH_RIGHT, MOUTH_LEFT = 61, 291
+ROLL_LINE = (33, 263)  # по ним MediaPipe выравнивает лицо
+
+
+@dataclass(frozen=True, slots=True)
+class EyeIndices:
+    corners: tuple[int, int]
+    lids: tuple[tuple[int, int], tuple[int, int]]  # пары «верхнее веко — нижнее»
+    iris: int
+
+
+EYE_RIGHT = EyeIndices(corners=(33, 133), lids=((160, 144), (158, 153)), iris=IRIS_RIGHT)
+EYE_LEFT = EyeIndices(corners=(263, 362), lids=((385, 380), (387, 373)), iris=IRIS_LEFT)
+
+BLENDSHAPE_SUBSET = (
+    0, 1, 4, 5, 6, 7, 8, 10, 13, 14, 17, 21, 33, 37, 39, 40, 46, 52, 53, 54, 55, 58, 61, 63,
+    65, 66, 67, 70, 78, 80, 81, 82, 84, 87, 88, 91, 93, 95, 103, 105, 107, 109, 127, 132, 133,
+    136, 144, 145, 146, 148, 149, 150, 152, 153, 154, 155, 157, 158, 159, 160, 161, 162, 163,
+    168, 172, 173, 176, 178, 181, 185, 191, 195, 197, 234, 246, 249, 251, 263, 267, 269, 270,
+    276, 282, 283, 284, 285, 288, 291, 293, 295, 296, 297, 300, 308, 310, 311, 312, 314, 317,
+    318, 321, 323, 324, 332, 334, 336, 338, 356, 361, 362, 365, 373, 374, 375, 377, 378, 379,
+    380, 381, 382, 384, 385, 386, 387, 388, 389, 390, 397, 398, 400, 402, 405, 409, 415, 454,
+    466, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477,
+)  # fmt: skip
+BLENDSHAPE_NAMES = (
+    "_neutral", "browDownLeft", "browDownRight", "browInnerUp", "browOuterUpLeft",
+    "browOuterUpRight", "cheekPuff", "cheekSquintLeft", "cheekSquintRight", "eyeBlinkLeft",
+    "eyeBlinkRight", "eyeLookDownLeft", "eyeLookDownRight", "eyeLookInLeft", "eyeLookInRight",
+    "eyeLookOutLeft", "eyeLookOutRight", "eyeLookUpLeft", "eyeLookUpRight", "eyeSquintLeft",
+    "eyeSquintRight", "eyeWideLeft", "eyeWideRight", "jawForward", "jawLeft", "jawOpen",
+    "jawRight", "mouthClose", "mouthDimpleLeft", "mouthDimpleRight", "mouthFrownLeft",
+    "mouthFrownRight", "mouthFunnel", "mouthLeft", "mouthLowerDownLeft", "mouthLowerDownRight",
+    "mouthPressLeft", "mouthPressRight", "mouthPucker", "mouthRight", "mouthRollLower",
+    "mouthRollUpper", "mouthShrugLower", "mouthShrugUpper", "mouthSmileLeft", "mouthSmileRight",
+    "mouthStretchLeft", "mouthStretchRight", "mouthUpperDownLeft", "mouthUpperDownRight",
+    "noseSneerLeft", "noseSneerRight",
+)  # fmt: skip
+BLINK_RIGHT = BLENDSHAPE_NAMES.index("eyeBlinkRight")
+BLINK_LEFT = BLENDSHAPE_NAMES.index("eyeBlinkLeft")
+
+Affine = npt.NDArray[np.float64]  # (2, 3): непрерывные координаты кропа → кадра
+
+
+@dataclass(frozen=True, slots=True)
+class Roi:
+    """Повёрнутый квадрат в кадре: центр, сторона, угол (рад) оси x кропа к оси x кадра."""
+
+    center: Point
+    side: float
+    angle: float
+
+    def turned(self, radians: float) -> Roi:
+        return Roi(self.center, self.side, self.angle + radians)
+
+
+def roi_affine(roi: Roi, size: int) -> Affine:
+    """p = c + A·(u − size/2), A = (side/size)·R(angle)."""
+    ca, sa = math.cos(roi.angle), math.sin(roi.angle)
+    a = np.array([[ca, -sa], [sa, ca]]) * (roi.side / size)
+    t = np.array([roi.center.x, roi.center.y]) - a @ np.array([size / 2, size / 2])
+    return np.hstack([a, t[:, None]])
+
+
+def apply(affine: Affine, xy: npt.ArrayLike) -> npt.NDArray[np.float64]:
+    pts = np.asarray(xy, np.float64).reshape(-1, 2)
+    out: npt.NDArray[np.float64] = pts @ affine[:, :2].T + affine[:, 2]
+    return out
+
+
+def crop_roi(rgb: RGB8, roi: Roi, size: int = MESH_INPUT) -> tuple[RGB8, Affine]:
+    """Повёрнутый квадрат roi → изображение size×size и карта «кроп → кадр».
+
+    Сильное уменьшение (лицо в тысячи пикселей) сначала делается по площади — без
+    алиасинга; поворот и остаток масштаба — билинейно, как в MediaPipe. За краем кадра —
+    чёрное."""
+    affine = roi_affine(roi, size)
+    half = roi.side * math.sqrt(2) / 2 + 2
+    x0 = math.floor(roi.center.x - half)
+    y0 = math.floor(roi.center.y - half)
+    n = math.ceil(2 * half) + 1
+    window = np.zeros((n, n, 3), np.uint8)
+    h, w = rgb.shape[:2]
+    sx0, sy0, sx1, sy1 = max(0, x0), max(0, y0), min(w, x0 + n), min(h, y0 + n)
+    if sx1 > sx0 and sy1 > sy0:
+        window[sy0 - y0 : sy1 - y0, sx0 - x0 : sx1 - x0] = rgb[sy0:sy1, sx0:sx1]
+    m = max(1, min(n, round(n * size / roi.side)))
+    small = resize_area(window, Size(m, m))
+    k = m / n
+    # индекс выходного пикселя j → непрерывная u = j + 0.5 → кадр p → окно (p − x0)·k → индекс − 0.5
+    a = affine[:, :2] * k
+    t = (affine[:, 2] - np.array([x0, y0])) * k + a @ np.array([0.5, 0.5]) - 0.5
+    crop = cv2.warpAffine(
+        small,
+        np.hstack([a, t[:, None]]),
+        (size, size),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_CONSTANT,
+    )
+    return np.asarray(crop, np.uint8), affine
+
+
+def roi_from_landmarks(xy: npt.ArrayLike) -> Roi:
+    """Рамка для уточняющего прохода — как у MediaPipe при сопровождении лица: рамка
+    точек по осям кадра, крен по линии глаз 33 → 263, сторона — 1,5 большей стороны."""
+    pts = np.asarray(xy, np.float64).reshape(-1, 2)
+    lo, hi = pts.min(0), pts.max(0)
+    a, b = pts[ROLL_LINE[0]], pts[ROLL_LINE[1]]
+    angle = math.atan2(b[1] - a[1], b[0] - a[0])
+    center = (lo + hi) / 2
+    return Roi(Point(float(center[0]), float(center[1])), ROI_SCALE * float(max(hi - lo)), angle)
+
+
+def eye_width(xy: npt.ArrayLike, eye: EyeIndices) -> float:
+    pts = np.asarray(xy, np.float64).reshape(-1, 2)
+    return float(np.linalg.norm(pts[eye.corners[0]] - pts[eye.corners[1]]))
+
+
+def eye_aperture(xy: npt.ArrayLike, eye: EyeIndices) -> float:
+    """Просвет век / ширина глаза по двум парам точек век (EAR)."""
+    pts = np.asarray(xy, np.float64).reshape(-1, 2)
+    gaps = [float(np.linalg.norm(pts[u] - pts[d])) for u, d in eye.lids]
+    width = eye_width(pts, eye)
+    return 0.0 if width == 0 else sum(gaps) / (2 * width)

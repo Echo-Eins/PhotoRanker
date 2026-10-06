@@ -150,7 +150,7 @@ def test_68mp_through_pipeline(frame68: Path, tmp_path: Path) -> None:
     with Catalog(tmp_path / "library.db") as catalog:
         shoot, report = ingest_directory(catalog, shoot_dir, "big")
         assert report.added == 1
-        pipeline = default_pipeline(detection=False)  # 8 Мп по умолчанию; модели — отдельно
+        pipeline = default_pipeline(detection=False, faces=False)  # только карта: 8 Мп по умолчанию
         run = Runner(catalog, pipeline, workers=1).run(shoot)
         assert (run.computed, run.failed) == (1, 0)
         ((_, record),) = catalog.shoot_photos(shoot.id)

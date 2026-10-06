@@ -12,6 +12,7 @@
 подключается новой схемой точек и автоматически получает цели уровня «глаз».
 """
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import IntEnum, StrEnum
@@ -130,6 +131,13 @@ COCO17 = KeypointSchema(
 )
 """Поза человека в формате COCO (YOLO-pose, RTMPose, ViTPose)."""
 
+FACE5 = KeypointSchema(
+    "face5",
+    (_R.EYE_RIGHT, _R.EYE_LEFT, _R.NOSE, _R.MOUTH_RIGHT, _R.MOUTH_LEFT),
+)
+"""Пять точек лица в порядке YuNet: правый глаз, левый, кончик носа, правый и левый угол рта
+(стороны — самого человека)."""
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Keypoints:
@@ -236,18 +244,27 @@ class Poses:
 
 @dataclass(frozen=True, slots=True)
 class EyeObservation:
-    """Глаз: где он и открыт ли. Источник — точки лица (люди) или позы (животные)."""
+    """Глаз: где он и открыт ли. Источник — точки лица (люди) или позы (животные).
+
+    Открытость меряется двумя независимыми способами, потому что ни один не надёжен один
+    (замер 2026-10-07): модель недооценивает подмигивание (закрытый глаз — 0,3–0,4 вместо
+    ~0,6), а геометрия век путается в очках и при опущенном взгляде. Порог «закрыт» —
+    дело находок, по разметке; здесь — только измерения.
+    """
 
     center: Point
     radius: float  # характерный радиус области глаза, пиксели канонического кадра
-    openness: float | None  # 0 — закрыт, 1 — открыт; None — не оценивалось
+    openness: float | None  # оценка модели: 0 — закрыт, 1 — открыт; None — не оценивалось
     confidence: float
+    aperture: float | None = None  # просвет век / ширина глаза (≈0,3 открыт, <0,15 закрыт)
 
     def __post_init__(self) -> None:
         if self.radius <= 0:
             raise ValueError("радиус глаза должен быть положительным")
         if self.openness is not None:
             _check_unit("openness", self.openness)
+        if self.aperture is not None and not (math.isfinite(self.aperture) and self.aperture >= 0):
+            raise ValueError(f"aperture должен быть конечным и неотрицательным: {self.aperture}")
         _check_unit("confidence", self.confidence)
 
     def region(self) -> Region:

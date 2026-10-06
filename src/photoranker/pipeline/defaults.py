@@ -4,6 +4,7 @@ from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
 from photoranker.pipeline.pipeline import AnyStage, Pipeline
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.faces import FaceStage
+from photoranker.stages.focus import FocusStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.probes import FaceProbeStage
 from photoranker.stages.sharpness import SharpnessMapStage
@@ -22,5 +23,5 @@ def default_pipeline(
     if detection:
         stages += [YoloDetectionStage(), YoloPoseStage()]
     if detection and faces:
-        stages.append(SubjectsStage())
+        stages += [SubjectsStage(), FocusStage()]
     return Pipeline(tuple(stages))

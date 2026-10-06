@@ -161,13 +161,32 @@ class FaceProbes:
 
 @dataclass(frozen=True, slots=True)
 class TargetSharpness:
+    """Резкость цели фокуса. σ краёв — в пикселях карты, по которой мерили: scale — пикселей
+    карты на пиксель кадра (у карты кадра 8 Мп для 24-Мп кадра — 0,58; у пробы — 1, у
+    уменьшенной пробы меньше). log_ratio от разрешения зависит, и между картами разного
+    масштаба его не сравнивают."""
+
     target: FocusTarget
     sharpness: RegionSharpness
+    scale: float
+    probe: bool  # мерили по пробе в полном разрешении, а не по карте кадра
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.scale) and self.scale > 0):
+            raise ValueError(f"масштаб должен быть положительным: {self.scale}")
+
+    @property
+    def edge_sigma_frame(self) -> float | None:
+        """σ краёв в пикселях кадра — сравнима между пробой и картой кадра."""
+        sigma = self.sharpness.edge_sigma
+        return None if sigma is None else sigma / self.scale
 
 
 @dataclass(frozen=True, slots=True)
 class FocusReport:
-    """Резкость всех целей фокуса кадра и кадра целиком. Какая цель главная, решается по серии."""
+    """Резкость всех целей фокуса кадра и кадра целиком (frame — по карте кадра; среди
+    targets цели уровня FRAME нет, чтобы не дублировать). Какая цель главная, решается по
+    серии."""
 
     frame: RegionSharpness
     targets: tuple[TargetSharpness, ...]

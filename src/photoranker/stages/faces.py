@@ -23,7 +23,9 @@
 поворотах и закрытых волосами лицах, где кроп эталона строит его собственный детектор.
 
 Лицо, которое сетка не признала, остаётся, только если YuNet уверен (≥ confirmed_score):
-у слабых находок без подтверждения это чаще шея или профиль без видимых глаз. Лица мельче
+у слабых находок без подтверждения это чаще шея или профиль без видимых глаз. Признание
+сеткой тоже не безусловно: на затылке обе модели «видят» лицо, но неуверенно — см.
+sure_logit и backed_score. Лица мельче
 mesh_min_face сетку не проходят — остаются по детектору, глаза без оценки открытости.
 """
 
@@ -208,6 +210,12 @@ class FaceStage(PhotoStage[Faces]):
     mesh_min_face: float = 40.0  # px канонического кадра; мельче — без сетки
     presence: float = 0.5  # порог присутствия лица по сетке (как min_face_presence в MediaPipe)
     quick_logit: float = 8.0  # первый проход настолько уверен — другие повороты не нужны
+    # Лицо принимается, если сетка уверена (логит ≥ sure_logit) или детектор уверен хотя бы
+    # на backed_score. Затылок ребёнка: YuNet 0,61–0,62 и логит 4,0–4,9 — обе модели «видят»
+    # лицо; настоящие лица в листве и в ладонях — 0,87 / 6,3 и 0,77 / 3,7; остальные
+    # настоящие — логит 11,9–23,6 (замер 2026-10-07, ~25 лиц; уточнить по разметке).
+    sure_logit: float = 8.0
+    backed_score: float = 0.75
     max_refine: int = 4  # уточняющих проходов не больше
     converged_shift: float = 0.01  # сдвиг точек за проход, доля межзрачкового: сошлось
 
@@ -289,7 +297,7 @@ class FaceStage(PhotoStage[Faces]):
             det.box.center, ROI_SCALE * size, math.atan2(left[1] - right[1], left[0] - right[0])
         )
         mesh = self._mesh(models, rgb, roi)
-        if mesh is None:
+        if mesh is None or (mesh.logit < self.sure_logit and det.score < self.backed_score):
             return detector_face(det) if det.score >= self.confirmed_score else None
         blink_right, blink_left = models.blink(mesh.xy)
         xy = mesh.xy

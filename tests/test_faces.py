@@ -66,6 +66,7 @@ class TrueFace:
     yunet_roll: float | None = None  # какой крен «видит» детектор (у лежащих лиц — неверный)
     box_offset: float = 0.0  # насколько рамка детектора сдвинута от лица, доля размера
     is_face: bool = True  # False — ложная находка детектора
+    logit_cap: float = 99.0  # сетка уверена не больше этого (затылок, лицо в листве)
 
     def points(self, roll: float, center: np.ndarray) -> np.ndarray:
         out: np.ndarray = TEMPLATE * self.size @ rot(roll).T + center
@@ -104,8 +105,7 @@ class FakeFaceModels:
         d_center = math.dist((roi.center.x, roi.center.y), f.center) / f.size
         d_side = abs(math.log(roi.side / (1.5 * f.size)))
         logit = 20 - 25 * abs(d_angle) / (math.pi / 2) - 30 * d_center - 10 * d_side
-        if not f.is_face:
-            logit = -10.0
+        logit = min(logit, f.logit_cap) if f.is_face else -10.0
         # из неточного кропа сетка сдвигается к лицу лишь частично; при неверной ориентации
         # натягивает «стоящее» лицо на кроп
         center = np.array(f.center) + 0.4 * (np.array([roi.center.x, roi.center.y]) - f.center)
@@ -198,6 +198,17 @@ def test_unconfirmed_detections(monkeypatch: pytest.MonkeyPatch) -> None:
     assert face.score == pytest.approx(0.95)
     assert face.eye_right is not None and face.eye_right.openness is None
     assert face.eye_right.aperture is None and face.eye_right.confidence == pytest.approx(0.95)
+
+
+def test_doubtful_faces(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сетка признала, но неуверенно: решает уверенность детектора (замеры — в FaceStage)."""
+    back_of_head = TrueFace((500.0, 500.0), 300.0, score=0.62, logit_cap=4.9)
+    in_hands = TrueFace((1700.0, 800.0), 300.0, score=0.77, logit_cap=3.7)
+    out, _ = run(monkeypatch, [back_of_head, in_hands])
+    assert len(out.items) == 1
+    kept = out.items[0]
+    assert kept.score == pytest.approx(0.77) and kept.eye_left is not None
+    assert kept.eye_left.openness is not None  # по сетке
 
 
 def test_small_face_by_detector_only(monkeypatch: pytest.MonkeyPatch) -> None:

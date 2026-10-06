@@ -57,6 +57,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]  # кириллица в строках 
 extend-immutable-calls = [
     "photoranker.analysis.sharpness.SharpnessParams",
     "photoranker.analysis.sharpness.params.SharpnessParams",
+    "photoranker.analysis.subjects.MatchParams",
 ]
 
 [tool.mypy]

@@ -6,6 +6,7 @@ from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.sharpness import SharpnessMapStage
+from photoranker.stages.subjects import SubjectsStage
 
 
 def default_pipeline(
@@ -19,4 +20,6 @@ def default_pipeline(
         stages.append(FaceStage())
     if detection:
         stages += [YoloDetectionStage(), YoloPoseStage()]
+    if detection and faces:
+        stages.append(SubjectsStage())
     return Pipeline(tuple(stages))

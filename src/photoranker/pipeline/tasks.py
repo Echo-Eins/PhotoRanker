@@ -1,0 +1,61 @@
+"""Задачи исполнителей: что посчитать для кадра и что получилось. Общие для пула процессов
+(CPU-стадии) и исполнителя моделей (GPU-стадии)."""
+
+import traceback
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from photoranker.domain.photo import PhotoId, PhotoRecord
+from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.roles import Role
+from photoranker.storage.catalog import Catalog, photo_scope
+from photoranker.storage.codec import Encoded, decode
+
+
+class MissingArtifactError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoTask:
+    record: PhotoRecord
+    path: str
+    roles: tuple[str, ...]  # в порядке исполнения
+
+
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    role: str
+    status: Literal["ok", "error", "skipped"]
+    payload: Encoded | None
+    error: str | None
+    elapsed_s: float
+
+
+@dataclass(frozen=True, slots=True)
+class TaskResult:
+    photo: PhotoId
+    results: tuple[StageResult, ...]
+
+
+def describe_error(exc: BaseException) -> str:
+    frames = traceback.extract_tb(exc.__traceback__)[-3:]
+    where = " ← ".join(f"{Path(f.filename).name}:{f.lineno}" for f in reversed(frames))
+    return f"{type(exc).__name__}: {exc}" + (f" [{where}]" if where else "")
+
+
+def artifact_loader(
+    catalog: Catalog, pipeline: Pipeline, record: PhotoRecord
+) -> Callable[[Role[Any]], object]:
+    """Загрузчик готовых результатов других стадий для кадра (из каталога)."""
+    scope = photo_scope(record.id)
+
+    def load(role: Role[Any]) -> object:
+        stored = catalog.artifact(scope, role.name, pipeline.fingerprint(role))
+        if stored is None or stored.payload is None:
+            raise MissingArtifactError(f"нет готового результата {role.name!r} для {scope}")
+        return decode(role.output, stored.payload)
+
+    return load

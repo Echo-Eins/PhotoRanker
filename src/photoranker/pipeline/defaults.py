@@ -1,11 +1,17 @@
 """Конвейер по умолчанию. Новые стадии добавляются сюда по мере появления."""
 
 from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
-from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.pipeline import AnyStage, Pipeline
+from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.sharpness import SharpnessMapStage
 
 
 def default_pipeline(
-    *, sharpness_max_megapixels: float | None = DEFAULT_MAX_MEGAPIXELS
+    *,
+    sharpness_max_megapixels: float | None = DEFAULT_MAX_MEGAPIXELS,
+    detection: bool = True,
 ) -> Pipeline:
-    return Pipeline((SharpnessMapStage(max_megapixels=sharpness_max_megapixels),))
+    stages: list[AnyStage] = [SharpnessMapStage(max_megapixels=sharpness_max_megapixels)]
+    if detection:
+        stages.append(YoloDetectionStage())
+    return Pipeline(tuple(stages))

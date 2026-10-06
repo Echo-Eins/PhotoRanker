@@ -1,0 +1,259 @@
+"""Процесс моделей: держит модели загруженными и считает пачки изображений.
+
+Запускается приложением в отдельном интерпретаторе со своей средой (torch, ultralytics),
+см. photoranker.pipeline.models. Сеть не нужна и не используется: YOLO_OFFLINE=1 (заодно
+выключает аналитику ultralytics), YOLO_AUTOINSTALL=false — никаких установок пакетов
+на лету; веса — только из локального файла.
+
+Канал: команды приходят в stdin, ответы уходят в исходный stdout. Сам stdout процесса
+перенаправлен в stderr, чтобы печать библиотек не испортила протокол.
+
+Команды (поле "op"):
+    hello                      версии и устройство
+    load {backend, weights, task, device, half}      → {model, model_id, device, names}
+    predict {model, imgsz, conf, iou, max_det} + изображения RGB uint8 → результаты
+    shutdown
+Ошибка — {"ok": false, "error": текст, "oom": нехватка видеопамяти}.
+
+Модуль совместим с Python 3.12 и не зависит от photoranker.
+"""
+
+import faulthandler
+import hashlib
+import os
+import signal
+import sys
+import traceback
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from photoranker_models.protocol import read_message, write_message
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _empty_result() -> list[np.ndarray]:
+    return [
+        np.zeros((0, 4), np.float32),
+        np.zeros(0, np.float32),
+        np.zeros(0, np.int32),
+        np.zeros((0, 2), np.float32),
+        np.zeros(1, np.int32),
+        np.zeros((0, 0, 3), np.float32),
+    ]
+
+
+class FakeBackend:
+    """Модель без torch — для тестов исполнителя: находит «человека» в центральной четверти
+    кадра. Управление поведением — через параметры загрузки: fail_marker — изображение,
+    у которого первый пиксель равен этому значению, вызывает ошибку; oom_above — пачка
+    больше этого размера изображает нехватку видеопамяти; die_on_call — процесс
+    завершается на этом по счёту вызове."""
+
+    def __init__(self, options: dict[str, Any]) -> None:
+        self.names = {0: "person", 15: "cat", 41: "cup"}
+        self.fail_marker = options.get("fail_marker")
+        self.oom_above = options.get("oom_above")
+        self.die_on_call = options.get("die_on_call")  # имитация падения процесса
+        self.model_id = "fake@0"
+        self.device = "cpu"
+        self.calls: list[int] = []
+
+    def predict(self, images: list[np.ndarray], options: dict[str, Any]) -> list[list[np.ndarray]]:
+        self.calls.append(len(images))
+        if self.die_on_call is not None and len(self.calls) == self.die_on_call:
+            os._exit(3)
+        if self.oom_above is not None and len(images) > self.oom_above:
+            raise MemoryError("CUDA out of memory (имитация)")
+        out = []
+        for img in images:
+            if self.fail_marker is not None and int(img[0, 0, 0]) == self.fail_marker:
+                raise ValueError("имитация ошибки модели")
+            h, w = img.shape[:2]
+            box = np.array([[w / 4, h / 4, 3 * w / 4, 3 * h / 4]], np.float32)
+            poly = np.array(
+                [[w / 2, h / 4], [3 * w / 4, h / 2], [w / 2, 3 * h / 4], [w / 4, h / 2]], np.float32
+            )
+            keypoints = np.zeros((1, 17, 3), np.float32)
+            keypoints[0, :, 0], keypoints[0, :, 1], keypoints[0, :, 2] = w / 2, h / 2, 0.9
+            out.append(
+                [
+                    box,
+                    np.array([0.9], np.float32),
+                    np.array([0], np.int32),
+                    poly,
+                    np.array([0, 4], np.int32),
+                    keypoints,
+                ]
+            )
+        return out
+
+
+class UltralyticsBackend:
+    def __init__(self, options: dict[str, Any]) -> None:
+        import torch
+        from ultralytics import YOLO
+
+        weights = Path(options["weights"])
+        if not weights.is_file():
+            raise FileNotFoundError(f"нет файла весов {weights}")
+        requested = options.get("device", "auto")
+        self.device = (
+            ("cuda:0" if torch.cuda.is_available() else "cpu") if requested == "auto" else requested
+        )
+        self.half = bool(options.get("half", True)) and self.device.startswith("cuda")
+        self.task = options.get("task")
+        self.model = YOLO(str(weights), task=self.task)
+        self.names = {int(k): str(v) for k, v in self.model.names.items()}
+        self.model_id = f"{weights.name}@{_sha256(weights)[:16]}"
+
+    def predict(self, images: list[np.ndarray], options: dict[str, Any]) -> list[list[np.ndarray]]:
+        # Ultralytics считает numpy-изображения BGR (соглашение OpenCV); приходят RGB.
+        bgr = [np.ascontiguousarray(img[:, :, ::-1]) for img in images]
+        results = self.model.predict(
+            bgr,
+            imgsz=int(options["imgsz"]),
+            conf=float(options["conf"]),
+            iou=float(options["iou"]),
+            max_det=int(options["max_det"]),
+            device=self.device,
+            half=self.half,
+            batch=len(bgr),
+            verbose=False,
+            save=False,
+        )
+        out = []
+        for r in results:
+            n = 0 if r.boxes is None else len(r.boxes)
+            if n == 0:
+                out.append(_empty_result())
+                continue
+            boxes = r.boxes.xyxy.float().cpu().numpy().astype(np.float32)
+            conf = r.boxes.conf.float().cpu().numpy().astype(np.float32)
+            cls = r.boxes.cls.cpu().numpy().astype(np.int32)
+            polygons = (
+                list(r.masks.xy) if r.masks is not None else [np.zeros((0, 2), np.float32)] * n
+            )
+            offsets = np.zeros(n + 1, np.int32)
+            offsets[1:] = np.cumsum([len(p) for p in polygons])
+            flat = (
+                np.concatenate([np.asarray(p, np.float32).reshape(-1, 2) for p in polygons])
+                if offsets[-1]
+                else np.zeros((0, 2), np.float32)
+            )
+            keypoints = (
+                r.keypoints.data.float().cpu().numpy().astype(np.float32)
+                if r.keypoints is not None
+                else np.zeros((0, 0, 3), np.float32)
+            )
+            out.append([boxes, conf, cls, flat, offsets, keypoints])
+        return out
+
+
+def _is_oom(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    return "out of memory" in text or isinstance(exc, MemoryError)
+
+
+def serve(inp: Any, out: Any) -> None:
+    models: dict[str, Any] = {}
+    while True:
+        try:
+            request, arrays = read_message(inp)
+        except EOFError:
+            return
+        op = request.get("op")
+        try:
+            if op == "hello":
+                info: dict[str, Any] = {
+                    "ok": True,
+                    "python": sys.version.split()[0],
+                    "pid": os.getpid(),
+                }
+                try:
+                    import torch
+
+                    info.update(
+                        torch=torch.__version__,
+                        cuda=torch.cuda.is_available(),
+                        gpu=torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+                    )
+                except ImportError:
+                    info.update(torch=None, cuda=False, gpu=None)
+                write_message(out, info)
+            elif op == "load":
+                backend = request["backend"]
+                key = request["key"]
+                if key not in models:
+                    models[key] = (
+                        FakeBackend(request) if backend == "fake" else UltralyticsBackend(request)
+                    )
+                m = models[key]
+                write_message(
+                    out,
+                    {
+                        "ok": True,
+                        "model_id": m.model_id,
+                        "device": m.device,
+                        "names": {str(k): v for k, v in m.names.items()},
+                    },
+                )
+            elif op == "predict":
+                m = models[request["key"]]
+                results = m.predict(arrays, request)
+                flat: list[np.ndarray] = [a for per_image in results for a in per_image]
+                write_message(out, {"ok": True, "count": len(results), "per_image": 6}, flat)
+            elif op == "stats":
+                write_message(
+                    out,
+                    {"ok": True, "calls": {k: getattr(m, "calls", []) for k, m in models.items()}},
+                )
+            elif op == "shutdown":
+                write_message(out, {"ok": True})
+                return
+            else:
+                write_message(
+                    out, {"ok": False, "error": f"неизвестная команда {op!r}", "oom": False}
+                )
+        except Exception as exc:  # ошибка одной команды не роняет процесс
+            oom = _is_oom(exc)
+            if oom:
+                try:
+                    import torch
+
+                    torch.cuda.empty_cache()
+                except Exception:
+                    pass
+            write_message(
+                out,
+                {
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}",
+                    "oom": oom,
+                    "trace": traceback.format_exc(limit=4),
+                },
+            )
+
+
+def main() -> None:
+    # Диагностика зависаний: kill -USR1 <pid> — стеки всех потоков в журнал процесса.
+    faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+    os.environ.setdefault("YOLO_OFFLINE", "1")
+    os.environ.setdefault("YOLO_AUTOINSTALL", "false")
+    os.environ.setdefault("YOLO_VERBOSE", "false")
+    protocol_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())  # печать библиотек — в stderr
+    protocol_in = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)
+    serve(protocol_in, protocol_out)
+
+
+if __name__ == "__main__":
+    main()

@@ -6,7 +6,7 @@ from typing import Any, cast
 
 from photoranker.domain.geometry import Rescale
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
-from photoranker.imaging.decode import RGB8, Gray32, load_rgb, luminance, resize_area
+from photoranker.imaging.decode import RGB8, Gray32, load_rgb, load_working, luminance, resize_area
 from photoranker.pipeline.roles import Role
 from photoranker.pipeline.stage import WorkingImage
 
@@ -52,11 +52,21 @@ class LocalPhotoContext:
         return self._lum
 
     def working(self, max_side: int) -> WorkingImage:
+        """Уменьшенная копия. Если полное изображение ещё не декодировано, копия берётся
+        быстрым уменьшенным декодированием и полное не трогается (load_working)."""
         if max_side not in self._working:
             size = self._record.size.fit_within(max_side)
-            self._working[max_side] = WorkingImage(
-                resize_area(self.rgb(), size), Rescale(size, self._record.size)
-            )
+            if self._rgb is not None:
+                rgb = resize_area(self._rgb, size)
+            else:
+                rgb = load_working(
+                    self._path, self._record.orientation, self._record.stored_size, max_side
+                )
+                if rgb.shape[:2] != (size.height, size.width):
+                    raise FileChangedError(
+                        f"{self._path}: размер не совпадает с каталогом; повторите импорт съёмки"
+                    )
+            self._working[max_side] = WorkingImage(rgb, Rescale(size, self._record.size))
         return self._working[max_side]
 
     def provide(self, role: Role[Any], value: object) -> None:

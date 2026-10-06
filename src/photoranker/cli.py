@@ -25,7 +25,15 @@ from photoranker.labels.check import check_labels
 from photoranker.labels.csvio import read_labels, template_rows, write_rows
 from photoranker.labels.model import RULES_VERSION, Issue
 from photoranker.pipeline.defaults import default_pipeline
+from photoranker.pipeline.models import (
+    ModelRuntime,
+    ModelsUnavailableError,
+    WorkerDiedError,
+    default_model_python,
+    default_models_dir,
+)
 from photoranker.pipeline.runner import Runner, default_workers
+from photoranker.pipeline.stage import Resource
 from photoranker.storage.catalog import Catalog
 
 
@@ -79,24 +87,52 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 1 if report.failed else 0
 
 
+def _model_runtime(args: argparse.Namespace) -> ModelRuntime | None:
+    if args.no_models:
+        return None
+    python = args.model_python or default_model_python()
+    if python is None:
+        return None
+    return ModelRuntime(
+        python=python, models_dir=args.models_dir or default_models_dir(), device=args.device
+    )
+
+
 def cmd_analyze(args: argparse.Namespace) -> int:
     with Catalog(args.library) as catalog:
         shoot = catalog.shoot_by_name(args.shoot)
         if shoot is None:
             print(f"нет съёмки {args.shoot!r}; сначала: photoranker ingest ПАПКА", file=sys.stderr)
             return 2
-        pipeline = default_pipeline(sharpness_max_megapixels=args.sharpness_mp)
-        runner = Runner(catalog, pipeline, workers=args.workers)
-        report = runner.run(
-            shoot,
-            args.role or None,
-            force=args.force,
-            retry_failed=args.retry_failed,
-            progress=_progress("анализ"),
+        pipeline = default_pipeline(
+            sharpness_max_megapixels=args.sharpness_mp, detection=not args.no_models
         )
+        runtime = _model_runtime(args)
+        roles: list[str] | None = args.role or None
+        model_roles = [s.provides.name for s in pipeline.order if s.resource is Resource.GPU]
+        if runtime is None and model_roles and roles is None:
+            roles = [s.provides.name for s in pipeline.order if s.resource is not Resource.GPU]
+            print(
+                "среда моделей не найдена (.venv-models или $PHOTORANKER_MODEL_PYTHON): "
+                f"пропускаю {', '.join(model_roles)}; настройка — docs/MODELS.md",
+                file=sys.stderr,
+            )
+        runner = Runner(catalog, pipeline, workers=args.workers, models=runtime)
+        try:
+            report = runner.run(
+                shoot,
+                roles,
+                force=args.force,
+                retry_failed=args.retry_failed,
+                progress=_progress("анализ"),
+            )
+        except (ModelsUnavailableError, WorkerDiedError) as e:
+            print(f"модели: {e}", file=sys.stderr)
+            return 2
+    device = f", модели на {report.model_device}" if report.model_device else ""
     print(
         f"посчитано {report.computed}, из кэша {report.cached}, ошибок {report.failed}, "
-        f"пропущено {report.skipped}, {report.elapsed_s:.1f} с"
+        f"пропущено {report.skipped}, {report.elapsed_s:.1f} с{device}"
     )
     for scope, role, error in report.failures[:20]:
         print(f"  {scope} {role}: {error}")
@@ -266,6 +302,16 @@ def main(argv: list[str] | None = None) -> int:
         help="разрешение карты резкости: мегапиксели (любое число) или full "
         f"(по умолчанию {DEFAULT_MAX_MEGAPIXELS:g})",
     )
+    p.add_argument(
+        "--model-python",
+        type=Path,
+        help="интерпретатор среды моделей ($PHOTORANKER_MODEL_PYTHON или .venv-models)",
+    )
+    p.add_argument(
+        "--models-dir", type=Path, help="каталог весов (по умолчанию ~/.cache/photoranker/models)"
+    )
+    p.add_argument("--device", default="auto", help="auto, cpu, cuda или cuda:N")
+    p.add_argument("--no-models", action="store_true", help="без моделей: только CPU-стадии")
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser("shoots", help="список съёмок")

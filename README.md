@@ -15,6 +15,13 @@ python3.14 -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 ```
 
+Нейросети считаются в отдельном процессе со своей средой (torch можно взять из
+существующего venv, ничего не скачивая), см. [docs/MODELS.md](docs/MODELS.md):
+
+```bash
+python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
+```
+
 ## Командная строка
 
 ```bash
@@ -57,6 +64,8 @@ src/photoranker/
   labels/      разметка: формат, шаблон, проверка, согласие разметчиков
   eval/        метрики — общие для согласия людей и оценки системы
   web/         локальный веб-интерфейс: страница разметки (FastAPI + страница без сборки)
+src/photoranker_models/   процесс моделей (Python 3.12, torch, ultralytics), без зависимостей от photoranker
+tools/models_env.py       настройка среды моделей и весов
   ingest.py    импорт съёмки
   cli.py       командная строка
 tests/         калибровка приборов на эталонах и свойства на реальных фото

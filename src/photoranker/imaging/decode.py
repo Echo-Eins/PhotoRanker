@@ -127,6 +127,42 @@ def luminance(rgb: RGB8, *, strip_rows: int = 1024) -> Gray32:
     return out
 
 
+_REDUCED_FLAGS = {
+    1: cv2.IMREAD_COLOR,
+    2: cv2.IMREAD_REDUCED_COLOR_2,
+    4: cv2.IMREAD_REDUCED_COLOR_4,
+    8: cv2.IMREAD_REDUCED_COLOR_8,
+}
+
+
+def load_working(path: Path, orientation: Orientation, stored: Size, max_side: int) -> RGB8:
+    """Рабочая копия для моделей: канонический кадр, длинная сторона не больше max_side.
+
+    JPEG декодируется сразу уменьшенным в 2, 4 или 8 раз (масштабирование в libjpeg-turbo
+    при обратном DCT): для копии 1280 px из 24-Мп кадра полный кадр не нужен, это в разы
+    быстрее и в разы меньше памяти. Остаток уменьшения — усреднением по площади. Кадры с
+    ICC-профилем не sRGB, CMYK и PNG идут полным путём load_rgb."""
+    target = orientation.oriented_size(stored).fit_within(max_side)
+    with Image.open(path) as header:
+        fast = (
+            header.format in ("JPEG", "MPO")
+            and header.mode in ("RGB", "L")
+            and not has_foreign_profile(header)
+        )
+    if not fast:
+        return resize_area(load_rgb(path, orientation), target)
+    factor = 1
+    for k in (8, 4, 2):
+        if stored.long_side / k >= target.long_side:
+            factor = k
+            break
+    bgr = cv2.imread(str(path), _REDUCED_FLAGS[factor] | cv2.IMREAD_IGNORE_ORIENTATION)
+    if bgr is None:
+        raise OSError(f"{path}: не удалось декодировать изображение")
+    rgb = np.asarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB, dst=bgr), dtype=np.uint8)
+    return resize_area(apply_orientation(rgb, orientation), target)
+
+
 def reduced_luminance(rgb: RGB8, size: Size, *, strip_rows: int = 512) -> Gray32:
     """Яркость сразу в размере size (уменьшение усреднением по площади).
 

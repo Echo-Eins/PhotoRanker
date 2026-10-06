@@ -1,5 +1,6 @@
 # Окружение и кэши
 .venv/
+.venv-models/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -14,7 +15,6 @@ dist/
 .idea/shelf/
 .idea/dataSources*
 .idea/httpRequests/
-
 # Данные: фотографии и каталоги не коммитим
 /data/
 *.db

@@ -9,7 +9,7 @@ from photoranker.domain.sharpness import MAX_TILE
 @dataclass(frozen=True, slots=True)
 class SharpnessParams:
     tile: int = 64
-    """Сторона плитки, пиксели канонического кадра."""
+    """Сторона плитки в пикселях карты (у карты кадра 8 Мп — пиксели уменьшенного кадра)."""
 
     fine_sigma: float = 1.0
     mid_sigma: float = 2.0

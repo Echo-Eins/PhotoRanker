@@ -5,6 +5,7 @@ from photoranker.pipeline.pipeline import AnyStage, Pipeline
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.pose import YoloPoseStage
+from photoranker.stages.probes import FaceProbeStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
 
@@ -17,7 +18,7 @@ def default_pipeline(
 ) -> Pipeline:
     stages: list[AnyStage] = [SharpnessMapStage(max_megapixels=sharpness_max_megapixels)]
     if faces:
-        stages.append(FaceStage())
+        stages += [FaceStage(), FaceProbeStage()]
     if detection:
         stages += [YoloDetectionStage(), YoloPoseStage()]
     if detection and faces:

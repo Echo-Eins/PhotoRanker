@@ -150,6 +150,16 @@ class RegionSharpness:
 
 
 @dataclass(frozen=True, slots=True)
+class FaceProbes:
+    """Пробы лиц: карты резкости рамок лиц в полном разрешении (у очень крупных лиц — в
+    уменьшенном, но всё равно подробнее карты кадра), по одной на лицо Faces.items в том же
+    порядке. None — лицо мельче порога пробы."""
+
+    noise_sigma: float | None  # σ шума яркости полного разрешения; None — проб нет
+    items: tuple[SharpnessMap | None, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TargetSharpness:
     target: FocusTarget
     sharpness: RegionSharpness

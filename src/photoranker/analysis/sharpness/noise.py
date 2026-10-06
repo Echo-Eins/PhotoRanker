@@ -1,10 +1,13 @@
 """Оценка шума яркости."""
 
 import math
+from collections.abc import Callable
 
 import cv2
 import numpy as np
 import numpy.typing as npt
+
+from photoranker.imaging.decode import luminance
 
 QUANTIZATION_NOISE = 1.0 / (255.0 * math.sqrt(12.0))
 """σ шума квантования 8-битного изображения в шкале 0..1: нижняя граница шума для любых
@@ -35,6 +38,31 @@ def estimate_noise_sigma(
     для оценки одного числа шести миллионов точек с избытком.
     """
     h, w = lum.shape
+    return _estimate(h, w, lambda a, b: lum[a:b], strip_rows, edge_fraction, max_pixels)
+
+
+def estimate_noise_sigma_rgb(
+    rgb: npt.NDArray[np.uint8],
+    *,
+    strip_rows: int = 256,
+    edge_fraction: float = 0.1,
+    max_pixels: int = 6_000_000,
+) -> float:
+    """То же по RGB: яркость считается только для полос, которые идут в оценку, — float-копия
+    кадра (272 МБ для 68 Мп) не создаётся. Результат равен оценке по полной яркости бит в бит:
+    яркость считается попиксельно."""
+    h, w = rgb.shape[:2]
+    return _estimate(h, w, lambda a, b: luminance(rgb[a:b]), strip_rows, edge_fraction, max_pixels)
+
+
+def _estimate(
+    h: int,
+    w: int,
+    rows: Callable[[int, int], npt.NDArray[np.float32]],
+    strip_rows: int,
+    edge_fraction: float,
+    max_pixels: int,
+) -> float:
     if h < 3 or w < 3:
         return 0.0
     total = 0.0
@@ -43,7 +71,7 @@ def estimate_noise_sigma(
     for y0 in range(0, h, strip_rows * every):
         y1 = min(h, y0 + strip_rows)
         a, b = max(0, y0 - 1), min(h, y1 + 1)
-        strip = lum[a:b]
+        strip = rows(a, b)
         resp = np.abs(cv2.filter2D(strip, cv2.CV_32F, _IMMERKAER, borderType=cv2.BORDER_REFLECT))
         grad = np.abs(cv2.Sobel(strip, cv2.CV_32F, 1, 0, ksize=3))
         grad += np.abs(cv2.Sobel(strip, cv2.CV_32F, 0, 1, ksize=3))

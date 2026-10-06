@@ -47,16 +47,27 @@ def probe_map(
     params: SharpnessParams,
     *,
     noise_sigma: float | None = None,
+    max_megapixels: float | None = None,
 ) -> SharpnessMap:
     """Карта рамки window канонического кадра в полном разрешении.
 
     Рамка расширяется до целых пикселей. noise_sigma — шум в полном разрешении: у маленького
-    кропа своя оценка ненадёжна."""
+    кропа своя оценка ненадёжна. max_megapixels ограничивает разрешение пробы: рамка
+    крупнее считается уменьшенной по площади, и тогда шум оценивается по самой пробе —
+    она большая, оценка надёжна, а шум полного разрешения в другое разрешение не
+    пересчитать (у реального шума камеры есть корреляция)."""
     frame = Size(rgb.shape[1], rgb.shape[0])
     x0, y0, x1, y1 = window.pixel_bounds(frame)
     if x1 <= x0 or y1 <= y0:
         raise ValueError(f"рамка пробы {window} не пересекается с кадром {frame}")
-    lum = luminance(rgb[y0:y1, x0:x1])
+    crop = rgb[y0:y1, x0:x1]
+    full = Size(x1 - x0, y1 - y0)
+    size = analysis_size(full, max_megapixels)
+    if size == full:
+        lum = luminance(crop)
+    else:
+        lum = reduced_luminance(crop, size)
+        noise_sigma = None
     return compute_sharpness_map(
         lum,
         params,

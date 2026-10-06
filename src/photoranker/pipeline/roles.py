@@ -11,7 +11,7 @@ from enum import StrEnum
 
 from photoranker.domain.ranking import ShootRanking
 from photoranker.domain.series import Embedding, SeriesSet
-from photoranker.domain.sharpness import FocusReport, SharpnessMap
+from photoranker.domain.sharpness import FaceProbes, FocusReport, SharpnessMap
 from photoranker.domain.subjects import Detections, Faces, Poses, Subjects
 
 
@@ -32,6 +32,7 @@ SHARPNESS_MAP = Role("sharpness_map", Scope.PHOTO, SharpnessMap)
 DETECTIONS = Role("detections", Scope.PHOTO, Detections)
 FACES = Role("faces", Scope.PHOTO, Faces)
 POSES = Role("poses", Scope.PHOTO, Poses)
+FACE_PROBES = Role("face_probes", Scope.PHOTO, FaceProbes)
 SUBJECTS = Role("subjects", Scope.PHOTO, Subjects)
 EMBEDDING = Role("embedding", Scope.PHOTO, Embedding)
 FOCUS = Role("focus", Scope.PHOTO, FocusReport)

@@ -201,6 +201,40 @@ def cmd_labels_agree(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_label(args: argparse.Namespace) -> int:
+    """Страница разметки в браузере: локальный сервер, файл разметки CSV как источник истины."""
+    import socket
+    import webbrowser
+
+    import uvicorn
+
+    from photoranker.web.app import create_app
+    from photoranker.web.previews import PreviewCache, default_cache_dir
+    from photoranker.web.session import InvalidLabelsError, LabelingSession
+
+    if not args.library.exists():
+        print(f"каталога {args.library} нет; сначала: photoranker ingest ПАПКА", file=sys.stderr)
+        return 2
+    try:
+        with Catalog(args.library, readonly=True) as catalog:
+            session = LabelingSession.open(catalog, args.shoot, args.annotator, args.file)
+    except (KeyError, InvalidLabelsError) as e:
+        print(e.args[0], file=sys.stderr)
+        return 2
+    with socket.socket() as probe:
+        if probe.connect_ex((args.host, args.port)) == 0:
+            print(f"порт {args.port} занят; укажите другой: --port", file=sys.stderr)
+            return 2
+    app = create_app(session, PreviewCache(args.cache or default_cache_dir()))
+    url = f"http://{args.host}:{args.port}/"
+    print(f"разметка {args.shoot!r} ({args.annotator}): {url}")
+    print(f"файл разметки: {session.labels_path}; остановить — Ctrl+C")
+    if not args.no_browser:
+        webbrowser.open(url)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="photoranker", description=__doc__)
     parser.add_argument(
@@ -253,6 +287,16 @@ def main(argv: list[str] | None = None) -> int:
         help="разрешение карты: мегапиксели (любое число) или full",
     )
     p.set_defaults(func=cmd_sharpness)
+
+    p = sub.add_parser("label", help="разметка съёмки в браузере (docs/LABELING.md)")
+    p.add_argument("shoot")
+    p.add_argument("--annotator", required=True, help="имя разметчика: оно станет именем файла")
+    p.add_argument("--file", type=Path, help="по умолчанию data/labels/СЪЁМКА/РАЗМЕТЧИК.csv")
+    p.add_argument("--host", default="127.0.0.1", help="по умолчанию только этот компьютер")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--cache", type=Path, help="кэш превью (по умолчанию ~/.cache/photoranker)")
+    p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    p.set_defaults(func=cmd_label)
 
     labels = sub.add_parser(
         "labels", help="разметка: шаблон, проверка, согласие (docs/LABELING.md)"

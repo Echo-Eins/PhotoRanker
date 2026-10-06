@@ -65,7 +65,7 @@ def load_rgb(path: Path, orientation: Orientation, *, to_srgb: bool = True) -> R
     """
     with Image.open(path) as header:  # только заголовок: пиксели не читаются
         mode = header.mode
-        needs_color_management = to_srgb and _has_foreign_profile(header)
+        needs_color_management = to_srgb and has_foreign_profile(header)
     if needs_color_management or mode == "CMYK" or mode.startswith("I"):
         return apply_orientation(_load_with_pillow(path, to_srgb=to_srgb), orientation)
     rgb = cv2.imread(str(path), cv2.IMREAD_COLOR_RGB | cv2.IMREAD_IGNORE_ORIENTATION)
@@ -74,7 +74,7 @@ def load_rgb(path: Path, orientation: Orientation, *, to_srgb: bool = True) -> R
     return apply_orientation(np.asarray(rgb, dtype=np.uint8), orientation)
 
 
-def _has_foreign_profile(img: Image.Image) -> bool:
+def has_foreign_profile(img: Image.Image) -> bool:
     """Есть ли встроенный ICC-профиль, отличный от sRGB (повреждённый считается отсутствующим)."""
     icc = img.info.get("icc_profile")
     if not icc:

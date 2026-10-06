@@ -1,11 +1,21 @@
 """Кадры до 68 Мп: память, время, сквозной прогон. Медленные: pytest -m slow.
 
 Замер в отдельном процессе: пик памяти (ru_maxrss) процесса тестов смешал бы всё подряд.
-Границы — по замерам 2026-10-06 (кадр 10096×6732, одно ядро) с запасом: по памяти
-в 1,5 раза (она от загрузки машины не зависит), по времени в 4 раза (зависит).
+Время — процессорное (process_time), а не по часам: на занятой машине (2026-10-06 при
+средней нагрузке 16 карта 68 Мп шла 27 с по часам против 3 с) время по часам меряет
+чужую нагрузку, а не стоимость алгоритма. OpenCV — в один поток, так что процессорное
+время и есть стоимость. Границы — по замерам 2026-10-06 (кадр 10096×6732) с запасом:
+по памяти в 1,5 раза, по процессорному времени в 4 раза.
+
+Если во время замера машина активно пользуется подкачкой, тест пропускается с числами:
+вытесненные страницы не попадают в пик RSS, а их подкачка идёт в системное время
+процесса, так что оба замера недостоверны (2026-10-06: виртуальная машина заняла 15 ГБ,
+подкачка — 14 из 15 ГБ, пик «+0 МБ» и 3,3 с вместо 0,7). Ослаблять пороги ради такого
+случая нельзя: тест перестал бы ловить настоящие регрессии.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -38,11 +48,11 @@ from photoranker.imaging.decode import load_rgb
 path, mode, orientation = sys.argv[1], sys.argv[2], Orientation(int(sys.argv[3]))
 rss = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
 base = rss()
-t0 = time.perf_counter()
+t0 = time.process_time()
 rgb = load_rgb(path, orientation)
-t1 = time.perf_counter()
+t1 = time.process_time()
 m = frame_map(rgb, SharpnessParams(), None if mode == "full" else float(mode))
-t2 = time.perf_counter()
+t2 = time.process_time()
 f = frame_sharpness(m)
 print(json.dumps({
     "decode_s": t1 - t0, "map_s": t2 - t1, "peak_extra_mb": rss() - base,
@@ -76,7 +86,20 @@ def frame68(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
+SWAP_TOLERANCE = 64 * 2**20  # байт подкачки за время замера, после которых он недостоверен
+
+
+def swapped_bytes() -> int | None:
+    """Сколько байт прошло через подкачку с загрузки системы (Linux); None — неизвестно."""
+    try:
+        fields = dict(line.split() for line in Path("/proc/vmstat").read_text().splitlines())
+    except OSError, ValueError:
+        return None
+    return (int(fields["pswpin"]) + int(fields["pswpout"])) * os.sysconf("SC_PAGE_SIZE")
+
+
 def measure(path: Path, mode: str, orientation: int = 1) -> dict[str, object]:
+    swap_before = swapped_bytes()
     out = subprocess.run(
         [sys.executable, "-c", _MEASURE, str(path), mode, str(orientation)],
         capture_output=True,
@@ -84,6 +107,14 @@ def measure(path: Path, mode: str, orientation: int = 1) -> dict[str, object]:
         check=True,
         timeout=300,
     )
+    swap_after = swapped_bytes()
+    if swap_before is not None and swap_after is not None:
+        moved = swap_after - swap_before
+        if moved > SWAP_TOLERANCE:
+            pytest.skip(
+                f"за время замера через подкачку прошло {moved / 2**20:.0f} МБ: "
+                "память и время недостоверны, нужен прогон на машине без нехватки памяти"
+            )
     return json.loads(out.stdout)  # type: ignore[no-any-return]
 
 

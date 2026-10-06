@@ -64,6 +64,24 @@ METRIC_GROUPS: Mapping[str, tuple[Defect, ...]] = {
 }
 """Три класса Macro-F1 из презентации: класс положителен, если положительна любая колонка."""
 
+DEFECT_TITLES: Mapping[Defect, str] = {
+    Defect.FOCUS_MISSED: "фокус мимо",
+    Defect.FOCUS_SOFT: "мягко всё",
+    Defect.SHAKE: "шевелёнка",
+    Defect.MOTION: "смаз движения",
+    Defect.UNDER: "недодержка",
+    Defect.OVER: "пересвет",
+    Defect.EYES: "глаза",
+    Defect.CUT: "кадрирование",
+}
+
+GRADE_TITLES: Mapping[Grade, str] = {
+    Grade.REJECT: "брак",
+    Grade.WEAK: "слабый",
+    Grade.SPARE: "запасной",
+    Grade.BEST: "лучший",
+}
+
 COLUMNS: tuple[str, ...] = ("file", "time", "series", "grade", *Defect, "comment")
 """Колонки файла разметки по порядку. time заполняет шаблон, при чтении она не нужна."""
 
@@ -84,6 +102,27 @@ class PhotoLabel:
     def has(self, group: str, at_least: Level = Level.VISIBLE) -> bool:
         """Положителен ли класс метрики (смаз, фокус, экспозиция) на заданном уровне."""
         return any(self.level(d) >= at_least for d in METRIC_GROUPS[group])
+
+
+@dataclass(frozen=True, slots=True)
+class DraftLabel:
+    """Строка файла разметки в работе: серия и оценка могут быть ещё не поставлены."""
+
+    file: str
+    time: str  # время съёмки из шаблона, только для ориентира
+    series: int | None
+    grade: Grade | None
+    defects: Mapping[Defect, Level]  # только ненулевые
+    comment: str
+
+    @property
+    def complete(self) -> bool:
+        return self.series is not None and self.grade is not None
+
+    def finished(self) -> PhotoLabel:
+        if self.series is None or self.grade is None:
+            raise ValueError(f"{self.file}: серия или оценка не поставлены")
+        return PhotoLabel(self.file, self.series, self.grade, self.defects, self.comment)
 
 
 @dataclass(frozen=True, slots=True)

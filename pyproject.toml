@@ -15,12 +15,15 @@ dependencies = [
     "numpy>=2.3",
     "opencv-python-headless>=5.0",
     "pillow>=12.0",
+    "fastapi>=0.142",
+    "uvicorn>=0.54",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=9.0",
     "scikit-image>=0.26",  # только реальные тестовые фотографии из skimage.data
+    "httpx2>=2.13",  # TestClient для веб-сервера (Starlette ≥ 1.7 ждёт httpx2)
     "ruff>=0.14",
     "mypy>=1.18",
 ]
@@ -30,6 +33,9 @@ photoranker = "photoranker.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"photoranker.web" = ["static/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

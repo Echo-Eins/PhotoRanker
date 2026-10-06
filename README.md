@@ -35,6 +35,7 @@ python3.14 -m venv .venv
 Разметка (подробно — в docs/LABELING.md):
 
 ```bash
+.venv/bin/photoranker label s01_wedding --annotator anna     # страница в браузере
 .venv/bin/photoranker labels template s01_wedding --annotator anna
 .venv/bin/photoranker labels check data/labels/s01_wedding/anna.csv
 .venv/bin/photoranker labels agree data/labels/s01_wedding/anna.csv data/labels/s01_wedding/boris.csv
@@ -55,6 +56,7 @@ src/photoranker/
   storage/     каталог SQLite и сериализация
   labels/      разметка: формат, шаблон, проверка, согласие разметчиков
   eval/        метрики — общие для согласия людей и оценки системы
+  web/         локальный веб-интерфейс: страница разметки (FastAPI + страница без сборки)
   ingest.py    импорт съёмки
   cli.py       командная строка
 tests/         калибровка приборов на эталонах и свойства на реальных фото

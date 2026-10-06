@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Разметка съёмки</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="who"><b id="shoot">…</b> · <span id="annotator"></span> · правила <span id="rules"></span></div>
+    <nav class="modes" aria-label="Проход">
+      <button type="button" data-mode="series">1. Серии</button>
+      <button type="button" data-mode="grade">2. Оценки и дефекты</button>
+    </nav>
+    <div id="progress" class="progress"></div>
+    <div id="status" class="status" role="status"></div>
+    <button type="button" id="help-button" class="icon" title="Клавиши (?)">?</button>
+  </header>
+
+  <div id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button type="button" id="banner-close" class="icon" title="Скрыть">×</button>
+  </div>
+
+  <main>
+    <section id="series-view" class="view" hidden>
+      <div class="pair">
+        <figure class="photo prev">
+          <div class="frame"><img id="prev-img" alt=""></div>
+          <figcaption id="prev-caption"></figcaption>
+        </figure>
+        <figure class="photo current">
+          <div class="frame"><img id="current-img" alt=""></div>
+          <figcaption id="current-caption"></figcaption>
+        </figure>
+      </div>
+      <p class="hint">
+        <kbd>Пробел</kbd> та же серия, что предыдущий кадр ·
+        <kbd>Enter</kbd> новая серия ·
+        <kbd>←</kbd><kbd>→</kbd> листать ·
+        <kbd>Backspace</kbd> снять решение ·
+        <kbd>Tab</kbd> к оценкам
+      </p>
+      <div id="filmstrip" class="filmstrip" aria-label="Кадры съёмки по времени"></div>
+    </section>
+
+    <section id="grade-view" class="view" hidden>
+      <div id="series-strip" class="series-strip" aria-label="Кадры серии"></div>
+      <div class="grade-main">
+        <div id="stage" class="stage">
+          <img id="stage-img" alt="">
+          <img id="zoom-img" class="zoom" alt="" hidden>
+          <span class="badge zoom-badge">100 %</span>
+          <span class="badge loading-badge">загрузка оригинала…</span>
+        </div>
+        <aside class="panel">
+          <h2 id="series-title"></h2>
+          <p id="photo-title" class="muted"></p>
+          <div id="grades" class="grades" role="group" aria-label="Оценка"></div>
+          <div id="defects" class="defects"></div>
+          <label class="comment"><span>Комментарий <kbd>/</kbd></span>
+            <input id="comment" type="text" maxlength="1000" autocomplete="off">
+          </label>
+          <ul id="series-issues" class="issues-inline"></ul>
+          <p class="hint">
+            Дефекты — сначала, оценка — последней: после неё переход к следующему кадру.
+            <kbd>Z</kbd> или щелчок — 100 %, тащите мышью; <kbd>←</kbd><kbd>→</kbd> кадры,
+            <kbd>[</kbd><kbd>]</kbd> серии.
+          </p>
+          <p id="no-series" class="empty" hidden>Сначала разметьте серии: у этого кадра серии ещё нет.</p>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bottombar">
+    <button type="button" id="issues-button" class="link"></button>
+    <span class="muted file">Файл: <code id="labels-file"></code></span>
+    <span class="muted">PhotoRanker · AGPL-3.0 · <a href="/about" target="_blank">о программе и исходный код</a></span>
+  </footer>
+
+  <div id="help" class="overlay" hidden>
+    <div class="sheet">
+      <h2>Клавиши</h2>
+      <div id="help-body"></div>
+      <p class="muted">Раскладка не важна: клавиши определяются по положению. Правила — docs/LABELING.md.</p>
+      <button type="button" class="close" data-close>Закрыть</button>
+    </div>
+  </div>
+
+  <div id="issues-panel" class="overlay" hidden>
+    <div class="sheet">
+      <h2>Проверка разметки</h2>
+      <ul id="issues-list" class="issues-list"></ul>
+      <button type="button" class="close" data-close>Закрыть</button>
+    </div>
+  </div>
+</body>
+</html>

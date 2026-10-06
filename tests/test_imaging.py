@@ -8,9 +8,9 @@ from PIL import Image, ImageCms, ImageOps
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import ImageFormat, Orientation, TimeSource
 from photoranker.imaging.decode import (
-    _has_foreign_profile,
     _load_with_pillow,
     apply_orientation,
+    has_foreign_profile,
     load_rgb,
     luminance,
 )
@@ -114,7 +114,7 @@ def test_embedded_profiles(tmp_path: Path) -> None:
     tagged = tmp_path / "srgb.jpg"
     Image.fromarray(rgb).save(tagged, quality=95, icc_profile=srgb_icc)
     with Image.open(tagged) as img:
-        assert not _has_foreign_profile(img)  # sRGB — не чужой, идёт быстрым путём
+        assert not has_foreign_profile(img)  # sRGB — не чужой, идёт быстрым путём
     np.testing.assert_array_equal(
         load_rgb(tagged, Orientation.NORMAL), load_rgb(plain, Orientation.NORMAL)
     )
@@ -123,5 +123,5 @@ def test_embedded_profiles(tmp_path: Path) -> None:
     odd = tmp_path / "lab.jpg"
     Image.fromarray(rgb).save(odd, quality=95, icc_profile=lab_icc)
     with Image.open(odd) as img:
-        assert _has_foreign_profile(img)
+        assert has_foreign_profile(img)
     assert load_rgb(odd, Orientation.NORMAL).shape == rgb.shape

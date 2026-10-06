@@ -3,7 +3,8 @@
 Группировка серий фотографий и ранжирование кадров по качеству. Проектная практика
 НИЯУ МИФИ, команда 16. Лицензия — AGPL-3.0-or-later.
 
-Архитектура, решения, формулы и замеры — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Архитектура, решения, формулы и замеры — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md);
+правила разметки — в [docs/LABELING.md](docs/LABELING.md).
 
 ## Установка
 
@@ -31,6 +32,14 @@ python3.14 -m venv .venv
 .venv/bin/photoranker sharpness IMG_0001.jpg -o overlay.jpg --measure edge_sigma --max-mp 8
 ```
 
+Разметка (подробно — в docs/LABELING.md):
+
+```bash
+.venv/bin/photoranker labels template s01_wedding --annotator anna
+.venv/bin/photoranker labels check data/labels/s01_wedding/anna.csv
+.venv/bin/photoranker labels agree data/labels/s01_wedding/anna.csv data/labels/s01_wedding/boris.csv
+```
+
 Каталог хранится в `~/.local/share/photoranker/library.db`; другой путь задаётся через
 `--library` или `$PHOTORANKER_LIBRARY`.
 
@@ -44,6 +53,8 @@ src/photoranker/
   pipeline/    роли, стадии, отпечатки, исполнитель
   stages/      реализации стадий
   storage/     каталог SQLite и сериализация
+  labels/      разметка: формат, шаблон, проверка, согласие разметчиков
+  eval/        метрики — общие для согласия людей и оценки системы
   ingest.py    импорт съёмки
   cli.py       командная строка
 tests/         калибровка приборов на эталонах и свойства на реальных фото

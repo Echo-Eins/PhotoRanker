@@ -20,6 +20,10 @@ from photoranker.analysis.sharpness.render import render_overlay
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
 from photoranker.ingest import ingest_directory
+from photoranker.labels.agreement import compare, format_report
+from photoranker.labels.check import check_labels
+from photoranker.labels.csvio import read_labels, template_rows, write_rows
+from photoranker.labels.model import RULES_VERSION, Issue
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.runner import Runner, default_workers
 from photoranker.storage.catalog import Catalog
@@ -48,9 +52,15 @@ def megapixels(value: str) -> float | None:
 
 
 def _progress(label: str) -> Callable[[int, int], None]:
+    """В терминале — строка, которая обновляется на месте; в журнале — только итог."""
+    interactive = sys.stderr.isatty()
+
     def report(done: int, total: int) -> None:
-        end = "\n" if done == total else ""
-        print(f"\r{label}: {done}/{total}", end=end, file=sys.stderr, flush=True)
+        if interactive:
+            end = "\n" if done == total else ""
+            print(f"\r{label}: {done}/{total}", end=end, file=sys.stderr, flush=True)
+        elif done == total:
+            print(f"{label}: {done}/{total}", file=sys.stderr)
 
     return report
 
@@ -133,6 +143,64 @@ def cmd_sharpness(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_labels_template(args: argparse.Namespace) -> int:
+    out: Path = args.out or Path("data") / "labels" / args.shoot / f"{args.annotator}.csv"
+    if out.exists() and not args.force:
+        print(f"{out} уже есть; чтобы перезаписать, добавьте --force", file=sys.stderr)
+        return 2
+    with Catalog(args.library) as catalog:
+        shoot = catalog.shoot_by_name(args.shoot)
+        if shoot is None:
+            print(f"нет съёмки {args.shoot!r}; сначала: photoranker ingest ПАПКА", file=sys.stderr)
+            return 2
+        rows = template_rows(catalog, shoot.id)
+    write_rows(out, rows)
+    print(f"шаблон разметки (правила {RULES_VERSION}): {out}, кадров {len(rows)}")
+    return 0
+
+
+def _expected_files(library: Path, shoot_name: str) -> list[str] | None:
+    if not library.exists():
+        return None
+    with Catalog(library, readonly=True) as catalog:
+        shoot = catalog.shoot_by_name(shoot_name)
+        if shoot is None:
+            return None
+        return [loc.rel_path for loc, _ in catalog.shoot_photos(shoot.id)]
+
+
+def _print_issues(issues: list[Issue]) -> int:
+    errors = sum(i.severity == "error" for i in issues)
+    for issue in sorted(issues, key=lambda i: (i.severity != "error", i.row or 0)):
+        print(f"  {issue}")
+    print(f"ошибок {errors}, предупреждений {len(issues) - errors}")
+    return 1 if errors else 0
+
+
+def cmd_labels_check(args: argparse.Namespace) -> int:
+    shoot = args.shoot or args.file.parent.name
+    labels, issues = read_labels(args.file, shoot)
+    expected = _expected_files(args.library, shoot)
+    if expected is None:
+        print(f"съёмки {shoot!r} нет в каталоге: полнота разметки не проверена")
+    if labels is not None:
+        issues += check_labels(labels, expected)
+        print(f"{args.file}: кадров {len(labels.photos)}, серий {len(labels.series())}")
+    return _print_issues(issues)
+
+
+def cmd_labels_agree(args: argparse.Namespace) -> int:
+    shoot = args.shoot or args.first.parent.name
+    a, issues_a = read_labels(args.first, shoot)
+    b, issues_b = read_labels(args.second, shoot)
+    errors = [i for i in issues_a + issues_b if i.severity == "error"]
+    if errors or a is None or b is None:
+        print("файлы с ошибками, сначала: photoranker labels check", file=sys.stderr)
+        return _print_issues(errors)
+    print(format_report(compare(a, b), details=args.details))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="photoranker", description=__doc__)
     parser.add_argument(
@@ -185,6 +253,27 @@ def main(argv: list[str] | None = None) -> int:
         help="разрешение карты: мегапиксели (любое число) или full",
     )
     p.set_defaults(func=cmd_sharpness)
+
+    labels = sub.add_parser(
+        "labels", help="разметка: шаблон, проверка, согласие (docs/LABELING.md)"
+    )
+    lsub = labels.add_subparsers(dest="labels_command", required=True)
+    p = lsub.add_parser("template", help="шаблон файла разметки для съёмки")
+    p.add_argument("shoot")
+    p.add_argument("--annotator", required=True, help="имя разметчика: оно станет именем файла")
+    p.add_argument("-o", "--out", type=Path, help="по умолчанию data/labels/СЪЁМКА/РАЗМЕТЧИК.csv")
+    p.add_argument("--force", action="store_true", help="перезаписать существующий файл")
+    p.set_defaults(func=cmd_labels_template)
+    p = lsub.add_parser("check", help="проверить файл разметки")
+    p.add_argument("file", type=Path)
+    p.add_argument("--shoot", help="по умолчанию — имя папки файла")
+    p.set_defaults(func=cmd_labels_check)
+    p = lsub.add_parser("agree", help="согласие двух разметчиков на одной съёмке")
+    p.add_argument("first", type=Path)
+    p.add_argument("second", type=Path)
+    p.add_argument("--shoot", help="по умолчанию — имя папки первого файла")
+    p.add_argument("--details", action="store_true", help="согласие по каждой колонке дефектов")
+    p.set_defaults(func=cmd_labels_agree)
 
     args = parser.parse_args(argv)
     try:

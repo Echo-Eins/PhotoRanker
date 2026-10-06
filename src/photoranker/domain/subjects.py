@@ -214,8 +214,18 @@ class Detections:
 
 @dataclass(frozen=True, slots=True)
 class Pose:
-    detection: int  # индекс в Detections.items
+    """Поза одного объекта. Модель позы ищет объекты сама, поэтому у позы своя рамка; с
+    находками детектора позы сопоставляются при сборке объектов (Subjects), чтобы поза не
+    зависела от детекции и обе модели шли в одной волне."""
+
+    box: Box
+    score: float
     keypoints: Keypoints
+
+    def __post_init__(self) -> None:
+        _check_unit("score", self.score)
+        if self.box.is_empty:
+            raise ValueError("рамка позы пуста")
 
 
 @dataclass(frozen=True, slots=True)

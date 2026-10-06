@@ -56,14 +56,16 @@ def main() -> None:
         "--torch-from", type=Path, help="venv, откуда взять torch (та же версия Python)"
     )
     parser.add_argument(
-        "--weights", action="append", help="файлы весов (по умолчанию yolo26m-seg.pt)"
+        "--weights",
+        action="append",
+        help="файлы весов (по умолчанию yolo26m-seg.pt и yolo26m-pose.pt)",
     )
     parser.add_argument("--models-dir", type=Path, default=default_models_dir())
     parser.add_argument(
         "--skip-install", action="store_true", help="не ставить пакеты, только веса"
     )
     args = parser.parse_args()
-    weights = args.weights or ["yolo26m-seg.pt"]
+    weights = args.weights or ["yolo26m-seg.pt", "yolo26m-pose.pt"]
 
     vpy = venv_python(args.venv)
     if not vpy.exists():

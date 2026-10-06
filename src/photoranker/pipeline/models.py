@@ -404,9 +404,8 @@ class ModelExecutor:
         role = stage.provides.name
         for start in range(0, len(items), batch):
             group = items[start : start + batch]
-            started = time.perf_counter()
             try:
-                values = self._call(stage, group)
+                values, seconds = self._call(stage, group)
             except ModelError as e:
                 if e.oom and len(group) > 1:
                     self._predict(stage, group, max(1, len(group) // 2))
@@ -422,7 +421,7 @@ class ModelExecutor:
                     continue
                 group[0].results[role] = StageResult(role, "error", None, describe_error(exc), 0.0)
                 continue
-            elapsed = (time.perf_counter() - started) / len(group)
+            elapsed = seconds / len(group)
             for item, value in zip(group, values, strict=True):
                 if not isinstance(value, stage.provides.output):
                     message = f"{stage.implementation} вернула {type(value).__name__}"
@@ -431,11 +430,15 @@ class ModelExecutor:
                 item.ctx.provide(stage.provides, value)
                 item.results[role] = StageResult(role, "ok", encode(value), None, elapsed)
 
-    def _call(self, stage: ModelStage[Any], group: list[_Item]) -> list[Any]:
-        """predict с одним перезапуском процесса моделей, если он умер."""
+    def _call(self, stage: ModelStage[Any], group: list[_Item]) -> tuple[list[Any], float]:
+        """predict с одним перезапуском процесса моделей, если он умер. Время — только
+        предсказания: загрузка модели в него не входит."""
         for attempt in (1, 2):
             try:
-                values = stage.predict(self._model(stage), [item.ctx for item in group])
+                model = self._model(stage)
+                started = time.perf_counter()
+                values = stage.predict(model, [item.ctx for item in group])
+                elapsed = time.perf_counter() - started
             except WorkerDiedError:
                 self._loaded.clear()
                 self.worker.restarts += 1
@@ -446,5 +449,5 @@ class ModelExecutor:
                 raise ModelError(
                     f"{stage.implementation}: {len(values)} результатов на {len(group)} кадров"
                 )
-            return values
+            return values, elapsed
         raise AssertionError("недостижимо")

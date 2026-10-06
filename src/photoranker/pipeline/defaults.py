@@ -3,6 +3,7 @@
 from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
 from photoranker.pipeline.pipeline import AnyStage, Pipeline
 from photoranker.stages.detection import YoloDetectionStage
+from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.sharpness import SharpnessMapStage
 
 
@@ -13,5 +14,5 @@ def default_pipeline(
 ) -> Pipeline:
     stages: list[AnyStage] = [SharpnessMapStage(max_megapixels=sharpness_max_megapixels)]
     if detection:
-        stages.append(YoloDetectionStage())
+        stages += [YoloDetectionStage(), YoloPoseStage()]
     return Pipeline(tuple(stages))

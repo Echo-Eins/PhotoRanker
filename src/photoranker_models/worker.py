@@ -114,6 +114,11 @@ class UltralyticsBackend:
         self.model = YOLO(str(weights), task=self.task)
         self.names = {int(k): str(v) for k, v in self.model.names.items()}
         self.model_id = f"{weights.name}@{_sha256(weights)[:16]}"
+        # Первый вызов ultralytics настраивает предсказатель (слияние слоёв, fp16, прогрев
+        # CUDA) — около 2 с. Он делается здесь: загруженная модель готова считать, и это
+        # время не ложится на первую пачку кадров.
+        blank = np.zeros((640, 640, 3), np.uint8)
+        self.predict([blank], {"imgsz": 640, "conf": 0.25, "iou": 0.7, "max_det": 1})
 
     def predict(self, images: list[np.ndarray], options: dict[str, Any]) -> list[list[np.ndarray]]:
         # Ultralytics считает numpy-изображения BGR (соглашение OpenCV); приходят RGB.

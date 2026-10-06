@@ -1,0 +1,22 @@
+# Окружение и кэши
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# IDE: общие настройки проекта храним, личные — нет
+.idea/workspace.xml
+.idea/shelf/
+.idea/dataSources*
+.idea/httpRequests/
+
+# Данные: фотографии и каталоги не коммитим
+/data/
+*.db
+*.db-wal
+*.db-shm

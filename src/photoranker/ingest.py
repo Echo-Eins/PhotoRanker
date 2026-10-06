@@ -1,0 +1,132 @@
+"""Импорт съёмки: обход папки, хэш содержимого, заголовок, запись в каталог.
+
+Файл, у которого размер и время изменения совпадают с каталогом, не перечитывается.
+Исчезнувшие файлы убираются из съёмки (результаты анализа остаются в кэше: файл может
+вернуться). Оригиналы только читаются.
+"""
+
+import hashlib
+import os
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from photoranker.domain.photo import PhotoId, PhotoLocation, PhotoRecord, Shoot
+from photoranker.imaging.exif import read_header
+from photoranker.storage.catalog import Catalog
+
+SUPPORTED_SUFFIXES = frozenset({".jpg", ".jpeg", ".png"})
+_CHUNK = 1 << 20
+
+
+class ShootRootMismatchError(ValueError):
+    pass
+
+
+@dataclass(slots=True)
+class IngestReport:
+    added: int = 0  # новые или изменившиеся файлы
+    unchanged: int = 0
+    removed: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)  # (путь, причина)
+
+
+def content_id(path: Path) -> PhotoId:
+    """BLAKE2b-128 содержимого файла."""
+    digest = hashlib.blake2b(digest_size=16)
+    with path.open("rb") as f:
+        while chunk := f.read(_CHUNK):
+            digest.update(chunk)
+    return PhotoId(digest.hexdigest())
+
+
+def scan(root: Path) -> Iterator[str]:
+    """Пути поддерживаемых файлов относительно root (через «/»), без скрытых файлов и папок."""
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for name in sorted(filenames):
+            if not name.startswith(".") and Path(name).suffix.lower() in SUPPORTED_SUFFIXES:
+                yield (Path(dirpath) / name).relative_to(root).as_posix()
+
+
+def _read(
+    root: Path, shoot: Shoot, rel: str, stat: os.stat_result
+) -> tuple[PhotoRecord, PhotoLocation]:
+    path = root / rel
+    header = read_header(path, mtime=stat.st_mtime)
+    photo_id = content_id(path)
+    record = PhotoRecord(
+        id=photo_id,
+        format=header.format,
+        byte_size=stat.st_size,
+        stored_size=header.stored_size,
+        orientation=header.orientation,
+        capture=header.capture,
+    )
+    return record, PhotoLocation(shoot.id, rel, photo_id, stat.st_size, stat.st_mtime_ns)
+
+
+def ingest_directory(
+    catalog: Catalog,
+    root: Path,
+    name: str | None = None,
+    *,
+    threads: int = 4,
+    progress: Callable[[int, int], None] | None = None,
+) -> tuple[Shoot, IngestReport]:
+    """Импортировать папку как съёмку name (по умолчанию — имя папки).
+
+    Чтение и хэширование идут в потоках: это ввод-вывод и hashlib, которые отпускают GIL."""
+    root = root.resolve()
+    if not root.is_dir():
+        raise NotADirectoryError(root)
+    name = name or root.name
+    shoot = catalog.shoot_by_name(name)
+    if shoot is None:
+        shoot = catalog.create_shoot(name, root)
+    elif shoot.root != root:
+        raise ShootRootMismatchError(f"съёмка {name!r} уже привязана к {shoot.root}")
+
+    report = IngestReport()
+    known = {loc.rel_path: loc for loc in catalog.locations(shoot.id)}
+    seen: set[str] = set()
+    todo: list[tuple[str, os.stat_result]] = []
+    for rel in scan(root):
+        seen.add(rel)
+        stat = (root / rel).stat()
+        loc = known.get(rel)
+        if loc is not None and loc.byte_size == stat.st_size and loc.mtime_ns == stat.st_mtime_ns:
+            report.unchanged += 1
+        else:
+            todo.append((rel, stat))
+
+    def read_one(
+        item: tuple[str, os.stat_result],
+    ) -> tuple[str, tuple[PhotoRecord, PhotoLocation] | str]:
+        rel, stat = item
+        try:
+            return rel, _read(root, shoot, rel, stat)
+        except Exception as exc:  # битый файл не должен останавливать импорт
+            return rel, f"{type(exc).__name__}: {exc}"
+
+    batch: list[tuple[PhotoRecord, PhotoLocation]] = []
+    with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
+        for i, (rel, result) in enumerate(pool.map(read_one, todo), start=1):
+            if isinstance(result, str):
+                report.failed.append((rel, result))
+            else:
+                batch.append(result)
+                report.added += 1
+            if len(batch) >= 256:
+                catalog.put_photos(batch)
+                batch.clear()
+            if progress is not None:
+                progress(i, len(todo))
+    catalog.put_photos(batch)
+
+    gone = sorted(set(known) - seen)
+    if gone:
+        catalog.remove_locations(shoot.id, gone)
+        report.removed = len(gone)
+    return shoot, report

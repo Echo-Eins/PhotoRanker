@@ -1,0 +1,41 @@
+"""Роли артефактов — контракты между стадиями.
+
+Роль — это имя, область (кадр или съёмка) и доменный тип результата. Стадия объявляет,
+какую роль производит и какие потребляет; какая реализация стоит за ролью, решает
+конфигурация конвейера. Так два эмбеддера или два измерителя резкости сравниваются
+сменой конфигурации, а не правкой кода потребителей.
+"""
+
+from dataclasses import dataclass
+from enum import StrEnum
+
+from photoranker.domain.ranking import ShootRanking
+from photoranker.domain.series import Embedding, SeriesSet
+from photoranker.domain.sharpness import FocusReport, SharpnessMap
+from photoranker.domain.subjects import Detections, Faces, Poses, Subjects
+
+
+class Scope(StrEnum):
+    PHOTO = "photo"  # результат на каждый кадр
+    SHOOT = "shoot"  # результат на всю съёмку (серии, ранжирование)
+
+
+@dataclass(frozen=True, slots=True)
+class Role[T]:
+    name: str
+    scope: Scope
+    output: type[T]
+
+
+# Покадровые
+SHARPNESS_MAP = Role("sharpness_map", Scope.PHOTO, SharpnessMap)
+DETECTIONS = Role("detections", Scope.PHOTO, Detections)
+FACES = Role("faces", Scope.PHOTO, Faces)
+POSES = Role("poses", Scope.PHOTO, Poses)
+SUBJECTS = Role("subjects", Scope.PHOTO, Subjects)
+EMBEDDING = Role("embedding", Scope.PHOTO, Embedding)
+FOCUS = Role("focus", Scope.PHOTO, FocusReport)
+
+# На съёмку
+SERIES = Role("series", Scope.SHOOT, SeriesSet)
+RANKING = Role("ranking", Scope.SHOOT, ShootRanking)

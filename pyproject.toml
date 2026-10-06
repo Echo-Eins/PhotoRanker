@@ -1,0 +1,63 @@
+[build-system]
+requires = ["setuptools>=80"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photoranker"
+version = "0.1.0"
+description = "Группировка серий фотографий и ранжирование кадров по качеству"
+readme = "README.md"
+requires-python = ">=3.14"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Команда 16, проектная практика НИЯУ МИФИ" }]
+dependencies = [
+    "numpy>=2.3",
+    "opencv-python-headless>=5.0",
+    "pillow>=12.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=9.0",
+    "scikit-image>=0.26",  # только реальные тестовые фотографии из skimage.data
+    "ruff>=0.14",
+    "mypy>=1.18",
+]
+
+[project.scripts]
+photoranker = "photoranker.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers -m 'not slow'"
+markers = ["slow: долгие проверки (кадры до 68 Мп); по умолчанию пропускаются, запуск: pytest -m slow"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "NPY", "PERF"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # кириллица в строках и комментариях — намеренно
+
+[tool.ruff.lint.flake8-bugbear]
+# Неизменяемые датаклассы параметров безопасны как значения по умолчанию.
+extend-immutable-calls = [
+    "photoranker.analysis.sharpness.SharpnessParams",
+    "photoranker.analysis.sharpness.params.SharpnessParams",
+]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+warn_unreachable = true
+mypy_path = "src"
+packages = ["photoranker"]
+
+[[tool.mypy.overrides]]
+module = ["cv2", "cv2.*", "skimage", "skimage.*"]
+ignore_missing_imports = true

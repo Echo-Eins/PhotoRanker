@@ -1,0 +1,53 @@
+"""Признаки кадра и итог ранжирования серии с объяснением."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from photoranker.domain.findings import Finding
+from photoranker.domain.photo import PhotoId
+
+
+@dataclass(frozen=True, slots=True)
+class FeatureVector:
+    """Признаки кадра для модели ранжирования. Имена с точкой: "focus.eye_sigma_rel".
+    Относительные признаки (сравнение с медианой серии) имеют суффикс _rel."""
+
+    values: Mapping[str, float]
+
+
+@dataclass(frozen=True, slots=True)
+class Contribution:
+    """Вклад признака в балл: из таких вкладов получается объяснение выбора."""
+
+    feature: str
+    value: float
+    weight: float
+
+    @property
+    def amount(self) -> float:
+        return self.value * self.weight
+
+
+@dataclass(frozen=True, slots=True)
+class PhotoVerdict:
+    photo: PhotoId
+    rank: int  # 1 — лучший в серии
+    score: float
+    rejected: bool  # отсеян жёстким правилом (брак)
+    findings: tuple[Finding, ...]
+    contributions: tuple[Contribution, ...]
+    main_subject: int | None  # Subject.index главного объекта серии в этом кадре
+    note: str | None  # причина словами от VLM: только у спорных серий
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesRanking:
+    series: int
+    verdicts: tuple[PhotoVerdict, ...]  # по возрастанию rank
+    disputed: bool  # два лучших кадра различаются меньше порога
+
+
+@dataclass(frozen=True, slots=True)
+class ShootRanking:
+    model: str
+    items: tuple[SeriesRanking, ...]

@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 import pytest
 
-from photoranker.analysis.series import SeriesParams, subject_scale
+from photoranker.analysis.people import PeopleParams, align, frame_people
 from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, missing
 from photoranker.domain.series import Embedding, SeriesSet
 from photoranker.domain.subjects import Subjects
@@ -45,8 +45,8 @@ needs_models = pytest.mark.skipif(
 @needs_models
 def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> None:
     """Тот же сюжет со сдвигом кадра и другой яркостью — одна серия; другие сюжеты — свои.
-    Повёрнутый кадр идёт в модель отдельной пачкой (другой размер входа). Крупность по
-    настоящим объектам кадра у астронавта (один человек, лицо видно) мерится и почти не
+    Повёрнутый кадр идёт в модель отдельной пачкой (другой размер входа). По настоящим
+    объектам кадра лицо астронавта сопоставляется между двумя кадрами, и крупность почти не
     меняется от сдвига."""
     astro = real_rgb("astronaut")
     shifted = cv2.convertScaleAbs(np.roll(astro, 24, axis=1), alpha=0.85, beta=10)
@@ -81,14 +81,12 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
         a = catalog.artifact(shoot_scope(shoot.id), "series", pipeline.fingerprint(SERIES))
         assert a is not None and a.payload is not None
         got = [[names[p] for p in s.photos] for s in decode(SeriesSet, a.payload).items]
-        scales = {}
+        people = {}
         for loc, rec in catalog.shoot_photos(shoot.id):
             sa = catalog.artifact(photo_scope(rec.id), "subjects", pipeline.fingerprint(SUBJECTS))
             assert sa is not None and sa.payload is not None
-            subjects = decode(Subjects, sa.payload)
-            dominance = SeriesParams().main_dominance
-            scales[loc.rel_path] = subject_scale(subjects, rec.size.height, dominance)
-        s0, s1 = scales["0.jpg"], scales["1.jpg"]
-        assert s0 is not None and s1 is not None, scales
-        assert 0.1 < s0 < 0.5 and max(s0, s1) / min(s0, s1) < 1.1, scales
+            people[loc.rel_path] = frame_people(decode(Subjects, sa.payload), rec.size)
+        al = align(people["0.jpg"], people["1.jpg"], PeopleParams())
+        assert al is not None and len(al.pairs) == 1, people
+        assert abs(al.scale - 1) < 0.1, al
         assert got == [["0.jpg", "1.jpg"], ["2.jpg"], ["3.jpg"]]

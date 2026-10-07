@@ -37,13 +37,9 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageOps
 
-from photoranker.analysis.series import (
-    Frame,
-    SeriesParams,
-    find_series,
-    same_orientation,
-    subject_scale,
-)
+from photoranker.analysis.people import align, composition_changed, frame_people
+from photoranker.analysis.series import Frame, SeriesParams, find_series, same_orientation
+from photoranker.domain.geometry import Size
 from photoranker.domain.photo import PhotoId
 from photoranker.domain.series import Embedding
 from photoranker.domain.subjects import Subjects
@@ -360,8 +356,7 @@ class Prepared:
 
 
 def prepare(shoot: Shoot, analyzed: list[Analyzed]) -> Prepared:
-    """Кадры для analysis.series — как их собирает SeriesStage: эмбеддинг и крупность."""
-    dominance = SeriesParams().main_dominance
+    """Кадры для analysis.series — как их собирает SeriesStage: эмбеддинг и люди кадра."""
     frames = [
         Frame(
             PhotoId(str(i)),
@@ -370,7 +365,7 @@ def prepare(shoot: Shoot, analyzed: list[Analyzed]) -> Prepared:
             a.width,
             a.height,
             a.embedding.vector,
-            subject_scale(a.subjects, a.height, dominance),
+            frame_people(a.subjects, Size(a.width, a.height)),
         )
         for i, (f, a) in enumerate(zip(shoot.frames, analyzed, strict=True))
     ]
@@ -471,10 +466,16 @@ def print_errors(p: Prepared, params: SeriesParams) -> None:
         a, b = p.frames[i - 1], p.frames[i]
         gap = (b.time or 0.0) - (a.time or 0.0)
         kind = "лишний разрыв" if same_ref else "лишняя склейка"
-        scales = f"{a.scale:.3f}→{b.scale:.3f}" if a.scale and b.scale else "—"
+        people = "—"
+        if a.people is not None and b.people is not None:
+            al = align(a.people, b.people, params.people)
+            if al is not None:
+                changed = composition_changed(a.people, b.people, al, params.people)
+                state = "сменился" if changed else "тот же"
+                people = f"лица ×{al.scale:.2f}, пар {len(al.pairs)}, состав {state}"
         print(
             f"    #{i - 1}→#{i} {kind}: пауза {gap:.1f} с, сходство "
-            f"{float(a.vector @ b.vector):.3f}, крупность {scales}, "
+            f"{float(a.vector @ b.vector):.3f}, люди: {people}, "
             f"серии {p.reference[i - 1]}→{p.reference[i]}"
         )
 
@@ -505,8 +506,10 @@ def cmd_eval(args: argparse.Namespace) -> int:
     print(" по сходству:")
     defaults = SeriesParams()
     report(f"по умолчанию ({show(defaults)})", prepared, by_params(defaults))
-    no_scale = replace(defaults, scale_ratio=math.inf)
-    report("  то же без крупности (правило 3)", prepared, by_params(no_scale))
+    no_composition = replace(defaults, composition=False)
+    report("  то же без состава (правило 2)", prepared, by_params(no_composition))
+    no_people = replace(no_composition, scale_ratio=math.inf)
+    report("  то же без людей (правила 2 и 3)", prepared, by_params(no_people))
     candidates = grid(defaults)
     _, tuned = best(prepared, candidates)
     report(f"лучшие ({show(tuned)})", prepared, by_params(tuned))

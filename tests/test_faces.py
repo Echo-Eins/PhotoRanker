@@ -257,4 +257,5 @@ def test_analyze_without_face_models_warns(
     )
     assert code == 0
     err = capsys.readouterr().err
-    assert "лица, пробы лиц, объекты и цели фокуса не считаются" in err and "fetch-models" in err
+    assert "лица, пробы лиц, объекты, цели фокуса и серии по сходству не считаются" in err
+    assert "fetch-models" in err

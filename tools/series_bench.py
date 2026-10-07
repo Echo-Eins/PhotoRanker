@@ -2,7 +2,7 @@
 
 Определение съёмки — bench/series/<имя>.json: файлы Commons по времени съёмки, номер серии
 у каждого кадра, автор и лицензия. Самих снимков в репозитории нет: превью 500 px
-скачиваются в ~/.cache/photoranker/bench/<имя> (или $PHOTORANKER_BENCH_DIR).
+скачиваются в ~/.cache/photoranker/bench/<имя>/frames (или $PHOTORANKER_BENCH_DIR).
 
     .venv/bin/python tools/series_bench.py init ИМЯ --prefix "2017-06-07 Der Parthenon"
     .venv/bin/python tools/series_bench.py fetch bench/series/*.json
@@ -10,15 +10,17 @@
     .venv/bin/python tools/series_bench.py eval bench/series/*.json [--weights dinov2-base]
 
 init пишет заготовку с "series": null у каждого кадра — номера ставит разметчик. eval
-считает эмбеддинги настоящим процессом моделей тем же путём, что EmbeddingStage
-(embed_input → LoadedModel.embed), и печатает Pairwise F1 разбивки analysis.series:
-параметры по умолчанию, лучшие по сетке и перенос параметров с одной съёмки на другие.
+считает то, что нужно сериям, настоящим конвейером (превью импортируются в каталог
+бенчмарка bench.db, Runner берёт готовое из кэша по отпечаткам) и печатает Pairwise F1
+разбивки analysis.series: параметры по умолчанию, лучшие по сетке и перенос параметров с
+одной съёмки на другие.
 Сеть нужна только init и fetch; на частые запросы Commons отвечает 429 — ждём Retry-After.
 """
 
 import argparse
 import itertools
 import json
+import math
 import os
 import re
 import sys
@@ -33,22 +35,31 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import numpy.typing as npt
 from PIL import Image, ImageOps
 
-from photoranker.analysis.series import Frame, SeriesParams, find_series, same_orientation
-from photoranker.domain.photo import PhotoId
-from photoranker.eval.metrics import pairwise_scores
-from photoranker.imaging import decode
-from photoranker.imaging.exif import read_header
-from photoranker.pipeline.models import (
-    ModelRuntime,
-    ModelSpec,
-    ModelWorker,
-    default_model_python,
-    default_models_dir,
+from photoranker.analysis.series import (
+    Frame,
+    SeriesParams,
+    find_series,
+    same_orientation,
+    subject_scale,
 )
-from photoranker.stages.embedding import EmbeddingStage, embed_input
+from photoranker.domain.photo import PhotoId
+from photoranker.domain.series import Embedding
+from photoranker.domain.subjects import Subjects
+from photoranker.eval.metrics import pairwise_scores
+from photoranker.ingest import ingest_directory
+from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.pipeline import AnyStage, Pipeline
+from photoranker.pipeline.roles import EMBEDDING, SUBJECTS, Role
+from photoranker.pipeline.runner import Runner
+from photoranker.stages.detection import YoloDetectionStage
+from photoranker.stages.embedding import EmbeddingStage
+from photoranker.stages.faces import FaceStage
+from photoranker.stages.pose import YoloPoseStage
+from photoranker.stages.subjects import SubjectsStage
+from photoranker.storage.catalog import Catalog, photo_scope
+from photoranker.storage.codec import decode
 
 API = "https://commons.wikimedia.org/w/api.php"
 HEADERS = {"User-Agent": "PhotoRankerBench/0.1 (series benchmark, local research; python-urllib)"}
@@ -145,14 +156,23 @@ class Shoot:
     def cache(self) -> Path:
         return bench_dir() / self.name
 
+    @property
+    def frames_dir(self) -> Path:
+        """Только превью кадров: эту папку импортирует каталог бенчмарка как съёмку."""
+        return self.cache / "frames"
+
     def thumb(self, frame: dict[str, Any]) -> Path:
-        return self.cache / (re.sub(r"[^\w.-]+", "_", frame["file"]))
+        return self.frames_dir / thumb_name(frame)
 
     def labels(self) -> list[int]:
         series = [f.get("series") for f in self.frames]
         if any(not isinstance(s, int) for s in series):
             raise SystemExit(f"{self.path}: не у всех кадров стоит номер серии")
         return [int(s) for s in series if isinstance(s, int)]
+
+
+def thumb_name(frame: dict[str, Any]) -> str:
+    return re.sub(r"[^\w.-]+", "_", frame["file"])
 
 
 def load_shoot(path: Path) -> Shoot:
@@ -226,7 +246,7 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_fetch(args: argparse.Namespace) -> int:
     for shoot in map(load_shoot, args.bench):
-        shoot.cache.mkdir(parents=True, exist_ok=True)
+        shoot.frames_dir.mkdir(parents=True, exist_ok=True)
         need = [f for f in shoot.frames if not shoot.thumb(f).is_file()]
         print(f"{shoot.name}: нужно скачать {len(need)} из {len(shoot.frames)}")
         infos = image_infos([f["file"] for f in need]) if need else {}
@@ -243,11 +263,6 @@ def cmd_fetch(args: argparse.Namespace) -> int:
             print(f"  {k}/{len(need)} {frame['file']}", flush=True)
             time.sleep(1.0)
     return 0
-
-
-def load_rgb(path: Path) -> npt.NDArray[np.uint8]:
-    """Как в конвейере: канонический кадр, цвет приведён к sRGB (у превью Commons есть ICC)."""
-    return decode.load_rgb(path, read_header(path).orientation)
 
 
 def cmd_sheets(args: argparse.Namespace) -> int:
@@ -273,7 +288,8 @@ def cmd_sheets(args: argparse.Namespace) -> int:
             draw.text(
                 (x + 4, y + ch - 26), text, fill=(255, 255, 0) if gap > 30 else (255, 255, 255)
             )
-        out = shoot.cache / f"sheet_{k // per:02d}.jpg"
+        out = shoot.cache / "sheets" / f"sheet_{k // per:02d}.jpg"
+        out.parent.mkdir(parents=True, exist_ok=True)
         sheet.save(out, quality=85)
         print(out)
     return 0
@@ -282,29 +298,57 @@ def cmd_sheets(args: argparse.Namespace) -> int:
 # ---- оценка -------------------------------------------------------------------------------
 
 
-def embed_shoots(shoots: Sequence[Shoot], stage: EmbeddingStage) -> list[npt.NDArray[np.float32]]:
+def bench_pipeline(embedding: EmbeddingStage) -> Pipeline:
+    """Стадии, которые нужны сериям: эмбеддинг и объекты кадра (с детекцией, позой, лицами)."""
+    stages: tuple[AnyStage, ...] = (
+        FaceStage(),
+        YoloDetectionStage(),
+        YoloPoseStage(),
+        SubjectsStage(),
+        embedding,
+    )
+    return Pipeline(stages)
+
+
+@dataclass(frozen=True)
+class Analyzed:
+    embedding: Embedding
+    subjects: Subjects
+    width: int  # канонический кадр
+    height: int
+
+
+def analyze(shoots: Sequence[Shoot], pipeline: Pipeline) -> list[list[Analyzed]]:
+    """Превью каждой съёмки — съёмка каталога бенчмарка; считается недостающее, результаты
+    кадров — в порядке определения съёмки."""
     python = default_model_python()
     if python is None:
         raise SystemExit("нет среды моделей (.venv-models или $PHOTORANKER_MODEL_PYTHON)")
-    worker = ModelWorker(ModelRuntime(python=python, models_dir=default_models_dir()))
-    try:
-        spec = stage.model_spec()
-        model = worker.load(ModelSpec(spec.backend, spec.weights, spec.task, spec.half))
-        print(f"модель {model.model_id} на {model.device}; вход: короткая сторона "
-              f"{stage.short_side}, свёртка {stage.pool}")  # fmt: skip
-        out = []
+    runtime = ModelRuntime(python=python, models_dir=default_models_dir())
+    out = []
+    with Catalog(bench_dir() / "bench.db") as catalog:
         for shoot in shoots:
-            vectors = []
-            for i in range(0, len(shoot.frames), stage.batch):
-                images = [
-                    embed_input(load_rgb(shoot.thumb(f)), stage.short_side, stage.patch)
-                    for f in shoot.frames[i : i + stage.batch]
-                ]
-                vectors.append(model.embed(images, pool=stage.pool))
-            out.append(np.concatenate(vectors))
-        return out
-    finally:
-        worker.close()
+            record, _ = ingest_directory(catalog, shoot.frames_dir, shoot.name)
+            report = Runner(catalog, pipeline, workers=2, models=runtime).run(record)
+            if report.failed:
+                raise SystemExit(f"{shoot.name}: ошибки анализа {report.failures[:3]}")
+            by_name = {loc.rel_path: rec for loc, rec in catalog.shoot_photos(record.id)}
+            rows = []
+            for frame in shoot.frames:
+                rec = by_name[thumb_name(frame)]
+                emb = load(catalog, pipeline, EMBEDDING, rec.id)
+                subjects = load(catalog, pipeline, SUBJECTS, rec.id)
+                rows.append(Analyzed(emb, subjects, rec.size.width, rec.size.height))
+            out.append(rows)
+    return out
+
+
+def load[T](catalog: Catalog, pipeline: Pipeline, role: Role[T], photo: PhotoId) -> T:
+    stored = catalog.artifact(photo_scope(photo), role.name, pipeline.fingerprint(role))
+    if stored is None or stored.payload is None:
+        raise SystemExit(f"нет результата {role.name} кадра {photo}")
+    value: T = decode(role.output, stored.payload)
+    return value
 
 
 @dataclass(frozen=True)
@@ -312,17 +356,25 @@ class Prepared:
     shoot: Shoot
     frames: list[Frame]
     reference: list[int]
+    analyzed: list[Analyzed]
 
 
-def prepare(shoot: Shoot, vectors: npt.NDArray[np.float32]) -> Prepared:
-    frames = []
-    for i, f in enumerate(shoot.frames):
-        header = read_header(shoot.thumb(f))
-        size = header.orientation.oriented_size(header.stored_size)
-        frames.append(
-            Frame(PhotoId(str(i)), seconds(f["time"]), "bench", size.width, size.height, vectors[i])
+def prepare(shoot: Shoot, analyzed: list[Analyzed]) -> Prepared:
+    """Кадры для analysis.series — как их собирает SeriesStage: эмбеддинг и крупность."""
+    dominance = SeriesParams().main_dominance
+    frames = [
+        Frame(
+            PhotoId(str(i)),
+            seconds(f["time"]),
+            "bench",
+            a.width,
+            a.height,
+            a.embedding.vector,
+            subject_scale(a.subjects, a.height, dominance),
         )
-    return Prepared(shoot, frames, shoot.labels())
+        for i, (f, a) in enumerate(zip(shoot.frames, analyzed, strict=True))
+    ]
+    return Prepared(shoot, frames, shoot.labels(), analyzed)
 
 
 def predict(p: Prepared, params: SeriesParams) -> list[int]:
@@ -382,7 +434,9 @@ def best(
 
 
 def show(params: SeriesParams) -> str:
-    return f"порог {params.similarity:g}, назад {params.lookback}"
+    return (
+        f"порог {params.similarity:g}, назад {params.lookback}, крупность ×{params.scale_ratio:g}"
+    )
 
 
 def neighbour_auc(prepared: Sequence[Prepared]) -> tuple[float, int, int]:
@@ -417,9 +471,11 @@ def print_errors(p: Prepared, params: SeriesParams) -> None:
         a, b = p.frames[i - 1], p.frames[i]
         gap = (b.time or 0.0) - (a.time or 0.0)
         kind = "лишний разрыв" if same_ref else "лишняя склейка"
+        scales = f"{a.scale:.3f}→{b.scale:.3f}" if a.scale and b.scale else "—"
         print(
             f"    #{i - 1}→#{i} {kind}: пауза {gap:.1f} с, сходство "
-            f"{float(a.vector @ b.vector):.3f}, серии {p.reference[i - 1]}→{p.reference[i]}"
+            f"{float(a.vector @ b.vector):.3f}, крупность {scales}, "
+            f"серии {p.reference[i - 1]}→{p.reference[i]}"
         )
 
 
@@ -431,7 +487,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
             raise SystemExit(f"{s.name}: нет {len(missing)} превью; сначала fetch")
         s.labels()
     stage = EmbeddingStage(weights=args.weights, pool=args.pool, short_side=args.short_side)
-    prepared = [prepare(s, v) for s, v in zip(shoots, embed_shoots(shoots, stage), strict=True)]
+    print(f"эмбеддинг: {stage.weights}, свёртка {stage.pool}, короткая сторона {stage.short_side}")
+    analyzed = analyze(shoots, bench_pipeline(stage))
+    prepared = [prepare(s, a) for s, a in zip(shoots, analyzed, strict=True)]
     for p in prepared:
         n, k = len(p.frames), len(set(p.reference))
         print(f"{p.shoot.name}: {n} кадров, {k} серий")
@@ -447,6 +505,8 @@ def cmd_eval(args: argparse.Namespace) -> int:
     print(" по сходству:")
     defaults = SeriesParams()
     report(f"по умолчанию ({show(defaults)})", prepared, by_params(defaults))
+    no_scale = replace(defaults, scale_ratio=math.inf)
+    report("  то же без крупности (правило 3)", prepared, by_params(no_scale))
     candidates = grid(defaults)
     _, tuned = best(prepared, candidates)
     report(f"лучшие ({show(tuned)})", prepared, by_params(tuned))

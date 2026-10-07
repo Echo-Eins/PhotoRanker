@@ -409,18 +409,15 @@ def test_full_analysis_in_interface(tmp_path: Path) -> None:
 def test_series_in_photo_summary(env: Env, photo_factory: Callable[..., Path]) -> None:
     """Номер серии по сходству у каждого кадра; кадр, импортированный после расчёта, — без
     номера, пока анализ не пересчитает серии."""
-    from tests.test_series_stage import FakeEmbedding
+    from tests.test_series_stage import FakeEmbedding, NoSubjects
 
     assert env.client.get(f"/api/shoots/{env.shoot_id}/photos").json()["series"] is None
     assert all(p["series"] is None for p in env.photos())
-    pipeline = Pipeline((FakeEmbedding(), SeriesStage()))
+    pipeline = Pipeline((FakeEmbedding(), NoSubjects(), SeriesStage()))
     runtime = ModelRuntime(python=Path(sys.executable), models_dir=env.root / "models")
-    display = Pipeline(
-        tuple(
-            FakeEmbedding() if isinstance(s, EmbeddingStage) else s
-            for s in default_pipeline().stages
-        )
-    )
+    # показ ищет серии по отпечаткам своего конвейера — подделки те же, что при расчёте
+    fakes = {EmbeddingStage: FakeEmbedding(), SubjectsStage: NoSubjects()}
+    display = Pipeline(tuple(fakes.get(type(s), s) for s in default_pipeline().stages))
     library = Library(env.root / "lib.db", display)
     with Catalog(env.root / "lib.db") as catalog:
         shoot = catalog.shoot_by_id(ShootId(env.shoot_id))

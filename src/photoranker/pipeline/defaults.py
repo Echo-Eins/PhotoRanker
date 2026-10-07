@@ -27,6 +27,6 @@ def default_pipeline(
         stages += [YoloDetectionStage(), YoloPoseStage()]
     if detection and faces:
         stages += [SubjectsStage(), FocusStage()]
-    if detection and embeddings:  # эмбеддер исполняется в том же процессе моделей
+    if detection and faces and embeddings:  # серии берут крупность из объектов кадра
         stages += [EmbeddingStage(), SeriesStage()]
     return Pipeline(tuple(stages))

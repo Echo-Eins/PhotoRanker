@@ -1,20 +1,24 @@
-"""Стадии эмбеддинга и серий в конвейере: поддельный эмбеддер в процессе моделей."""
+"""Стадии эмбеддинга и серий в конвейере: поддельный эмбеддер в процессе моделей и
+поддельные объекты кадра."""
 
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any, ClassVar
 
 import numpy as np
 
-from photoranker.domain.geometry import Size
+from photoranker.domain.geometry import Box, Size
 from photoranker.domain.series import Embedding, SeriesSet
+from photoranker.domain.subjects import Face, Subject, SubjectCategory, Subjects
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.models import ModelRuntime, ModelSpec
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.pipeline.roles import EMBEDDING, SERIES
+from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS, Role
 from photoranker.pipeline.runner import Runner
+from photoranker.pipeline.stage import PhotoContext, PhotoStage
 from photoranker.stages.embedding import EmbeddingStage, embed_size
 from photoranker.stages.series import SeriesStage
 from photoranker.storage.catalog import Catalog, photo_scope, shoot_scope
@@ -26,6 +30,53 @@ from tests.conftest import write_jpeg
 class FakeEmbedding(EmbeddingStage):
     def model_spec(self) -> ModelSpec:
         return ModelSpec("fake", "fake-embed", "embed")
+
+
+@dataclass(frozen=True)
+class NoSubjects(PhotoStage[Subjects]):
+    """Объектов нет: серии решаются сходством и ориентацией."""
+
+    implementation: ClassVar[str] = "subjects.none"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = SUBJECTS
+
+    def run(self, ctx: PhotoContext) -> Subjects:
+        return Subjects(())
+
+
+@dataclass(frozen=True)
+class SquareFace(PhotoStage[Subjects]):
+    """Один человек, его лицо — светлый квадрат на тёмном кадре (нет квадрата — лица нет):
+    размер квадрата задаёт крупность."""
+
+    implementation: ClassVar[str] = "subjects.square-face"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = SUBJECTS
+
+    def run(self, ctx: PhotoContext) -> Subjects:
+        ys, xs = np.nonzero(ctx.luminance() > 0.6)
+        size = ctx.record.size
+        face = None
+        if len(xs):
+            box = Box(float(xs.min()), float(ys.min()), float(xs.max() + 1), float(ys.max() + 1))
+            face = Face(box, 0.9, None, None, None)
+        person = Subject(
+            0, SubjectCategory.PERSON, "person", Box(0, 0, size.width, size.height), 0.9,
+            None, face, None, (), 0.5,
+        )  # fmt: skip
+        return Subjects((person,))
+
+
+@dataclass(frozen=True)
+class ConstEmbedding(PhotoStage[Embedding]):
+    """Все кадры одинаковы для эмбеддинга: серии решают ориентация и крупность."""
+
+    implementation: ClassVar[str] = "embed.const"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = EMBEDDING
+
+    def run(self, ctx: PhotoContext) -> Embedding:
+        return Embedding("const", np.ones(4, np.float32) / 2)
 
 
 def test_embed_size_keeps_aspect_and_patch() -> None:
@@ -47,12 +98,12 @@ def test_series_from_embeddings(tmp_path: Path, photo_factory: Callable[..., Pat
         gray = np.full((300, 400, 3), level, np.uint8)
         write_jpeg(tmp_path / "shoot" / f"{i}.jpg", gray, orientation=orientation,
                    taken=datetime(2026, 10, 7, 12, 0, i))  # fmt: skip
-    pipeline = Pipeline((FakeEmbedding(), SeriesStage()))
+    pipeline = Pipeline((FakeEmbedding(), NoSubjects(), SeriesStage()))
     runtime = ModelRuntime(python=Path(sys.executable), models_dir=tmp_path / "models")
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
         report = Runner(catalog, pipeline, workers=0, models=runtime).run(shoot)
-        assert (report.computed, report.failed) == (7 + 1, 0)
+        assert (report.computed, report.failed) == (7 + 7 + 1, 0)
         names = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
         vectors = {}
         for pid, name in names.items():
@@ -69,3 +120,31 @@ def test_series_from_embeddings(tmp_path: Path, photo_factory: Callable[..., Pat
         assert got == [["0.jpg", "1.jpg"], ["2.jpg", "3.jpg"], ["4.jpg"], ["5.jpg"], ["6.jpg"]]
         assert [s.index for s in ss.items] == [0, 1, 2, 3, 4]
         assert ss.items[0].cohesion > 0.99
+
+
+def test_series_split_by_subject_scale(tmp_path: Path) -> None:
+    """Правило 3 в конвейере: эмбеддинг у всех кадров один, крупность — высота «лица» в
+    долях высоты кадра. 60 → 66 px (×1,1) — та же серия; → 90 (×1,36) — новая; кадр без
+    лица крупность не меняет, следующий сравнивается с последним измеренным (90 → 92);
+    → 60 (×1,53) — новая; 60 → без лица → 84: сравнение с 60 (×1,4) — новая серия, хотя
+    сосед без лица."""
+    for i, side in enumerate([60, 66, 90, None, 92, 60, None, 84]):
+        img = np.full((300, 400, 3), 40, np.uint8)
+        if side is not None:
+            img[100 : 100 + side, 150 : 150 + side] = 255
+        write_jpeg(tmp_path / "shoot" / f"{i}.jpg", img, taken=datetime(2026, 10, 7, 12, 0, i))
+    pipeline = Pipeline((ConstEmbedding(), SquareFace(), SeriesStage()))
+    with Catalog(tmp_path / "lib.db") as catalog:
+        shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
+        report = Runner(catalog, pipeline, workers=0).run(shoot)
+        assert report.failed == 0, report.failures
+        names = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
+        a = catalog.artifact(shoot_scope(shoot.id), "series", pipeline.fingerprint(SERIES))
+        assert a is not None and a.payload is not None
+        got = [[names[p] for p in s.photos] for s in decode(SeriesSet, a.payload).items]
+        assert got == [
+            ["0.jpg", "1.jpg"],
+            ["2.jpg", "3.jpg", "4.jpg"],
+            ["5.jpg", "6.jpg"],
+            ["7.jpg"],
+        ]

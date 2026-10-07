@@ -38,8 +38,8 @@ def analysis_setup(
     if absent:
         names = ", ".join(a.name for a in absent)
         warnings.append(
-            f"нет файлов моделей лиц в {models_dir} ({names}): лица, пробы лиц, объекты и "
-            "цели фокуса не считаются; скачать — photoranker fetch-models"
+            f"нет файлов моделей лиц в {models_dir} ({names}): лица, пробы лиц, объекты, "
+            "цели фокуса и серии по сходству не считаются; скачать — photoranker fetch-models"
         )
     runtime = None
     if not no_models:
@@ -59,7 +59,7 @@ def analysis_setup(
         else:
             runtime = ModelRuntime(python=python, models_dir=models_dir, device=device)
     embed_absent = missing(EMBED_ASSETS, models_dir)
-    if runtime is not None and embed_absent:
+    if runtime is not None and not absent and embed_absent:
         warnings.append(
             f"нет эмбеддера кадров в {models_dir} ({embed_absent[0].name.split('/')[0]}): серии "
             "по сходству не строятся, кадры группируются по паузам; скачать — "

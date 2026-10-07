@@ -3,8 +3,17 @@
 import numpy as np
 import pytest
 
-from photoranker.analysis.series import Frame, SeriesParams, find_series, same_orientation
+from photoranker.analysis.series import (
+    Frame,
+    SeriesParams,
+    find_series,
+    same_orientation,
+    scale_changed,
+    subject_scale,
+)
+from photoranker.domain.geometry import Box
 from photoranker.domain.photo import PhotoId
+from photoranker.domain.subjects import Face, Subject, SubjectCategory, Subjects
 
 P = SeriesParams(similarity=0.7, lookback=3)
 RNG = np.random.default_rng(0)
@@ -100,3 +109,47 @@ def test_untimed_frames_go_last() -> None:
     frames = [frame("n1", None, vec(0, 0.2)), frame("t1", 10.0, a), frame("t2", 11.0, vec(1))]
     assert series(frames) == [["t1"], ["t2"], ["n1"]]  # n1 похож на t1, но идёт после t2
     assert series([frame("n1", None, a), frame("n2", None, vec(0, 0.2))]) == [["n1", "n2"]]
+
+
+def person(
+    prominence: float, face_height: float | None, category: SubjectCategory = SubjectCategory.PERSON
+) -> Subject:
+    face = (
+        None
+        if face_height is None
+        else Face(Box(10, 10, 10 + face_height, 10 + face_height), 0.9, None, None, None)
+    )
+    return Subject(
+        0, category, category.value, Box(0, 0, 100, 100), 0.9, None, face, None, (), prominence
+    )
+
+
+def test_subject_scale_only_for_a_clear_main_person() -> None:
+    """Крупность — лицо главного человека в долях высоты кадра; не мерится, если людей нет,
+    главный неоднозначен (второй ≥ 0,7 от него) или его лицо не найдено — по лицу другого
+    человека сравнение было бы ложным."""
+
+    def scale(*items: Subject) -> float | None:
+        return subject_scale(Subjects(items), 1000, 0.7)
+
+    assert scale() is None
+    assert scale(person(0.6, 250)) == 0.25
+    assert scale(person(0.6, 250), person(0.3, 100)) == 0.25  # второй — фон
+    assert scale(person(0.6, 250), person(0.45, 100)) is None  # двое почти равных
+    assert scale(person(0.6, None), person(0.2, 100)) is None  # главный отвернулся
+    # животное и предмет крупность не задают и главного не оспаривают
+    assert scale(person(0.5, 200), person(0.9, None, SubjectCategory.ANIMAL)) == 0.2
+
+
+def test_scale_change_splits_series() -> None:
+    v = vec(0)
+    plan = [("a", 0.40), ("b", 0.36), ("c", None), ("d", 0.25), ("e", 0.26)]
+    frames = [Frame(PhotoId(n), float(t), "a", 6000, 4000, v, sc) for t, (n, sc) in enumerate(plan)]
+    # 0,40 → 0,36 (×1,11) — та же; c без лица; d: 0,36 → 0,25 (×1,44) — новая
+    assert series(frames) == [["a", "b", "c"], ["d", "e"]]
+    assert series(frames, SeriesParams(similarity=0.7, scale_ratio=1.5)) == [
+        ["a", "b", "c", "d", "e"]
+    ]
+    assert not scale_changed(0.4, 0.4 / 1.3, 1.3)  # ровно на пороге — ещё та же
+    assert scale_changed(0.4, 0.4 / 1.31, 1.3)
+    assert not scale_changed(None, 0.2, 1.3) and not scale_changed(0.2, None, 1.3)

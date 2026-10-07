@@ -1,5 +1,6 @@
-"""Настоящий DINOv2 в процессе моделей. Медленный: pytest -m slow; пропускается, если нет
-среды моделей или файлов эмбеддера (photoranker fetch-models)."""
+"""Настоящие серии: DINOv2 и объекты кадра (лица, YOLO-детекция и поза) в процессе моделей.
+Медленный: pytest -m slow; пропускается, если нет среды моделей, весов YOLO или файлов
+моделей лиц и эмбеддера (photoranker fetch-models)."""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -9,15 +10,21 @@ import cv2
 import numpy as np
 import pytest
 
-from photoranker.assets import EMBED_ASSETS, missing
+from photoranker.analysis.series import SeriesParams, subject_scale
+from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, missing
 from photoranker.domain.series import Embedding, SeriesSet
+from photoranker.domain.subjects import Subjects
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.pipeline.roles import EMBEDDING, SERIES
+from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS
 from photoranker.pipeline.runner import Runner
+from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
+from photoranker.stages.faces import FaceStage
+from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.series import SeriesStage
+from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
 from tests.conftest import real_rgb, write_jpeg
@@ -25,16 +32,22 @@ from tests.conftest import real_rgb, write_jpeg
 pytestmark = pytest.mark.slow
 
 PYTHON = default_model_python()
+MODELS = default_models_dir()
+YOLO = [MODELS / s.weights for s in (YoloDetectionStage(), YoloPoseStage())]
 needs_models = pytest.mark.skipif(
-    PYTHON is None or bool(missing(EMBED_ASSETS, default_models_dir())),
-    reason="нет среды моделей или файлов эмбеддера (photoranker fetch-models)",
+    PYTHON is None
+    or bool(missing((*EMBED_ASSETS, *FACE_ASSETS), MODELS))
+    or not all(w.exists() for w in YOLO),
+    reason="нет среды моделей, весов YOLO или моделей лиц и эмбеддера (fetch-models)",
 )
 
 
 @needs_models
 def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> None:
     """Тот же сюжет со сдвигом кадра и другой яркостью — одна серия; другие сюжеты — свои.
-    Повёрнутый кадр идёт в модель отдельной пачкой (другой размер входа)."""
+    Повёрнутый кадр идёт в модель отдельной пачкой (другой размер входа). Крупность по
+    настоящим объектам кадра у астронавта (один человек, лицо видно) мерится и почти не
+    меняется от сдвига."""
     astro = real_rgb("astronaut")
     shifted = cv2.convertScaleAbs(np.roll(astro, 24, axis=1), alpha=0.85, beta=10)
     write_jpeg(tmp_path / "shoot" / "0.jpg", astro, taken=datetime(2026, 10, 7, 12, 0, 0))
@@ -42,7 +55,8 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
     photo_factory("2.jpg", "coffee", taken=datetime(2026, 10, 7, 12, 0, 2))
     photo_factory("3.jpg", "chelsea", taken=datetime(2026, 10, 7, 12, 0, 3), orientation=6)
     assert PYTHON is not None
-    pipeline = Pipeline((EmbeddingStage(), SeriesStage()))
+    stages = (FaceStage(), YoloDetectionStage(), YoloPoseStage(), SubjectsStage())
+    pipeline = Pipeline((*stages, EmbeddingStage(), SeriesStage()))
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
         report = Runner(catalog, pipeline, workers=0, models=ModelRuntime(python=PYTHON)).run(shoot)
@@ -67,4 +81,14 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
         a = catalog.artifact(shoot_scope(shoot.id), "series", pipeline.fingerprint(SERIES))
         assert a is not None and a.payload is not None
         got = [[names[p] for p in s.photos] for s in decode(SeriesSet, a.payload).items]
+        scales = {}
+        for loc, rec in catalog.shoot_photos(shoot.id):
+            sa = catalog.artifact(photo_scope(rec.id), "subjects", pipeline.fingerprint(SUBJECTS))
+            assert sa is not None and sa.payload is not None
+            subjects = decode(Subjects, sa.payload)
+            dominance = SeriesParams().main_dominance
+            scales[loc.rel_path] = subject_scale(subjects, rec.size.height, dominance)
+        s0, s1 = scales["0.jpg"], scales["1.jpg"]
+        assert s0 is not None and s1 is not None, scales
+        assert 0.1 < s0 < 0.5 and max(s0, s1) / min(s0, s1) < 1.1, scales
         assert got == [["0.jpg", "1.jpg"], ["2.jpg"], ["3.jpg"]]

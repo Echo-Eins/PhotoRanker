@@ -190,3 +190,15 @@ class FocusReport:
 
     frame: RegionSharpness
     targets: tuple[TargetSharpness, ...]
+    frame_scale: float = 1.0  # пикселей карты кадра на пиксель кадра — как у TargetSharpness
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.frame_scale) and self.frame_scale > 0):
+            raise ValueError(f"масштаб карты кадра должен быть положительным: {self.frame_scale}")
+
+    @property
+    def frame_sigma_frame(self) -> float | None:
+        """σ краёв самой резкой части кадра (25-й перцентиль) в пикселях кадра — сравнима с
+        TargetSharpness.edge_sigma_frame: резко ли что-то кроме главной цели."""
+        sigma = self.frame.edge_sigma
+        return None if sigma is None else sigma / self.frame_scale

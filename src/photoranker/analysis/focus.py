@@ -97,7 +97,7 @@ def focus_report(
             measured.append(
                 TargetSharpness(t, region_sharpness(m, t.region), map_scale(m), m is probe)
             )
-    return FocusReport(frame_sharpness(frame_map), tuple(measured))
+    return FocusReport(frame_sharpness(frame_map), tuple(measured), map_scale(frame_map))
 
 
 def probes_by_face(

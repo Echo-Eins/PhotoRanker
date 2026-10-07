@@ -125,6 +125,10 @@ def test_report_routes_targets_to_probe_or_frame_map(maps) -> None:  # type: ign
     cup = subject(1, Box(10, 200, 100, 290), SubjectCategory.OBJECT, label="cup")
     report = focus_report(Subjects((cat, cup)), fm, probes_by_face([f], [probe]))
     assert report.frame == frame_sharpness(fm)
+    # σ самой резкой части кадра — в пикселях кадра, как у целей
+    assert report.frame_scale == pytest.approx(fm.size.width / 451)
+    assert report.frame.edge_sigma is not None
+    assert report.frame_sigma_frame == pytest.approx(report.frame.edge_sigma / report.frame_scale)
     by_level: dict[TargetLevel, list[TargetSharpness]] = {}
     for t in report.targets:
         by_level.setdefault(t.target.level, []).append(t)

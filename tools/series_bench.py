@@ -160,6 +160,15 @@ class Shoot:
     def thumb(self, frame: dict[str, Any]) -> Path:
         return self.frames_dir / thumb_name(frame)
 
+    @property
+    def originals_dir(self) -> Path:
+        """Оригиналы в полном разрешении: на превью 500 px резкость не проверить — оно
+        уменьшено и уже «резкое», а краёв на карте кадра единицы."""
+        return self.cache / "originals"
+
+    def original(self, frame: dict[str, Any]) -> Path:
+        return self.originals_dir / thumb_name(frame)
+
     def labels(self) -> list[int]:
         series = [f.get("series") for f in self.frames]
         if any(not isinstance(s, int) for s in series):
@@ -242,20 +251,21 @@ def cmd_init(args: argparse.Namespace) -> int:
 
 def cmd_fetch(args: argparse.Namespace) -> int:
     for shoot in map(load_shoot, args.bench):
-        shoot.frames_dir.mkdir(parents=True, exist_ok=True)
-        need = [f for f in shoot.frames if not shoot.thumb(f).is_file()]
+        target = shoot.original if args.originals else shoot.thumb
+        target(shoot.frames[0]).parent.mkdir(parents=True, exist_ok=True)
+        need = [f for f in shoot.frames if not target(f).is_file()]
         print(f"{shoot.name}: нужно скачать {len(need)} из {len(shoot.frames)}")
         infos = image_infos([f["file"] for f in need]) if need else {}
         for k, frame in enumerate(need, 1):
             info = infos.get(frame["file"])
             if info is None:
                 raise SystemExit(f"на Commons нет файла {frame['file']!r}")
-            data = get(info["thumburl"])
+            data = get(info["url"] if args.originals else info["thumburl"])
             if data[:3] != b"\xff\xd8\xff":
                 raise SystemExit(f"{frame['file']}: пришёл не JPEG")
-            part = shoot.thumb(frame).with_suffix(".part")
+            part = target(frame).with_suffix(".part")
             part.write_bytes(data)
-            part.replace(shoot.thumb(frame))
+            part.replace(target(frame))
             print(f"  {k}/{len(need)} {frame['file']}", flush=True)
             time.sleep(1.0)
     return 0
@@ -539,8 +549,9 @@ def main() -> int:
     p.add_argument("--prefix", required=True)
     p.add_argument("--out")
     p.set_defaults(func=cmd_init)
-    p = sub.add_parser("fetch", help="скачать превью в кэш")
+    p = sub.add_parser("fetch", help="скачать превью (или оригиналы) в кэш")
     p.add_argument("bench", nargs="+", type=Path)
+    p.add_argument("--originals", action="store_true", help="оригиналы в полном разрешении")
     p.set_defaults(func=cmd_fetch)
     p = sub.add_parser("sheets", help="контактные листы для разметки")
     p.add_argument("bench", type=Path)

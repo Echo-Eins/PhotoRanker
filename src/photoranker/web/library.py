@@ -26,6 +26,8 @@ from typing import Any, Literal
 import numpy as np
 from PIL import Image
 
+from photoranker.analysis import findings
+from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.sharpness.render import tile_rgba
 from photoranker.domain.decisions import MAX_RATING, Decision, Flag
 from photoranker.domain.geometry import Box, BoxMask, Disk, Region
@@ -52,19 +54,8 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
 
-# Предварительные пороги, до разметки. Замеры 2026-10-07 (~25 лиц, docs/MODELS.md):
-# закрытые глаза — открытость 0,14–0,63 и просвет век 0,01–0,20; открытые — 0,68–0,98 и
-# 0,20–0,33 (в очках просвет до 0,6). Закрытым считается глаз, у которого низки обе меры.
-EYE_CLOSED_OPENNESS = 0.6
-EYE_CLOSED_APERTURE = 0.15
-MIN_EYE_SUPPORT = 20.0  # краевых точек в круге глаза: у лица ~120 px их 2–12 — не мерится
-MIN_TARGET_SUPPORT = 10.0
-# Смаз — по лицу, голове или телу, не по глазу: в маленькой области направление краёв
-# задаёт сам предмет (ресницы). Замер 2026-10-07: σ вдоль / поперёк у резких и равномерно
-# размытых кадров — глаз 1,25–1,87, лицо 1,14–1,52, тело до 1,75; смаз 9 px — лицо 2,91
-# (направление верное), а глаза 2,0–2,5 с неверным направлением.
-MOTION_RATIO = 2.0
-MOTION_MIN_SUPPORT = 1000.0
+# Правила и пороги — общие с ранжированием (analysis.findings), предварительные до разметки.
+RULES = FindingParams()
 MOTION_LEVELS = (TargetLevel.FACE, TargetLevel.HEAD, TargetLevel.BODY, TargetLevel.OBJECT)
 
 DISPLAY_ROLES = (
@@ -114,76 +105,25 @@ def camera_text(c: CaptureInfo) -> str:
     return " ".join(p for p in (make, model) if p)
 
 
-def eye_closed(e: EyeObservation) -> bool | None:
-    """Предварительно: закрыт, если низки и оценка модели, и просвет век. None — не мерился."""
-    if e.openness is None or e.aperture is None:
-        return None
-    return e.openness < EYE_CLOSED_OPENNESS and e.aperture < EYE_CLOSED_APERTURE
-
-
-def face_eyes_state(face: Face) -> Literal["open", "closed", "unknown"]:
-    states = [eye_closed(e) for e in (face.eye_right, face.eye_left) if e is not None]
-    if any(s is True for s in states):
-        return "closed"  # подмигивание тоже
-    if len(states) == 2 and all(s is False for s in states):
-        return "open"
-    return "unknown"
-
-
-def _usable(t: TargetSharpness) -> bool:
-    sh = t.sharpness
-    need = MIN_EYE_SUPPORT if t.target.level is TargetLevel.EYE else MIN_TARGET_SUPPORT
-    return sh.edge_sigma is not None and sh.edge_support >= need
-
-
 def main_target(report: FocusReport) -> TargetSharpness | None:
-    """Главная цель кадра — до выбора главного объекта по серии: самый заметный живой
-    объект (у людей и животных есть цели уровня тела и выше), иначе самый заметный
-    предмет; у него — самая важная цель, которую можно измерить, а из двух глаз — более
-    резкий (фокусируют на ближний)."""
-    subjects = sorted({t.target.subject for t in report.targets if t.target.subject is not None})
-    living = [
-        s
-        for s in subjects
-        if any(t.target.subject == s and t.target.level <= TargetLevel.BODY for t in report.targets)
-    ]
-    for subject in living or subjects:
-        own = [t for t in report.targets if t.target.subject == subject and _usable(t)]
-        if not own:
-            continue
-        level = min(t.target.level for t in own)
-        same = [t for t in own if t.target.level == level]
-        return min(same, key=lambda t: t.edge_sigma_frame or math.inf)
-    return None
+    return findings.main_target(report, RULES)
+
+
+def motion_json(m: findings.Motion | None) -> dict[str, Any] | None:
+    if m is None:
+        return None
+    out: dict[str, Any] = {"angle": round(m.degrees, 1), "ratio": round(m.ratio, 2)}
+    if m.level is not None:
+        out = {"level": m.level.name.lower(), **out}
+    return out
 
 
 def subject_motion(report: FocusReport, subject: int | None) -> dict[str, Any] | None:
-    """Смаз объекта — по самой важной его цели из лица, головы, тела, предмета."""
-    own = sorted(
-        (
-            t
-            for t in report.targets
-            if t.target.subject == subject and t.target.level in MOTION_LEVELS
-        ),
-        key=lambda t: t.target.level,
-    )
-    for t in own:
-        m = motion_blur(t.sharpness)
-        if m is not None:
-            return {"level": t.target.level.name.lower(), **m}
-    return None
+    return motion_json(findings.subject_motion(report, subject, RULES))
 
 
-def motion_blur(sh: RegionSharpness) -> dict[str, float] | None:
-    """Предварительно: смаз, если края вдоль одного направления заметно шире остальных.
-    Только для крупных областей (MOTION_MIN_SUPPORT краёв)."""
-    d = sh.directional
-    if d is None or sh.edge_support < MOTION_MIN_SUPPORT or d.sigma_across <= 0:
-        return None
-    ratio = d.sigma_along / d.sigma_across
-    if ratio < MOTION_RATIO:
-        return None
-    return {"angle": round(math.degrees(d.angle), 1), "ratio": round(ratio, 2)}
+def motion_blur(sh: RegionSharpness) -> dict[str, Any] | None:
+    return motion_json(findings.motion_blur(sh, RULES))
 
 
 def _num(v: float | None, digits: int = 3) -> float | None:
@@ -254,7 +194,7 @@ def eye_json(side: str, e: EyeObservation) -> dict[str, Any]:
         "openness": _num(e.openness),
         "aperture": _num(e.aperture),
         "confidence": round(e.confidence, 3),
-        "closed": eye_closed(e),
+        "closed": findings.eye_closed(e, RULES),
     }
 
 
@@ -268,7 +208,7 @@ def face_json(face: Face) -> dict[str, Any]:
         "box": box_json(face.box),
         "score": round(face.score, 3),
         "eyes": eyes,
-        "state": face_eyes_state(face),
+        "state": findings.face_eyes_state(face, RULES),
     }
 
 
@@ -401,9 +341,9 @@ class Library:
             "photos": photos,
             "series": None if series is None else {"count": series[0]},
             "thresholds": {
-                "eyeClosedOpenness": EYE_CLOSED_OPENNESS,
-                "eyeClosedAperture": EYE_CLOSED_APERTURE,
-                "motionRatio": MOTION_RATIO,
+                "eyeClosedOpenness": RULES.eye_closed_openness,
+                "eyeClosedAperture": RULES.eye_closed_aperture,
+                "motionRatio": RULES.motion_ratio,
             },
         }
 
@@ -443,7 +383,7 @@ class Library:
         if key[2] is not None:
             f = self._load(pid, "faces", Faces)
             if f is not None:
-                states = [face_eyes_state(face) for face in f.items]
+                states = [findings.face_eyes_state(face, RULES) for face in f.items]
                 summary["faces"] = len(f.items)
                 summary["closed"] = states.count("closed")
                 summary["eyes"] = states[0] if states else None  # самое уверенное лицо

@@ -8,6 +8,7 @@ from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.probes import FaceProbeStage
+from photoranker.stages.ranking import RankingStage
 from photoranker.stages.series import SeriesStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
@@ -28,5 +29,5 @@ def default_pipeline(
     if detection and faces:
         stages += [SubjectsStage(), FocusStage()]
     if detection and faces and embeddings:  # серии берут крупность из объектов кадра
-        stages += [EmbeddingStage(), SeriesStage()]
+        stages += [EmbeddingStage(), SeriesStage(), RankingStage()]
     return Pipeline(tuple(stages))

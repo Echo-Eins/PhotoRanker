@@ -1,0 +1,139 @@
+"""Ранжирование v0 (analysis.ranking, RankingStage): порядок в серии, брак, спорные серии,
+объяснение вкладами."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, ClassVar
+
+import numpy as np
+import pytest
+
+from photoranker.analysis.ranking import RankingParams, rank_series
+from photoranker.domain.findings import FindingCode
+from photoranker.domain.geometry import Box
+from photoranker.domain.photo import PhotoId
+from photoranker.domain.ranking import ShootRanking
+from photoranker.domain.sharpness import FocusReport
+from photoranker.domain.subjects import TargetLevel
+from photoranker.ingest import ingest_directory
+from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.roles import FOCUS, RANKING, Role
+from photoranker.pipeline.runner import Runner
+from photoranker.pipeline.stage import PhotoContext, PhotoStage
+from photoranker.stages.ranking import RankingStage
+from photoranker.stages.series import SeriesStage
+from photoranker.storage.catalog import Catalog, shoot_scope
+from photoranker.storage.codec import decode
+from tests.conftest import write_jpeg
+from tests.test_findings import MAN, SHARP, face, facts, person, report, ts
+from tests.test_series_stage import ConstEmbedding, SquareFace
+
+IDS = [PhotoId(c) for c in "abcd"]
+
+
+def test_sharpest_first_rejects_after_unanalyzed_last() -> None:
+    soft = facts(report(ts(TargetLevel.FACE, 1.3), frame_sigma=1.0), MAN)
+    sharp = facts(SHARP, MAN)
+    blink = facts(SHARP, person(0, 0.5, face(closed=True)))
+    r = rank_series(7, IDS, [soft, blink, None, sharp])
+    order = [v.photo for v in r.verdicts]
+    assert order == [IDS[3], IDS[0], IDS[1], IDS[2]]  # резкий, помягче, брак, без анализа
+    assert [v.rank for v in r.verdicts] == [1, 2, 3, 4]
+    best, _, closed, unknown = r.verdicts
+    assert closed.rejected and [f.code for f in closed.findings] == [FindingCode.EYES_CLOSED]
+    assert not unknown.rejected and unknown.contributions == () and unknown.findings == ()
+    assert best.main_subject == 0 and r.series == 7
+
+
+def test_score_is_the_sum_of_contributions() -> None:
+    soft = facts(report(ts(TargetLevel.FACE, 2.0), frame_sigma=1.0), MAN)  # фокус мимо
+    r = rank_series(0, IDS[:2], [soft, facts(SHARP, MAN)])
+    worst = r.verdicts[1]
+    assert worst.photo == IDS[0] and worst.rejected  # тяжесть 1,0 ≥ 0,7
+    assert worst.score == pytest.approx(sum(c.amount for c in worst.contributions))
+    amounts = [abs(c.amount) for c in worst.contributions]
+    assert amounts == sorted(amounts, reverse=True)  # объяснение — самое важное первым
+    names = {c.feature for c in worst.contributions}
+    assert {"focus.target_rel", "focus.missed"} <= names
+
+
+def test_disputed_when_two_best_are_close() -> None:
+    a, b = facts(SHARP, MAN), facts(SHARP, MAN)
+    assert rank_series(0, IDS[:2], [a, b]).disputed
+    soft = facts(report(ts(TargetLevel.FACE, 1.3), frame_sigma=1.0), MAN)
+    assert not rank_series(0, IDS[:2], [a, soft]).disputed
+    assert not rank_series(0, IDS[:1], [a]).disputed  # один кадр — спорить не о чем
+    assert rank_series(0, IDS[:2], [a, b], RankingParams(disputed_margin=0.0)).disputed is False
+
+
+@dataclass(frozen=True)
+class GrayFocus(PhotoStage[FocusReport]):
+    """Подделка резкости: чем темнее кадр, тем мягче лицо (σ = 1 + (255 − яркость)/100)."""
+
+    implementation: ClassVar[str] = "focus.gray"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = FOCUS
+
+    def run(self, ctx: PhotoContext) -> FocusReport:
+        sigma = 1.0 + (255.0 - float(ctx.rgb().mean())) / 100.0
+        return report(ts(TargetLevel.FACE, sigma), frame_sigma=1.0)
+
+
+def test_ranking_stage_in_pipeline(tmp_path: Path) -> None:
+    """Серия из трёх кадров одного «лица»: лучший — самый светлый (самый резкий по подделке)."""
+    for i, level in enumerate([200, 250, 150]):
+        img = np.full((300, 400, 3), level, np.uint8)
+        img[100:160, 150:210] = 255  # «лицо» одного размера — одна серия
+        write_jpeg(tmp_path / "shoot" / f"{i}.jpg", img, taken=datetime(2026, 10, 8, 12, 0, i))
+    pipeline = Pipeline(
+        (ConstEmbedding(), SquareFace(), GrayFocus(), SeriesStage(), RankingStage())
+    )
+    with Catalog(tmp_path / "lib.db") as catalog:
+        shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
+        rep = Runner(catalog, pipeline, workers=0).run(shoot)
+        assert rep.failed == 0, rep.failures
+        names = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
+        a = catalog.artifact(shoot_scope(shoot.id), "ranking", pipeline.fingerprint(RANKING))
+        assert a is not None and a.payload is not None
+        ranking = decode(ShootRanking, a.payload)
+    assert ranking.model == "rules-v0" and len(ranking.items) == 1
+    assert [names[v.photo] for v in ranking.items[0].verdicts] == ["1.jpg", "0.jpg", "2.jpg"]
+
+
+def test_reject_goes_below_even_with_higher_score() -> None:
+    """Брак ниже любого кадра без брака, даже с баллом выше: резкий кадр с закрытыми
+    глазами (балл ≈ 0,5) — после мягкого кадра со срезанным лицом (≈ 0,2). Спорность —
+    только между кадрами без брака: здесь он один."""
+    cut = person(0, 0.5, face(Box(0, 150, 140, 330)))
+    weak = facts(report(ts(TargetLevel.FACE, 1.45), frame_sigma=1.0), cut)
+    blink = facts(SHARP, person(0, 0.5, face(closed=True)))
+    r = rank_series(0, IDS[:2], [blink, weak])
+    first, second = r.verdicts
+    assert first.photo == IDS[1] and not first.rejected
+    assert second.photo == IDS[0] and second.rejected and second.score > first.score
+    assert not r.disputed
+
+
+def test_mild_reject_code_below_threshold_is_not_a_reject() -> None:
+    """Фокус мимо тяжести 0,5 (вполовину мягче лучшего) — находка, но не брак (порог 0,7)."""
+    mild = facts(report(ts(TargetLevel.FACE, 1.5), frame_sigma=1.0), MAN)
+    r = rank_series(0, IDS[:2], [mild, facts(SHARP, MAN)])
+    v = r.verdicts[1]
+    assert [(f.code, f.severity) for f in v.findings] == [
+        (FindingCode.FOCUS_MISSED, pytest.approx(0.5))
+    ]
+    assert not v.rejected
+
+
+def test_missing_sharpness_is_neutral() -> None:
+    """У кадра нет измеримой главной цели — ему медиана серии: он не первый за счёт
+    отсутствия штрафа и не последний за счёт отсутствия признака."""
+    a = facts(report(ts(TargetLevel.FACE, 1.0), frame_sigma=1.0), MAN)
+    b = facts(report(ts(TargetLevel.FACE, 1.3), frame_sigma=1.0), MAN)  # мягче, без находок
+    c = facts(report(ts(TargetLevel.FACE, None), frame_sigma=1.0), MAN)  # σ лица не измерена
+    assert c.main is None or c.main.edge_sigma_frame is None
+    r = rank_series(0, IDS[:3], [a, b, c])
+    assert [v.photo for v in r.verdicts] == [IDS[0], IDS[2], IDS[1]]  # c — посередине, как медиана
+    middle = r.verdicts[1]
+    assert {x.feature for x in middle.contributions} == {"focus.target_rel", "focus.frame_rel"}

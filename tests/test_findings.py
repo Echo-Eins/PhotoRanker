@@ -1,0 +1,236 @@
+"""Находки (analysis.findings): правила LABELING.md, раздел 6, и его исключения — на
+синтетических измерениях с известным ответом."""
+
+import math
+
+import numpy as np
+import pytest
+
+from photoranker.analysis.findings import (
+    FindingParams,
+    FrameFacts,
+    Motion,
+    eye_closed,
+    face_eyes_state,
+    findings,
+    frame_facts,
+    main_target,
+    series_context,
+)
+from photoranker.domain.findings import FindingCode
+from photoranker.domain.geometry import Box, Disk, Point, Size
+from photoranker.domain.sharpness import (
+    DirectionalBlur,
+    FocusReport,
+    RegionSharpness,
+    TargetSharpness,
+)
+from photoranker.domain.subjects import (
+    COCO17,
+    EyeObservation,
+    Face,
+    FocusTarget,
+    KeypointRole,
+    Keypoints,
+    Subject,
+    SubjectCategory,
+    Subjects,
+    TargetLevel,
+)
+
+P = FindingParams()
+SIZE = Size(1500, 1000)
+
+
+def ts(
+    level: TargetLevel,
+    sigma: float | None,
+    support: float = 5000,
+    subject: int | None = 0,
+    *,
+    motion: tuple[float, float, float] | None = None,  # (σ вдоль, σ поперёк, угол рад)
+) -> TargetSharpness:
+    region = Disk(Point(700, 300), 10) if level is TargetLevel.EYE else Box(600, 200, 900, 500)
+    d = None if motion is None else DirectionalBlur(motion[2], motion[0], motion[1])
+    return TargetSharpness(FocusTarget(level, region, subject),
+                           RegionSharpness(support, support, 1.0, sigma, d), 1.0, True)  # fmt: skip
+
+
+def report(*targets: TargetSharpness, frame_sigma: float = 1.0, frame_motion=None) -> FocusReport:  # type: ignore[no-untyped-def]
+    d = (
+        None
+        if frame_motion is None
+        else DirectionalBlur(frame_motion[2], frame_motion[0], frame_motion[1])
+    )
+    return FocusReport(RegionSharpness(9000, 9000, 1.0, frame_sigma, d), targets, 1.0)
+
+
+def eye(openness: float | None, aperture: float | None) -> EyeObservation:
+    return EyeObservation(Point(0, 0), 5, openness, 1.0, aperture)
+
+
+FACE_BOX = Box(650, 150, 800, 330)
+BODY_BOX = Box(550, 100, 950, 1000)
+
+
+def face(box: Box = FACE_BOX, *, closed: bool = False) -> Face:
+    e = eye(0.3, 0.05) if closed else eye(0.9, 0.3)
+    return Face(box, 0.9, None, eye_left=e, eye_right=e)
+
+
+def person(index: int, prominence: float, f: Face | None = None, keypoints: Keypoints | None = None,
+           box: Box = BODY_BOX) -> Subject:  # fmt: skip
+    return Subject(
+        index, SubjectCategory.PERSON, "person", box, 0.9, None, f, keypoints, (), prominence
+    )
+
+
+def test_eye_state_rules() -> None:
+    assert eye_closed(eye(0.4, 0.05), P) is True
+    assert eye_closed(eye(0.4, 0.25), P) is False  # просвет большой — не закрыт
+    assert eye_closed(eye(0.9, 0.05), P) is False  # модель уверена, что открыт
+    assert eye_closed(eye(None, None), P) is None
+
+    def f(r: EyeObservation, left: EyeObservation) -> Face:
+        return Face(Box(0, 0, 10, 10), 0.9, None, eye_left=left, eye_right=r)
+
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05)), P) == "closed"  # подмигивание
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.9, 0.3)), P) == "open"
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(None, None)), P) == "unknown"
+
+
+def test_main_target_rules() -> None:
+    eye_soft, eye_sharp = ts(TargetLevel.EYE, 2.0, 300), ts(TargetLevel.EYE, 1.2, 300)
+    face_t = ts(TargetLevel.FACE, 1.0)
+    assert main_target(report(eye_soft, eye_sharp, face_t), P) is eye_sharp  # из глаз — резкий
+    weak_eye = ts(TargetLevel.EYE, 0.5, P.min_eye_support - 1)
+    assert main_target(report(weak_eye, face_t), P) is face_t  # глаз без опоры — к лицу
+    table = ts(TargetLevel.OBJECT, 1.0, 9000, subject=0)
+    body = ts(TargetLevel.BODY, 3.0, 9000, subject=1)
+    assert main_target(report(table, body), P) is body  # живой объект важнее предмета
+    assert main_target(report(table), P) is table
+    assert main_target(report(), P) is None
+    # с объектами кадра: крошечный человек в пейзаже не главный — главное кадр
+    tiny = Subjects((person(0, 0.04),))
+    assert main_target(report(ts(TargetLevel.BODY, 3.0)), P, tiny) is None
+    big = Subjects((person(0, 0.4),))
+    assert main_target(report(ts(TargetLevel.BODY, 3.0)), P, big) is not None
+
+
+def facts(rep: FocusReport, *subjects: Subject) -> FrameFacts:
+    return frame_facts(rep, Subjects(subjects), SIZE, P)
+
+
+def codes(f: FrameFacts, *others: FrameFacts) -> list[FindingCode]:
+    ctx = series_context([f, *others])
+    return [x.code for x in findings(f, ctx, P)]
+
+
+SHARP = report(ts(TargetLevel.FACE, 1.0), frame_sigma=1.0)
+MAN = person(0, 0.5, face())
+
+
+def test_sharp_frame_has_no_findings() -> None:
+    assert codes(facts(SHARP, MAN), facts(SHARP, MAN)) == []
+
+
+def test_focus_missed_versus_soft_overall() -> None:
+    """Лицо вдвое мягче, чем в соседнем кадре: если резко что-то другое (фон) — фокус мимо;
+    если резкого нет нигде — мягко всё. Малая ГРИП (лицо резкое, фон мягкий) — не дефект."""
+    missed = facts(report(ts(TargetLevel.FACE, 2.0), frame_sigma=1.0), MAN)
+    soft = facts(report(ts(TargetLevel.FACE, 2.0), frame_sigma=1.9), MAN)
+    best = facts(SHARP, MAN)
+    assert codes(missed, best) == [FindingCode.FOCUS_MISSED]
+    assert codes(soft, best) == [FindingCode.SOFT_OVERALL]
+    bokeh = facts(report(ts(TargetLevel.FACE, 1.0), frame_sigma=1.0), MAN)
+    assert codes(bokeh, best) == []
+    # серия из одного кадра — сравнить не с чем, выводов о резкости нет
+    assert codes(missed) == []
+
+
+def test_shake_panning_and_subject_motion() -> None:
+    """Смазан кадр и лицо в одном направлении — шевелёнка; смазан только фон при резком
+    лице — проводка (не дефект); смазано лицо при резком фоне — смаз объекта."""
+    blur = (3.0, 1.0, 0.3)
+    shake = facts(report(ts(TargetLevel.FACE, 2.5, motion=blur), frame_motion=blur), MAN)
+    panning = facts(report(ts(TargetLevel.FACE, 1.0), frame_motion=blur), MAN)
+    moving = facts(report(ts(TargetLevel.FACE, 2.5, motion=blur)), MAN)
+    best = facts(SHARP, MAN)
+    assert codes(shake, best) == [FindingCode.CAMERA_SHAKE]
+    assert codes(panning, best) == []
+    assert codes(moving, best) == [FindingCode.SUBJECT_MOTION]
+    # направление кадра поперёк направления лица — не шевелёнка, а смаз объекта
+    across = facts(report(ts(TargetLevel.FACE, 2.5, motion=blur),
+                          frame_motion=(3.0, 1.0, 0.3 + math.pi / 2)), MAN)  # fmt: skip
+    assert codes(across, best) == [FindingCode.SUBJECT_MOTION]
+
+
+def test_dynamics_of_limbs_is_not_a_defect() -> None:
+    """LABELING v1.1: смазаны руки, ноги, волосы при резком лице — приём. У человека смаз
+    только тела не считается; у животного или предмета — считается."""
+    blur = (3.0, 1.0, 0.3)
+    dance = facts(report(ts(TargetLevel.FACE, 1.0), ts(TargetLevel.BODY, 2.5, motion=blur)), MAN)
+    assert dance.main_motion is None
+    assert codes(dance, facts(SHARP, MAN)) == []
+    dog = Subject(
+        0, SubjectCategory.ANIMAL, "dog", Box(500, 300, 1000, 900), 0.9, None, None, None, (), 0.5
+    )
+    run = facts(report(ts(TargetLevel.BODY, 2.5, motion=blur)), dog)
+    assert run.main_motion is not None and run.main_motion.level is TargetLevel.BODY
+
+
+def test_closed_eyes_of_group_members() -> None:
+    """Глаза закрыты у главного — тяжесть 1, у другого члена группы — 0,7; у прохожего
+    позади с мелким лицом — не в счёт (он не в группе)."""
+    friend = person(
+        1, 0.4, face(Box(1000, 150, 1140, 320), closed=True), box=Box(950, 100, 1250, 1000)
+    )
+    passer = person(2, 0.05, face(Box(100, 400, 120, 420), closed=True), box=Box(90, 390, 130, 480))
+    main_closed = person(0, 0.5, face(closed=True))
+    f = facts(SHARP, main_closed, friend, passer)
+    out = findings(f, series_context([f]), P)
+    closed = [(x.subject, x.severity) for x in out if x.code is FindingCode.EYES_CLOSED]
+    assert closed == [(0, 1.0), (1, 0.7)]
+
+
+def test_cut_face_and_joint() -> None:
+    """Лицо срезано боковым или нижним краем — дефект; срезана макушка при крупном плане —
+    нет (портретное кадрирование); колено у самого нижнего края — край режет по суставу."""
+    side = person(0, 0.5, face(Box(0, 150, 140, 330)))
+    assert FindingCode.SUBJECT_CUT in codes(facts(SHARP, side))
+    top = person(0, 0.5, face(Box(650, 0, 800, 180)))
+    assert codes(facts(SHARP, top)) == []
+    xy = np.zeros((17, 2), np.float32)
+    conf = np.zeros(17, np.float32)
+    i = COCO17.index(KeypointRole.KNEE_LEFT)
+    assert i is not None
+    xy[i], conf[i] = (700, 995), 0.9
+    knee = person(0, 0.5, face(), Keypoints(COCO17, xy, conf))
+    assert codes(facts(SHARP, knee)) == [FindingCode.CUT_AT_JOINT]
+
+
+def test_scene_without_main_subject() -> None:
+    """Главного объекта нет (пейзаж): мягкость — по самой резкой части кадра, смаз кадра —
+    шевелёнка."""
+    scene = facts(report(frame_sigma=2.0))
+    best = facts(report(frame_sigma=1.0))
+    assert scene.main is None and codes(scene, best) == [FindingCode.SOFT_OVERALL]
+    shaken = facts(report(frame_motion=(3.0, 1.0, 0.0)))
+    assert codes(shaken, best) == [FindingCode.CAMERA_SHAKE]
+
+
+def test_motion_degrees_and_severity_scale() -> None:
+    m = Motion(math.pi / 4, 3.0)
+    assert m.degrees == pytest.approx(45.0)
+    moving = facts(report(ts(TargetLevel.FACE, 2.5, motion=(2.0, 1.0, 0.0))), MAN)
+    (f,) = findings(moving, series_context([moving, facts(SHARP, MAN)]), P)
+    assert f.severity == pytest.approx(0.5)  # на пороге (σ вдоль/поперёк = 2) — 0,5
+
+
+def test_frame_sharpness_needs_support() -> None:
+    """Резкость кадра на скудной карте (превью: десятки краёв, σ у предела прибора) не
+    сравнивается — иначе шум становится «мягко всё»."""
+    sparse = FocusReport(RegionSharpness(80, 80, 1.0, 2.0, None), (), 1.0)
+    f = facts(sparse)
+    assert f.frame_sigma is None
+    assert codes(f, facts(report(frame_sigma=1.0))) == []

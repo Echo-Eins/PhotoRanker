@@ -23,7 +23,7 @@ from photoranker.domain.sharpness import (
     RegionSharpness,
     TargetSharpness,
 )
-from photoranker.domain.subjects import EyeObservation, Face, FocusTarget, TargetLevel
+from photoranker.domain.subjects import FocusTarget, TargetLevel
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.models import ModelRuntime, default_models_dir
@@ -305,43 +305,16 @@ def report(*targets: TargetSharpness) -> FocusReport:
     return FocusReport(RegionSharpness(1, 1, 1.0, 1.0, None), targets)
 
 
-def test_main_target_rules() -> None:
-    eye_soft, eye_sharp = ts(TargetLevel.EYE, 2.0, 300), ts(TargetLevel.EYE, 1.2, 300)
-    face = ts(TargetLevel.FACE, 1.0, 5000)
-    assert lib.main_target(report(eye_soft, eye_sharp, face)) is eye_sharp  # из глаз — резкий
-    weak_eye = ts(TargetLevel.EYE, 0.5, lib.MIN_EYE_SUPPORT - 1)
-    assert lib.main_target(report(weak_eye, face)) is face  # глаз без опоры — к лицу
-    table = ts(TargetLevel.OBJECT, 1.0, 9000, subject=0)
-    person = ts(TargetLevel.BODY, 3.0, 9000, subject=1)
-    assert lib.main_target(report(table, person)) is person  # живой объект важнее предмета
-    assert lib.main_target(report(table)) is table
-    assert lib.main_target(report()) is None
-
-
 def test_motion_only_on_large_regions() -> None:
     eye = ts(TargetLevel.EYE, 2.0, 5000, motion=(3.0, 1.0))
     face = ts(TargetLevel.FACE, 2.0, 5000, motion=(2.9, 1.0))
     still = ts(TargetLevel.FACE, 2.0, 5000, motion=(1.5, 1.0))
-    small = ts(TargetLevel.BODY, 2.0, lib.MOTION_MIN_SUPPORT - 1, motion=(3.0, 1.0))
+    small = ts(TargetLevel.BODY, 2.0, lib.RULES.motion_min_support - 1, motion=(3.0, 1.0))
     assert lib.target_json(eye)["motion"] is None  # по глазу смаз не судят
     m = lib.subject_motion(report(eye, face), 0)
     assert m is not None and m["level"] == "face" and m["ratio"] == 2.9
     assert lib.subject_motion(report(still), 0) is None
     assert lib.subject_motion(report(small), 0) is None
-
-
-def test_eye_state_rules() -> None:
-    def e(openness: float | None, aperture: float | None) -> EyeObservation:
-        return EyeObservation(Point(0, 0), 5, openness, 1.0, aperture)
-
-    assert lib.eye_closed(e(0.4, 0.05)) is True
-    assert lib.eye_closed(e(0.4, 0.25)) is False  # просвет большой — не закрыт
-    assert lib.eye_closed(e(0.9, 0.05)) is False  # модель уверена, что открыт
-    assert lib.eye_closed(e(None, None)) is None
-    face = lambda r, left: Face(Box(0, 0, 10, 10), 0.9, None, eye_left=left, eye_right=r)  # noqa: E731
-    assert lib.face_eyes_state(face(e(0.9, 0.3), e(0.4, 0.05))) == "closed"  # подмигивание
-    assert lib.face_eyes_state(face(e(0.9, 0.3), e(0.9, 0.3))) == "open"
-    assert lib.face_eyes_state(face(e(0.9, 0.3), e(None, None))) == "unknown"
 
 
 def test_capture_texts() -> None:

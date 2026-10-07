@@ -51,6 +51,16 @@ def _badness(
     return bad, np.clip(alpha, 0.0, 1.0)
 
 
+def tile_rgba(m: SharpnessMap, measure: Measure = "log_ratio") -> npt.NDArray[np.uint8]:
+    """Цвет и непрозрачность каждой плитки карты, (строки, столбцы, 4) RGBA — то же, что
+    рисует render_overlay, но без снимка: для наложения в браузере, плитка — пиксель."""
+    bad, alpha = _badness(m, measure)
+    rgba = np.empty((*bad.shape, 4), np.uint8)
+    rgba[..., :3] = _LUT[np.rint(bad * 255).astype(np.int64)]
+    rgba[..., 3] = np.rint(alpha * 255).astype(np.uint8)
+    return rgba
+
+
 def render_overlay(
     rgb: npt.NDArray[np.uint8],
     m: SharpnessMap,

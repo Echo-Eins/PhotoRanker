@@ -2,6 +2,7 @@ import os
 import shutil
 import sqlite3
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -96,8 +97,10 @@ def test_artifacts_store_ok_and_error(catalog: Catalog) -> None:
     ok = StoredArtifact(scope, "r", "fp1", "impl", "ok", Encoded("{}", b"blob"), None, 0.1)
     err = StoredArtifact(scope, "r", "fp2", "impl", "error", None, "ValueError: x", 0.2)
     catalog.put_artifacts([ok, err])
-    assert catalog.artifact(scope, "r", "fp1") == ok
-    assert catalog.artifact(scope, "r", "fp2") == err
+    got_ok, got_err = catalog.artifact(scope, "r", "fp1"), catalog.artifact(scope, "r", "fp2")
+    assert got_ok is not None and got_err is not None
+    assert got_ok.created_at and got_err.created_at  # время записи — для кэшей интерфейса
+    assert replace(got_ok, created_at=None) == ok and replace(got_err, created_at=None) == err
     assert catalog.artifact(scope, "r", "fp3") is None
     assert catalog.artifact_statuses("r", "fp1", [scope, "photo:other"]) == {scope: "ok"}
     with pytest.raises(sqlite3.IntegrityError):  # ошибка не может нести результат

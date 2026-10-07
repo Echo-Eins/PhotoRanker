@@ -1,0 +1,395 @@
+"""Интерфейс отбора без браузера: сервисный слой, HTTP, фоновые задачи, защита."""
+
+import io
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from photoranker.assets import FACE_ASSETS, missing
+from photoranker.domain.geometry import Box, Disk, Point
+from photoranker.domain.photo import CameraId, CaptureInfo, TimeSource
+from photoranker.domain.sharpness import (
+    DirectionalBlur,
+    FocusReport,
+    RegionSharpness,
+    TargetSharpness,
+)
+from photoranker.domain.subjects import EyeObservation, Face, FocusTarget, TargetLevel
+from photoranker.ingest import ingest_directory
+from photoranker.pipeline.defaults import default_pipeline
+from photoranker.pipeline.models import ModelRuntime, default_models_dir
+from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.runner import Runner
+from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.stages.faces import FaceStage
+from photoranker.stages.focus import FocusStage
+from photoranker.stages.probes import FaceProbeStage
+from photoranker.stages.sharpness import SharpnessMapStage
+from photoranker.stages.subjects import SubjectsStage
+from photoranker.storage.catalog import Catalog
+from photoranker.web import library as lib
+from photoranker.web.jobs import Cancelled, Jobs, JobState
+from photoranker.web.library import Library
+from photoranker.web.previews import PreviewCache
+from photoranker.web.ui import create_ui_app
+from tests.conftest import real_rgb, write_jpeg
+
+H = {"X-PhotoRanker": "1"}
+SHARPNESS_ONLY = AnalysisSetup(Pipeline((SharpnessMapStage(),)), None, ())
+
+
+class Env:
+    def __init__(
+        self, root: Path, shoot_id: str, client: TestClient, library: Library, jobs: Jobs
+    ) -> None:
+        self.root, self.shoot_id, self.client, self.library, self.jobs = (
+            root,
+            shoot_id,
+            client,
+            library,
+            jobs,
+        )
+
+    def photos(self) -> list[dict[str, Any]]:
+        r = self.client.get(f"/api/shoots/{self.shoot_id}/photos")
+        assert r.status_code == 200, r.text
+        return r.json()["photos"]
+
+    def wait(self, job: dict[str, Any]) -> dict[str, Any]:
+        assert self.jobs.wait_idle(60)
+        return next(j for j in self.client.get("/api/jobs").json()["jobs"] if j["id"] == job["id"])
+
+
+@pytest.fixture
+def env(tmp_path: Path, photo_factory: Callable[..., Path]) -> Iterator[Env]:
+    plan = [
+        ("a/1.jpg", "astronaut", 0),
+        ("a/2.jpg", "astronaut", 1),
+        ("b/3.jpg", "coffee", 40),
+        ("b/4.jpg", "chelsea", 41),
+    ]
+    for rel, name, sec in plan:
+        photo_factory(rel, name, taken=datetime(2026, 10, 7, 12, 0, sec))
+    path = tmp_path / "lib.db"
+    with Catalog(path) as catalog:
+        shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "Съёмка")
+        Runner(catalog, SHARPNESS_ONLY.pipeline, workers=0).run(shoot)
+    library = Library(path, default_pipeline())
+    jobs = Jobs()
+    app = create_ui_app(
+        library, PreviewCache(tmp_path / "previews"), jobs, lambda: SHARPNESS_ONLY,
+        allowed_hosts=["testserver"], workers=0, warm_up=False,
+    )  # fmt: skip
+    with TestClient(app) as client:
+        yield Env(tmp_path, shoot.id, client, library, jobs)
+    jobs.shutdown()
+    library.close()
+
+
+def test_shoots_and_photos_summary(env: Env) -> None:
+    (s,) = env.client.get("/api/shoots").json()["shoots"]
+    assert (s["name"], s["photos"], s["rootExists"]) == ("Съёмка", 4, True)
+    assert s["analyzed"]["sharpness_map"] == 4 and s["analyzed"]["focus"] == 0
+    assert s["first"].startswith("2026-10-07T12:00:00") and s["picks"] == 0
+    photos = env.photos()
+    assert [p["path"] for p in photos] == ["a/1.jpg", "a/2.jpg", "b/3.jpg", "b/4.jpg"]  # по времени
+    p = photos[0]
+    assert (p["w"], p["h"], p["flag"], p["rating"]) == (512, 512, "none", 0)
+    assert p["analysis"] == "partial" and p["main"] is None and p["faces"] is None
+    assert photos[1]["ts"] - photos[0]["ts"] == 1
+
+
+def test_photo_details_and_heatmap(env: Env) -> None:
+    d = env.client.get(f"/api/shoots/{env.shoot_id}/photo", params={"path": "b/3.jpg"}).json()
+    assert d["roles"]["sharpness_map"]["status"] == "ok" and d["roles"]["focus"] is None
+    x0, y0, x1, y1 = d["heatmap"]["extent"]
+    assert (x0, y0) == (0, 0) and x1 >= d["w"] and y1 >= d["h"]  # последние плитки бывают неполными
+    r = env.client.get(f"/api/heatmap/{d['id']}.png", params={"v": d["heatmap"]["version"]})
+    assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
+    img = Image.open(io.BytesIO(r.content))
+    rows, cols = d["heatmap"]["grid"]
+    assert img.mode == "RGBA" and img.size == (cols, rows)
+    assert (
+        env.client.get(f"/api/shoots/{env.shoot_id}/photo", params={"path": "nope.jpg"}).status_code
+        == 404
+    )
+
+
+def test_decisions_need_header_and_known_paths(env: Env) -> None:
+    url = f"/api/shoots/{env.shoot_id}/decisions"
+    body = {"items": [{"path": "a/1.jpg", "flag": "pick", "rating": 3}]}
+    assert env.client.put(url, json=body).status_code == 403  # без X-PhotoRanker
+    assert env.client.put(url, json=body, headers={**H, "host": "evil.example"}).status_code == 403
+    assert env.client.get("/api/shoots", headers={"host": "evil.example:8766"}).status_code == 403
+    r = env.client.put(url, json=body, headers=H)
+    assert r.json() == {"items": [{"path": "a/1.jpg", "flag": "pick", "rating": 3}]}
+    # только флаг — звёзды остаются
+    env.client.put(url, json={"items": [{"path": "a/1.jpg", "flag": "reject"}]}, headers=H)
+    assert env.photos()[0]["flag"] == "reject" and env.photos()[0]["rating"] == 3
+    bad = {"items": [{"path": "a/2.jpg", "flag": "pick"}, {"path": "nope.jpg", "flag": "pick"}]}
+    assert env.client.put(url, json=bad, headers=H).status_code == 404
+    assert env.photos()[1]["flag"] == "none"  # пачка не записана частично
+    assert (
+        env.client.put(
+            url, json={"items": [{"path": "a/2.jpg", "rating": 6}]}, headers=H
+        ).status_code
+        == 422
+    )
+    (s,) = env.client.get("/api/shoots").json()["shoots"]
+    assert (s["rejects"], s["rated"]) == (1, 1)
+
+
+def test_previews_and_originals(env: Env) -> None:
+    pid = env.photos()[2]["id"]
+    r = env.client.get(f"/api/preview/{pid}", params={"max": 320})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg"
+    assert "immutable" in r.headers["cache-control"]
+    assert max(Image.open(io.BytesIO(r.content)).size) == 320
+    o = env.client.get(f"/api/original/{pid}")
+    assert o.status_code == 200 and o.headers["content-type"] == "image/jpeg"
+    assert env.client.get("/api/preview/0123456789abcdef0123456789abcdef").status_code == 404
+    (env.root / "shoot" / "b" / "3.jpg").unlink()
+    gone = env.client.get(f"/api/original/{pid}")
+    assert gone.status_code == 404 and "не найден" in gone.json()["error"]
+
+
+def test_export_list_and_copy(env: Env) -> None:
+    url = f"/api/shoots/{env.shoot_id}/decisions"
+    env.client.put(
+        url,
+        json={
+            "items": [
+                {"path": "a/1.jpg", "flag": "pick"},
+                {"path": "b/4.jpg", "flag": "pick", "rating": 4},
+            ]
+        },
+        headers=H,
+    )
+    text = env.client.get(f"/api/shoots/{env.shoot_id}/export.txt").text
+    assert text.splitlines() == [
+        str(env.root / "shoot" / "a/1.jpg"),
+        str(env.root / "shoot" / "b/4.jpg"),
+    ]
+    rated = env.client.get(
+        f"/api/shoots/{env.shoot_id}/export.txt", params={"which": "rated", "minRating": 4}
+    ).text
+    assert rated.splitlines() == [str(env.root / "shoot" / "b/4.jpg")]
+    dest = env.root / "out"
+    job = env.client.post(
+        f"/api/shoots/{env.shoot_id}/export", json={"folder": str(dest)}, headers=H
+    ).json()["job"]
+    done = env.wait(job)
+    assert done["state"] == "done" and done["result"]["copied"] == 2
+    assert (dest / "a" / "1.jpg").read_bytes() == (env.root / "shoot" / "a" / "1.jpg").read_bytes()
+    (dest / "b" / "4.jpg").write_bytes(b"other")  # чужой файл под тем же именем
+    again = env.wait(
+        env.client.post(
+            f"/api/shoots/{env.shoot_id}/export", json={"folder": str(dest)}, headers=H
+        ).json()["job"]
+    )
+    assert again["result"]["same"] == 1 and again["result"]["conflicts"] == ["b/4.jpg"]
+    assert (dest / "b" / "4.jpg").read_bytes() == b"other"  # не перезаписан
+    inside = env.wait(
+        env.client.post(
+            f"/api/shoots/{env.shoot_id}/export",
+            json={"folder": str(env.root / "shoot" / "x")},
+            headers=H,
+        ).json()["job"]
+    )
+    assert inside["state"] == "failed" and "внутри съёмки" in inside["error"]
+    relative = env.client.post(
+        f"/api/shoots/{env.shoot_id}/export", json={"folder": "out"}, headers=H
+    )
+    assert relative.status_code == 422
+
+
+def test_ingest_and_analyze_jobs(env: Env, photo_factory: Callable[..., Path]) -> None:
+    folder = env.root / "second"
+    write_jpeg(folder / "x.jpg", real_rgb("camera"), taken=datetime(2026, 10, 7, 13))
+    job = env.client.post("/api/shoots", json={"folder": str(folder)}, headers=H).json()["job"]
+    done = env.wait(job)
+    assert done["state"] == "done" and done["result"]["added"] == 1 and not done["cancellable"]
+    shoots = env.client.get("/api/shoots").json()["shoots"]
+    second = next(s for s in shoots if s["name"] == "second")
+    assert shoots[0]["name"] == "second"  # новые сверху
+    bad = env.wait(
+        env.client.post("/api/shoots", json={"folder": str(env.root / "nope")}, headers=H).json()[
+            "job"
+        ]
+    )
+    assert bad["state"] == "failed" and "нет такой папки" in bad["error"]
+    run = env.wait(
+        env.client.post(f"/api/shoots/{second['id']}/analyze", json={}, headers=H).json()["job"]
+    )
+    assert run["state"] == "done" and run["result"]["computed"] == 1
+    again = env.wait(
+        env.client.post(f"/api/shoots/{second['id']}/analyze", json={}, headers=H).json()["job"]
+    )
+    assert again["result"]["cached"] == 1 and again["result"]["computed"] == 0
+
+
+def test_jobs_queue_cancel_and_failure() -> None:
+    jobs = Jobs()
+    gate = threading.Event()
+    seen: list[str] = []
+
+    def slow(ctx: Any) -> dict[str, Any]:
+        seen.append("slow")
+        gate.wait(5)
+        for i in range(100):
+            if ctx.cancelled():
+                raise Cancelled()
+            ctx.progress(i, 100)
+            time.sleep(0.005)
+        return {"ok": True}
+
+    first = jobs.submit("analyze", "долгая", "s", slow)
+    queued = jobs.submit("analyze", "в очереди", "s", lambda ctx: seen.append("queued") or {})
+    fixed = jobs.submit("ingest", "без отмены", None, lambda ctx: {}, cancellable=False)
+    assert jobs.active("analyze", "s") is first
+    jobs.cancel(queued.id)
+    assert queued.state is JobState.CANCELLED
+    with pytest.raises(ValueError):
+        jobs.cancel(fixed.id)
+    gate.set()
+    time.sleep(0.1)
+    jobs.cancel(first.id)
+    failing = jobs.submit("export", "сломанная", "s", lambda ctx: 1 / 0)
+    assert jobs.wait_idle(10)
+    assert first.state is JobState.CANCELLED and first.done < 100
+    assert seen == ["slow"]  # задача из очереди не запускалась
+    assert failing.state is JobState.FAILED and "division" in (failing.error or "")
+    assert [j["id"] for j in jobs.list()] == [failing.id, fixed.id, queued.id, first.id]
+    jobs.shutdown()
+
+
+# ---- правила сводки ----
+
+
+def ts(
+    level: TargetLevel,
+    sigma: float | None,
+    support: float,
+    subject: int | None = 0,
+    *,
+    probe: bool = True,
+    motion: tuple[float, float] | None = None,
+) -> TargetSharpness:
+    region = Disk(Point(10, 10), 5) if level is TargetLevel.EYE else Box(0, 0, 100, 100)
+    d = None if motion is None else DirectionalBlur(0.1, motion[0], motion[1])
+    sh = RegionSharpness(support, support, 1.0, sigma, d)
+    return TargetSharpness(FocusTarget(level, region, subject), sh, 1.0, probe)
+
+
+def report(*targets: TargetSharpness) -> FocusReport:
+    return FocusReport(RegionSharpness(1, 1, 1.0, 1.0, None), targets)
+
+
+def test_main_target_rules() -> None:
+    eye_soft, eye_sharp = ts(TargetLevel.EYE, 2.0, 300), ts(TargetLevel.EYE, 1.2, 300)
+    face = ts(TargetLevel.FACE, 1.0, 5000)
+    assert lib.main_target(report(eye_soft, eye_sharp, face)) is eye_sharp  # из глаз — резкий
+    weak_eye = ts(TargetLevel.EYE, 0.5, lib.MIN_EYE_SUPPORT - 1)
+    assert lib.main_target(report(weak_eye, face)) is face  # глаз без опоры — к лицу
+    table = ts(TargetLevel.OBJECT, 1.0, 9000, subject=0)
+    person = ts(TargetLevel.BODY, 3.0, 9000, subject=1)
+    assert lib.main_target(report(table, person)) is person  # живой объект важнее предмета
+    assert lib.main_target(report(table)) is table
+    assert lib.main_target(report()) is None
+
+
+def test_motion_only_on_large_regions() -> None:
+    eye = ts(TargetLevel.EYE, 2.0, 5000, motion=(3.0, 1.0))
+    face = ts(TargetLevel.FACE, 2.0, 5000, motion=(2.9, 1.0))
+    still = ts(TargetLevel.FACE, 2.0, 5000, motion=(1.5, 1.0))
+    small = ts(TargetLevel.BODY, 2.0, lib.MOTION_MIN_SUPPORT - 1, motion=(3.0, 1.0))
+    assert lib.target_json(eye)["motion"] is None  # по глазу смаз не судят
+    m = lib.subject_motion(report(eye, face), 0)
+    assert m is not None and m["level"] == "face" and m["ratio"] == 2.9
+    assert lib.subject_motion(report(still), 0) is None
+    assert lib.subject_motion(report(small), 0) is None
+
+
+def test_eye_state_rules() -> None:
+    def e(openness: float | None, aperture: float | None) -> EyeObservation:
+        return EyeObservation(Point(0, 0), 5, openness, 1.0, aperture)
+
+    assert lib.eye_closed(e(0.4, 0.05)) is True
+    assert lib.eye_closed(e(0.4, 0.25)) is False  # просвет большой — не закрыт
+    assert lib.eye_closed(e(0.9, 0.05)) is False  # модель уверена, что открыт
+    assert lib.eye_closed(e(None, None)) is None
+    face = lambda r, left: Face(Box(0, 0, 10, 10), 0.9, None, eye_left=left, eye_right=r)  # noqa: E731
+    assert lib.face_eyes_state(face(e(0.9, 0.3), e(0.4, 0.05))) == "closed"  # подмигивание
+    assert lib.face_eyes_state(face(e(0.9, 0.3), e(0.9, 0.3))) == "open"
+    assert lib.face_eyes_state(face(e(0.9, 0.3), e(None, None))) == "unknown"
+
+
+def test_capture_texts() -> None:
+    c = CaptureInfo(
+        None,
+        TimeSource.EXIF_ORIGINAL,
+        CameraId("Canon", "Canon EOS R5"),
+        None,
+        1 / 250,
+        2.8,
+        400,
+        85.0,
+    )
+    assert lib.exposure_text(c) == "1/250 с · f/2,8 · ISO 400 · 85 мм"
+    assert lib.camera_text(c) == "Canon EOS R5"
+    assert lib.shutter_text(2.0) == "2 с"
+
+
+# ---- полный анализ: поддельные модели GPU, настоящие модели лиц ----
+
+
+@pytest.mark.skipif(
+    bool(missing(FACE_ASSETS, default_models_dir())),
+    reason="нет моделей лиц (photoranker fetch-models)",
+)
+def test_full_analysis_in_interface(tmp_path: Path) -> None:
+    from tests.test_pose import FakeDetection, FakePose
+
+    shoot_dir = tmp_path / "shoot"
+    shoot_dir.mkdir()
+    data = Path(__file__).parent / "data" / "faces"
+    (shoot_dir / "closed.jpg").write_bytes((data / "closed_eyes.jpg").read_bytes())
+    write_jpeg(shoot_dir / "astronaut.jpg", real_rgb("astronaut"), taken=datetime(2026, 10, 7, 12))
+    stages = (SharpnessMapStage(), FaceStage(), FaceProbeStage(), FakeDetection(), FakePose())
+    pipeline = Pipeline((*stages, SubjectsStage(), FocusStage()))
+    path = tmp_path / "lib.db"
+    with Catalog(path) as catalog:
+        shoot, _ = ingest_directory(catalog, shoot_dir, "s")
+        runtime = ModelRuntime(python=Path(sys.executable), models_dir=tmp_path / "models")
+        assert Runner(catalog, pipeline, workers=0, models=runtime).run(shoot).failed == 0
+    library = Library(path, pipeline)
+    photos = {p["path"]: p for p in library.photos(shoot.id)["photos"]}
+    closed, astro = photos["closed.jpg"], photos["astronaut.jpg"]
+    assert closed["analysis"] == astro["analysis"] == "done"
+    assert closed["faces"] == 1 and closed["closed"] == 1 and closed["eyes"] == "closed"
+    assert astro["eyes"] == "open" and astro["closed"] == 0
+    # Поддельная детекция ставит «человека» в центральную четверть кадра, и его голова не
+    # совпадает с настоящим лицом: лицо — отдельный объект, а самый заметный — поддельное
+    # тело. Главная цель — тело (правило заметности), глаза лица меряются по пробе.
+    assert astro["main"]["level"] == "body"
+    d = library.photo(shoot.id, "astronaut.jpg")
+    eyes = [t for t in d["targets"] if t["level"] == "eye"]
+    assert len(eyes) == 2 and all(t["probe"] and t["region"]["type"] == "disk" for t in eyes)
+    assert d["faces"][0]["state"] == "open"
+    mask = d["subjects"][0]["mask"]
+    bits = np.unpackbits(np.frombuffer(bytes.fromhex(mask["bits"]), np.uint8))[
+        : mask["w"] * mask["h"]
+    ]
+    assert bits.any() and len(bits) == mask["w"] * mask["h"]
+    # кэш сводок: тот же ответ без повторного декодирования
+    assert library.photos(shoot.id)["photos"] == list(photos.values())
+    library.close()

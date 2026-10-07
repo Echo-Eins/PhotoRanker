@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PhotoRanker</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235aa9ff'/%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%23111'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/ui/ui.css">
+  <script type="module" src="/static/ui/app.js"></script>
+</head>
+<body>
+  <header class="appbar">
+    <a class="brand" href="#/" title="Библиотека">PhotoRanker</a>
+    <nav id="crumbs" class="crumbs" aria-label="Где вы"></nav>
+    <span class="spacer"></span>
+    <div id="jobs" class="jobs" aria-live="polite"></div>
+    <button type="button" id="help-button" class="icon-btn" title="Клавиши (?)" aria-label="Клавиши">?</button>
+  </header>
+  <div id="toolbar" class="toolbar" role="toolbar"></div>
+  <main id="view" class="view" tabindex="-1"></main>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <dialog id="dialog" class="dialog"></dialog>
+  <noscript>Для интерфейса нужен JavaScript.</noscript>
+</body>
+</html>

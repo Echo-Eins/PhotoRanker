@@ -1,0 +1,732 @@
+// Просмотр кадра и сравнение: масштаб до 100 %, слои анализа, панель сведений.
+import { api } from './api.js';
+import {
+  centerOn, clampView, fitView, formatNumber, keyAction, levelName, relativeSync, syncView, zoomAround,
+} from './core.js';
+import { escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
+
+const SVG = 'http://www.w3.org/2000/svg';
+const PREVIEWS = [1280, 1920, 2560, 3840];
+const LAYERS = [
+  ['targets', 'Цели фокуса', 'T'],
+  ['faces', 'Лица и глаза', 'F'],
+  ['objects', 'Объекты', 'O'],
+  ['pose', 'Поза', 'K'],
+  ['heat', 'Карта резкости', 'H'],
+];
+const dpr = () => window.devicePixelRatio || 1;
+
+// ---- сцена: снимок с масштабом и слоями ----
+
+export class Stage {
+  constructor(el, { onUserView } = {}) {
+    this.el = el;
+    this.el.classList.add('stage');
+    this.onUserView = onUserView;
+    this.canvas = Object.assign(document.createElement('div'), { className: 'canvas' });
+    this.lo = Object.assign(document.createElement('img'), { alt: '', decoding: 'async', draggable: false });
+    this.hi = Object.assign(document.createElement('img'), { alt: '', className: 'hi', decoding: 'async', draggable: false });
+    this.svg = document.createElementNS(SVG, 'svg');
+    this.svg.setAttribute('preserveAspectRatio', 'none');
+    this.canvas.append(this.lo, this.hi, this.svg);
+    this.badge = Object.assign(document.createElement('span'), { className: 'zoom-badge' });
+    this.loading = Object.assign(document.createElement('span'), { className: 'loading', textContent: 'загрузка оригинала…', hidden: true });
+    this.el.append(this.canvas, this.badge, this.loading);
+    this.photo = null;
+    this.view = null;
+    this.hi.onload = () => {
+      this.hi.classList.add('ready');
+      this.loading.hidden = true;
+    };
+    this.hi.onerror = () => { this.loading.hidden = true; };
+    this.bindPointer();
+    this.resizer = new ResizeObserver(() => this.onResize());
+    this.resizer.observe(this.el);
+  }
+
+  destroy() {
+    this.resizer.disconnect();
+  }
+
+  get dims() {
+    return { w: this.photo.w, h: this.photo.h, W: this.el.clientWidth, H: this.el.clientHeight };
+  }
+
+  get fitS() {
+    const d = this.dims;
+    return fitView(d.w, d.h, d.W, d.H).s;
+  }
+
+  get s100() { return 1 / dpr(); }
+  /** Приближен ли кадр. Вписанность хранится явно: после изменения размера сцены (панели
+   *  сравнения появляются по одной) масштаб «вписать» другой, и по масштабу её не понять. */
+  get zoomed() { return Boolean(this.view) && !this.fitted; }
+
+  /** Показать кадр; keepView — сохранить масштаб и место (по долям кадра), если приближен. */
+  setPhoto(photo, { keepView = false } = {}) {
+    const prev = this.photo && this.view ? { view: this.view, dims: this.dims, zoomed: this.zoomed } : null;
+    this.photo = photo;
+    const d = this.dims;
+    const need = Math.max(d.W, d.H) * dpr();
+    const size = PREVIEWS.find((s) => s >= need) ?? PREVIEWS.at(-1);
+    this.loRes = Math.min(size, Math.max(photo.w, photo.h));
+    this.lo.src = api.previewUrl(photo.id, size);
+    this.hi.classList.remove('ready');
+    this.hi.removeAttribute('src');
+    this.hiWanted = false;
+    this.loading.hidden = true;
+    this.svg.setAttribute('viewBox', `0 0 ${photo.w} ${photo.h}`);
+    this.svg.replaceChildren();
+    if (keepView && prev?.zoomed) {
+      this.setView(syncView(prev.view, prev.dims, d));
+    } else {
+      this.fit();
+    }
+  }
+
+  fit() {
+    const d = this.dims;
+    this.setView(fitView(d.w, d.h, d.W, d.H), false, true);
+  }
+
+  onResize() {
+    if (!this.photo || !this.view) return;
+    if (this.fitted) this.fit();
+    else this.setView(this.view);
+  }
+
+  setView(v, user = false, fitted = false) {
+    if (!this.photo) return;
+    const d = this.dims;
+    const before = this.view;
+    const fitS = this.fitS;
+    this.view = clampView({ s: Math.min(Math.max(v.s, fitS), this.s100 * 8), x: v.x, y: v.y }, d.w, d.h, d.W, d.H);
+    this.fitted = fitted || this.view.s <= fitS * 1.001;
+    const { s, x, y } = this.view;
+    Object.assign(this.canvas.style, { left: `${x}px`, top: `${y}px`, width: `${d.w * s}px`, height: `${d.h * s}px` });
+    this.svg.style.fontSize = `${12 / s}px`;
+    this.el.classList.toggle('zoomed', this.zoomed);
+    this.badge.textContent = `${Math.round(s * dpr() * 100)} %`;
+    if (!this.hiWanted && d.w * s * dpr() > this.loRes * 1.05) {
+      this.hiWanted = true;
+      this.loading.hidden = false;
+      this.hi.src = api.originalUrl(this.photo.id);
+    }
+    if (user && before && this.onUserView) this.onUserView(before, this.view);
+  }
+
+  /** 100 % вокруг точки сцены или обратно к «вписать». */
+  toggleZoom(px, py, user = true) {
+    if (this.zoomed) this.setView(fitView(this.dims.w, this.dims.h, this.dims.W, this.dims.H), user, true);
+    else this.setView(zoomAround(this.view, this.s100, px, py), user);
+  }
+
+  /** 100 % с точкой кадра в центре. */
+  zoomToPoint(ix, iy, user = true) {
+    const d = this.dims;
+    this.setView(centerOn(ix, iy, this.s100, d.W, d.H), user);
+  }
+
+  bindPointer() {
+    let start = null;
+    let dragged = false;
+    this.el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !this.view) return;
+      start = { x: e.clientX, y: e.clientY, view: this.view };
+      dragged = false;
+      this.el.setPointerCapture(e.pointerId);
+    });
+    this.el.addEventListener('pointermove', (e) => {
+      if (!start) return;
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      if (!dragged && Math.hypot(dx, dy) < 4) return;
+      dragged = true;
+      if (!this.zoomed) return;
+      this.el.classList.add('dragging');
+      this.setView({ s: start.view.s, x: start.view.x + dx, y: start.view.y + dy }, true);
+    });
+    const end = (e) => {
+      if (!start) return;
+      this.el.classList.remove('dragging');
+      if (!dragged && e.type === 'pointerup') {
+        const r = this.el.getBoundingClientRect();
+        this.toggleZoom(e.clientX - r.left, e.clientY - r.top);
+      }
+      start = null;
+    };
+    this.el.addEventListener('pointerup', end);
+    this.el.addEventListener('pointercancel', end);
+    this.el.addEventListener('wheel', (e) => {
+      if (!this.view) return;
+      e.preventDefault();
+      const r = this.el.getBoundingClientRect();
+      const k = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
+      this.setView(zoomAround(this.view, this.view.s * k, e.clientX - r.left, e.clientY - r.top), true);
+    }, { passive: false });
+  }
+}
+
+// ---- слои анализа ----
+
+const EDGES = [
+  ['nose', 'eye_left'], ['nose', 'eye_right'], ['eye_left', 'ear_left'], ['eye_right', 'ear_right'],
+  ['shoulder_left', 'shoulder_right'], ['shoulder_left', 'elbow_left'], ['elbow_left', 'wrist_left'],
+  ['shoulder_right', 'elbow_right'], ['elbow_right', 'wrist_right'], ['shoulder_left', 'hip_left'],
+  ['shoulder_right', 'hip_right'], ['hip_left', 'hip_right'], ['hip_left', 'knee_left'],
+  ['knee_left', 'ankle_left'], ['hip_right', 'knee_right'], ['knee_right', 'ankle_right'],
+];
+const CATEGORY_COLORS = { person: '#5aa9ff', animal: '#c084fc', object: '#a8aab1' };
+const maskCache = new WeakMap();
+
+function el(name, attrs = {}, text) {
+  const node = document.createElementNS(SVG, name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function maskUrl(mask, color) {
+  const cached = maskCache.get(mask);
+  if (cached) return cached;
+  const canvas = document.createElement('canvas');
+  canvas.width = mask.w;
+  canvas.height = mask.h;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(mask.w, mask.h);
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16));
+  for (let i = 0; i < mask.w * mask.h; i++) {
+    const byte = parseInt(mask.bits.slice((i >> 3) * 2, (i >> 3) * 2 + 2), 16);
+    if (byte & (0x80 >> (i & 7))) img.data.set([r, g, b, 92], i * 4);
+  }
+  ctx.putImageData(img, 0, 0);
+  const url = canvas.toDataURL();
+  maskCache.set(mask, url);
+  return url;
+}
+
+/** Подпись: above — над точкой (цели), below — под ней (лица), inside — внутри рамки
+ *  сверху (объекты): так подписи разных слоёв одной фигуры не ложатся друг на друга. */
+function label(x, y, text, cls = '', place = 'above') {
+  const dy = { above: '-0.45em', below: '1.15em', inside: '1.25em' }[place];
+  const dx = place === 'inside' ? '0.4em' : '0';
+  return el('text', { x, y, dx, dy, class: `ov-label ${cls}` }, text);
+}
+
+function regionShape(region, cls) {
+  if (region.type === 'disk') return el('circle', { cx: region.x, cy: region.y, r: region.r, class: cls });
+  const [x0, y0, x1, y1] = region.box;
+  return el('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, class: cls });
+}
+
+function regionTop(region) {
+  if (region.type === 'disk') return [region.x - region.r, region.y - region.r];
+  return [region.box[0], region.box[1]];
+}
+
+export function drawLayers(svg, details, layers) {
+  svg.replaceChildren();
+  if (!details) return;
+  if (layers.heat && details.heatmap) {
+    const [x0, y0, x1, y1] = details.heatmap.extent;
+    svg.append(el('image', {
+      href: api.heatmapUrl(details.id, details.heatmap.version), x: x0, y: y0, width: x1 - x0, height: y1 - y0,
+      preserveAspectRatio: 'none', class: 'ov-heat',
+    }));
+  }
+  if (layers.objects) {
+    for (const s of details.subjects) {
+      const color = CATEGORY_COLORS[s.category] ?? '#a8aab1';
+      if (s.mask) {
+        const [x0, y0, x1, y1] = s.mask.box;
+        svg.append(el('image', { href: maskUrl(s.mask, color), x: x0, y: y0, width: x1 - x0, height: y1 - y0, preserveAspectRatio: 'none' }));
+      }
+      const [x0, y0, x1, y1] = s.box;
+      svg.append(el('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, class: 'ov-box', stroke: color }));
+      svg.append(label(x0, y0, `#${s.index} ${s.label} ${Math.round(s.score * 100)}%`, '', 'inside'));
+    }
+  }
+  if (layers.pose) {
+    for (const s of details.subjects) {
+      if (!s.keypoints) continue;
+      const at = new Map(s.keypoints.roles.map((r, i) => [r, s.keypoints.points[i]]));
+      for (const [a, b] of EDGES) {
+        const p = at.get(a);
+        const q = at.get(b);
+        if (p && q && p[2] >= 0.3 && q[2] >= 0.3) svg.append(el('line', { x1: p[0], y1: p[1], x2: q[0], y2: q[1], class: 'ov-bone' }));
+      }
+      for (const [, p] of at) if (p[2] >= 0.3) svg.append(el('line', { x1: p[0], y1: p[1], x2: p[0], y2: p[1], class: 'ov-joint' }));
+    }
+  }
+  if (layers.faces) {
+    for (const f of details.faces) {
+      const [x0, y0, x1, y1] = f.box;
+      svg.append(el('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, class: `ov-face ${f.state}` }));
+      for (const e of f.eyes) {
+        const state = e.closed === null ? 'unknown' : e.closed ? 'closed' : 'open';
+        svg.append(el('circle', { cx: e.x, cy: e.y, r: e.r, class: `ov-eye ${state}` }));
+      }
+      const text = { open: 'глаза открыты', closed: 'глаза закрыты?', unknown: 'глаза: не оценить' }[f.state];
+      svg.append(label(x0, y1, text, f.state, 'below'));
+    }
+  }
+  if (layers.targets) {
+    const main = details.main ? JSON.stringify(details.main.region) : null;
+    for (const t of details.targets) {
+      if (t.region.type === 'mask') {
+        const [x0, y0, x1, y1] = t.region.box;
+        svg.append(el('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, class: 'ov-target body' }));
+      } else {
+        const isMain = main === JSON.stringify(t.region);
+        svg.append(regionShape(t.region, `ov-target ${isMain ? 'main' : ''}`));
+      }
+      const [lx, ly] = t.region.type === 'mask' ? [t.region.box[0], t.region.box[1]] : regionTop(t.region);
+      if (t.level !== 'eye' || JSON.stringify(t.region) === main) {
+        svg.append(label(lx, ly, `${levelName(t.level)} σ ${formatNumber(t.sigma)}`, 'target'));
+      }
+    }
+  }
+}
+
+// ---- панель сведений ----
+
+function panelHtml(p, d, st) {
+  const grade = st.grade(p.path);
+  const kv = (rows) => `<dl class="kv">${rows.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
+  const parts = [];
+  parts.push(`<section><h2>${escapeHtml(p.path)}</h2>
+    <div class="sub">${[p.time ? p.time.replace('T', ' ').slice(0, 19) : '', escapeHtml(p.camera), escapeHtml(p.exposure)].filter(Boolean).join(' · ')}</div></section>`);
+  parts.push(`<section><h3>Решение</h3><div class="decision">
+      <button type="button" class="btn flag-btn pick" data-flag="pick" aria-pressed="${p.flag === 'pick'}">✓ Оставить <kbd>P</kbd></button>
+      <button type="button" class="btn flag-btn reject" data-flag="reject" aria-pressed="${p.flag === 'reject'}">✕ Отклонить <kbd>X</kbd></button>
+      <span class="star-btns">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-rating="${n}" class="${n <= p.rating ? 'on' : ''}" aria-label="${n} звёзд">★</button>`).join('')}</span>
+    </div></section>`);
+  if (!d) {
+    parts.push('<section class="muted">загрузка сведений…</section>');
+    return parts.join('');
+  }
+  if (d.main) {
+    const m = d.main;
+    const rel = grade
+      ? grade.ratio <= 1.0001 ? 'лучший в серии' : `мягче лучшего в серии в ${formatNumber(grade.ratio)} раза`
+      : 'в серии не с чем сравнить';
+    const mo = d.motion;
+    const motion = mo ? `<div class="warn">похоже на смаз (${levelName(mo.level)}): направление ${formatNumber(mo.angle, 0)}°, края вдоль шире в ${formatNumber(mo.ratio)} раза — предварительно</div>` : '';
+    parts.push(`<section><h3>Резкость главной цели</h3>
+      <div class="big-metric"><span class="value">σ ${formatNumber(m.sigma)} px</span><span class="muted">${levelName(m.level)} · объект #${m.subject}</span></div>
+      <div class="sub">${rel}</div>${motion}
+      ${kv([['log₂ отношения', formatNumber(m.logRatio)], ['опора', `${formatNumber(m.support, 0)} краёв`], ['мерили', m.probe ? 'проба, полное разрешение' : `карта кадра (×${formatNumber(m.scale)})`]])}
+      <p class="note">σ — ширина края в пикселях кадра: меньше — резче.</p></section>`);
+  } else if (d.roles.focus?.status !== 'ok') {
+    parts.push(`<section><h3>Резкость</h3><div class="muted">${d.roles.sharpness_map ? 'цели фокуса не посчитаны (нужны модели GPU)' : 'кадр не проанализирован'}</div></section>`);
+  }
+  if (d.frame) {
+    parts.push(`<section><h3>Кадр целиком</h3>${kv([['σ краёв', `${formatNumber(d.frame.sigma)} px`], ['log₂ отношения', formatNumber(d.frame.logRatio)]])}
+      ${d.frame.motion ? `<div class="warn">похоже на смаз всего кадра (${formatNumber(d.frame.motion.angle, 0)}°)</div>` : ''}</section>`);
+  }
+  if (d.faces.length) {
+    const states = { open: 'открыты', closed: 'закрыты?', unknown: 'не оценить' };
+    parts.push(`<section><h3>Глаза <span class="faint">· предварительно</span></h3>${d.faces.map((f, i) => `
+      <div class="face-row"><span>лицо ${i + 1}</span><span class="state ${f.state}">${states[f.state]}</span>
+      <span class="muted">${f.eyes.map((e) => `${e.side === 'right' ? 'пр.' : 'лев.'} ${e.openness === null ? '—' : formatNumber(e.openness)}/${e.aperture === null ? '—' : formatNumber(e.aperture)}`).join(' · ')}</span></div>`).join('')}
+      <p class="note">открытость (модель) / просвет век; закрытым считается глаз, у которого низки обе меры.</p></section>`);
+  }
+  if (d.targets.length) {
+    const main = d.main ? JSON.stringify(d.main.region) : null;
+    parts.push(`<section><h3>Цели фокуса</h3><table class="targets"><thead><tr><th>цель</th><th class="num">σ, px</th><th class="num">log₂</th><th class="num">опора</th><th></th></tr></thead><tbody>
+      ${d.targets.map((t) => `<tr class="${JSON.stringify(t.region) === main ? 'main' : ''}"><td>${levelName(t.level)} #${t.subject}</td><td class="num">${formatNumber(t.sigma)}</td><td class="num">${formatNumber(t.logRatio)}</td><td class="num">${formatNumber(t.support, 0)}</td><td class="faint">${t.probe ? 'проба' : 'карта'}</td></tr>`).join('')}
+      </tbody></table></section>`);
+  }
+  if (d.subjects.length) {
+    parts.push(`<section><h3>Объекты</h3>${kv(d.subjects.slice(0, 12).map((s) => [`#${s.index}`, `${escapeHtml(s.label)} · ${Math.round(s.score * 100)}% · заметность ${formatNumber(s.prominence)}`]))}</section>`);
+  }
+  const errors = Object.entries(d.roles).filter(([, r]) => r?.status === 'error');
+  const missing = Object.entries(d.roles).filter(([, r]) => r === null).map(([k]) => k);
+  if (errors.length || missing.length) {
+    parts.push(`<section><h3>Анализ</h3>${missing.length ? `<div class="muted">не посчитано: ${missing.join(', ')}</div>` : ''}
+      ${errors.map(([k, r]) => `<div class="errors">${k}: ${escapeHtml(r.error)}</div>`).join('')}</section>`);
+  }
+  parts.push(`<section>${kv([['файл', `${formatNumber(d.file.bytes / 2 ** 20, 1)} МБ · ${d.w}×${d.h}`], ['объектив', escapeHtml(d.file.lens ?? '')], ['вспышка', d.file.flash === null ? '' : d.file.flash ? 'да' : 'нет']])}
+    ${d.file.exists ? '' : '<div class="warn">файл не найден на диске</div>'}</section>`);
+  return parts.join('');
+}
+
+function layerChips(onToggle) {
+  const box = document.createElement('div');
+  box.className = 'seg';
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', 'Слои');
+  const buttons = {};
+  for (const [key, text, k] of LAYERS) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', title: `${text} (${k})` });
+    b.textContent = text;
+    b.onclick = () => onToggle(key);
+    buttons[key] = b;
+    box.append(b);
+  }
+  const sync = () => {
+    const layers = prefs.get('layers');
+    for (const [key, b] of Object.entries(buttons)) b.setAttribute('aria-pressed', String(Boolean(layers[key])));
+  };
+  sync();
+  return { el: box, sync };
+}
+
+function toggleLayer(key) {
+  const layers = { ...prefs.get('layers') };
+  layers[key] = !layers[key];
+  prefs.set('layers', layers);
+}
+
+function prefetch(photo) {
+  if (!photo) return;
+  const need = Math.max(window.innerWidth, window.innerHeight) * dpr();
+  const size = PREVIEWS.find((s) => s >= need) ?? PREVIEWS.at(-1);
+  new Image().src = api.previewUrl(photo.id, size);
+}
+
+// ---- просмотр одного кадра ----
+
+export class LoupeView {
+  constructor(root, st, path) {
+    this.st = st;
+    this.root = root;
+    this.path = path;
+    this.token = 0;
+    const box = Object.assign(document.createElement('div'), { className: 'loupe' });
+    const stageEl = document.createElement('div');
+    this.stage = new Stage(stageEl);
+    this.legend = Object.assign(document.createElement('div'), { className: 'legend', hidden: true });
+    this.legend.innerHTML = '<span>резко</span><span class="scale"></span><span>мягко</span>';
+    stageEl.append(this.legend);
+    this.panel = Object.assign(document.createElement('aside'), { className: 'panel' });
+    this.panel.hidden = !prefs.get('panel');
+    this.film = Object.assign(document.createElement('div'), { className: 'filmstrip' });
+    box.append(stageEl, this.panel, this.film);
+    root.append(box);
+    this.panel.addEventListener('click', (e) => this.onPanelClick(e));
+    this.film.addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-path]');
+      if (b) this.show(b.dataset.path);
+    });
+    this.buildToolbar();
+    this.unsubscribe = st.subscribe(() => this.refresh());
+    this.show(path);
+  }
+
+  destroy() {
+    this.unsubscribe();
+    this.stage.destroy();
+  }
+
+  buildToolbar() {
+    const tb = document.querySelector('#toolbar');
+    const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: '▦ Сетка' });
+    back.title = 'К сетке (G)';
+    back.style.textDecoration = 'none';
+    const prev = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '‹', title: 'Предыдущий (←)' });
+    const next = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '›', title: 'Следующий (→)' });
+    prev.onclick = () => this.step(-1);
+    next.onclick = () => this.step(1);
+    this.position = Object.assign(document.createElement('span'), { className: 'muted' });
+    this.layers = layerChips((key) => {
+      toggleLayer(key);
+      this.layers.sync();
+      this.drawLayers();
+    });
+    const info = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Сведения', title: 'Панель сведений (I)' });
+    info.onclick = () => this.togglePanel();
+    info.classList.add('push');
+    tb.append(back, prev, this.position, next, this.layers.el, info);
+  }
+
+  index() {
+    return this.st.order().findIndex((p) => p.path === this.path);
+  }
+
+  step(delta) {
+    const order = this.st.order();
+    if (!order.length) return;
+    let i = this.index();
+    if (i < 0) i = Math.min(this.lastIndex ?? 0, order.length - 1);
+    else i = Math.min(Math.max(i + delta, 0), order.length - 1);
+    this.show(order[i].path);
+  }
+
+  show(path) {
+    const p = this.st.byPath.get(path);
+    if (!p) {
+      toast('Кадр не найден в съёмке', 'warn');
+      return go(routes.shoot(this.st.id), true);
+    }
+    const changed = path !== this.path || !this.stage.photo;
+    this.path = path;
+    this.st.focus = path;
+    this.st.anchor = path;
+    this.st.selection = new Set([path]);
+    if (location.hash !== routes.photo(this.st.id, path)) history.replaceState(null, '', routes.photo(this.st.id, path));
+    if (changed || this.stage.photo?.id !== p.id) this.stage.setPhoto(p, { keepView: true });
+    this.lastIndex = this.index();
+    this.details = null;
+    this.refresh();
+    const token = ++this.token;
+    this.st.details(path).then((d) => {
+      if (token !== this.token) return;
+      this.details = d;
+      this.refresh();
+    }).catch(reportError);
+    const order = this.st.order();
+    const i = this.index();
+    prefetch(order[i + 1]);
+    prefetch(order[i - 1]);
+  }
+
+  refresh() {
+    const p = this.st.byPath.get(this.path);
+    if (!p) return;
+    setCrumbs([
+      { text: 'Библиотека', href: routes.library() },
+      { text: this.st.shoot.name, href: routes.shoot(this.st.id) },
+      { text: p.path.split('/').at(-1), title: p.path },
+    ]);
+    const order = this.st.order();
+    const i = this.index();
+    this.position.textContent = i >= 0 ? `${i + 1} из ${order.length}` : 'вне фильтра';
+    this.panel.innerHTML = panelHtml(p, this.details ? { ...this.details, flag: p.flag, rating: p.rating } : null, this.st);
+    this.drawLayers();
+    this.renderFilm(p);
+  }
+
+  drawLayers() {
+    const layers = prefs.get('layers');
+    drawLayers(this.stage.svg, this.details, layers);
+    this.legend.hidden = !(layers.heat && this.details?.heatmap);
+  }
+
+  renderFilm(current) {
+    const order = this.st.order();
+    const i = order.findIndex((p) => p.path === current.path);
+    const from = Math.max(0, i - 15);
+    const items = order.slice(from, Math.max(from + 31, i + 16));
+    const burst = this.st.burstOf(current.path);
+    const inBurst = new Set(burst ? burst.photos.map((p) => p.path) : []);
+    this.film.innerHTML = items.map((p, k) => {
+      const prev = items[k - 1];
+      const gap = prev && inBurst.has(prev.path) !== inBurst.has(p.path) ? '<span class="gap"></span>' : '';
+      return `${gap}<button type="button" data-path="${escapeHtml(p.path)}" class="${p.path === current.path ? 'current' : ''} ${p.flag}" title="${escapeHtml(photoTitle(p, this.st.grade(p.path)))}">
+        <img alt="" loading="lazy" src="${api.previewUrl(p.id, 320)}">${p.flag !== 'none' ? `<span class="mini-flag ${p.flag}"></span>` : ''}</button>`;
+    }).join('');
+    this.film.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }
+
+  togglePanel() {
+    this.panel.hidden = !this.panel.hidden;
+    prefs.set('panel', !this.panel.hidden);
+  }
+
+  async onPanelClick(e) {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const p = this.st.byPath.get(this.path);
+    if (b.dataset.flag) await this.decide({ type: 'flag', flag: p.flag === b.dataset.flag ? 'none' : b.dataset.flag }, false);
+    if (b.dataset.rating) {
+      const n = Number(b.dataset.rating);
+      await this.decide({ type: 'rate', rating: p.rating === n ? 0 : n }, false);
+    }
+  }
+
+  async decide(action, advance = prefs.get('advance')) {
+    const before = this.index();
+    await this.st.decide([this.path], action);
+    if (!advance) return;
+    const order = this.st.order();
+    if (!order.length) return go(routes.shoot(this.st.id));
+    const stays = this.index() >= 0;
+    this.show(order[Math.min(stays ? before + 1 : Math.max(before, 0), order.length - 1)].path);
+  }
+
+  zoomToMain() {
+    const st = this.stage;
+    if (st.zoomed) return st.fit();
+    const r = this.details?.main?.region;
+    if (r?.type === 'disk') return st.zoomToPoint(r.x, r.y);
+    if (r?.box) return st.zoomToPoint((r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2);
+    const d = st.dims;
+    st.toggleZoom(d.W / 2, d.H / 2);
+  }
+
+  async onKey(e) {
+    const a = keyAction(e);
+    if (!a) return;
+    e.preventDefault();
+    switch (a.type) {
+      case 'move':
+        if (a.key === 'ArrowLeft' || a.key === 'ArrowUp' || a.key === 'PageUp') this.step(-1);
+        else if (a.key === 'Home') this.step(-Infinity);
+        else if (a.key === 'End') this.step(Infinity);
+        else this.step(1);
+        return;
+      case 'flag':
+      case 'rate':
+        return this.decide(a);
+      case 'undo': return this.st.undo();
+      case 'redo': return this.st.redo();
+      case 'zoom': return this.zoomToMain();
+      case 'layer':
+        toggleLayer(a.layer);
+        this.layers.sync();
+        return this.drawLayers();
+      case 'panel': return this.togglePanel();
+      case 'grid':
+      case 'back':
+        return go(routes.shoot(this.st.id));
+      case 'compare': {
+        const g = this.st.burstOf(this.path);
+        if (!g || g.photos.length < 2) return toast('В серии один кадр', 'info', 2000);
+        return go(routes.compare(this.st.id, pickForCompare(this.st, g, this.path)));
+      }
+      default:
+    }
+  }
+}
+
+// ---- сравнение ----
+
+export class CompareView {
+  constructor(root, st, paths) {
+    this.st = st;
+    this.paths = paths.filter((p) => st.byPath.has(p)).slice(0, 4);
+    if (this.paths.length < 2) {
+      toast('Для сравнения нужно 2–4 кадра', 'warn');
+      go(routes.shoot(st.id), true);
+      return;
+    }
+    this.active = 0;
+    this.syncing = false;
+    this.box = Object.assign(document.createElement('div'), { className: `compare n${this.paths.length}` });
+    root.append(this.box);
+    this.panes = this.paths.map((path, i) => this.makePane(path, i));
+    setCrumbs([
+      { text: 'Библиотека', href: routes.library() },
+      { text: st.shoot.name, href: routes.shoot(st.id) },
+      { text: `сравнение ${this.paths.length} кадров` },
+    ]);
+    this.buildToolbar();
+    this.unsubscribe = st.subscribe(() => this.refresh());
+    this.refresh();
+  }
+
+  destroy() {
+    this.unsubscribe?.();
+    for (const p of this.panes ?? []) p.stage.destroy();
+  }
+
+  makePane(path, i) {
+    const pane = document.createElement('section');
+    pane.className = 'pane';
+    const head = document.createElement('div');
+    head.className = 'pane-head';
+    const stageEl = document.createElement('div');
+    pane.append(head, stageEl);
+    this.box.append(pane);
+    const p = this.st.byPath.get(path);
+    const stage = new Stage(stageEl, { onUserView: (before, after) => this.sync(i, before, after) });
+    stage.setPhoto(p);
+    pane.addEventListener('pointerdown', () => this.activate(i));
+    pane.addEventListener('dblclick', () => go(routes.photo(this.st.id, path)));
+    const entry = { path, pane, head, stage, details: null };
+    this.st.details(path).then((d) => {
+      entry.details = d;
+      this.refresh();
+    }).catch(reportError);
+    return entry;
+  }
+
+  buildToolbar() {
+    const tb = document.querySelector('#toolbar');
+    const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: '▦ Сетка' });
+    back.style.textDecoration = 'none';
+    const eyes = Object.assign(document.createElement('button'), { type: 'button', className: 'btn primary', textContent: 'К глазам · 100 %', title: 'Каждую панель — к её главной цели, 100 % (Z)' });
+    eyes.onclick = () => this.zoomAll();
+    const fit = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Вписать' });
+    fit.onclick = () => this.panes.forEach((p) => p.stage.fit());
+    this.layers = layerChips((key) => {
+      toggleLayer(key);
+      this.layers.sync();
+      this.refresh();
+    });
+    tb.append(back, eyes, fit, this.layers.el);
+  }
+
+  activate(i) {
+    this.active = i;
+    this.panes.forEach((p, k) => p.pane.classList.toggle('active', k === i));
+  }
+
+  sync(from, before, after) {
+    if (this.syncing) return;
+    this.syncing = true;
+    const src = this.panes[from].stage;
+    for (const [k, p] of this.panes.entries()) {
+      if (k === from || !p.stage.view) continue;
+      p.stage.setView(relativeSync(p.stage.view, p.stage.dims, before, after, src.dims));
+    }
+    this.syncing = false;
+  }
+
+  zoomAll() {
+    const anyZoomed = this.panes.some((p) => p.stage.zoomed);
+    for (const p of this.panes) {
+      if (anyZoomed) { p.stage.fit(); continue; }
+      const r = p.details?.main?.region;
+      const d = p.stage.dims;
+      if (r?.type === 'disk') p.stage.zoomToPoint(r.x, r.y, false);
+      else if (r?.box) p.stage.zoomToPoint((r.box[0] + r.box[2]) / 2, (r.box[1] + r.box[3]) / 2, false);
+      else p.stage.toggleZoom(d.W / 2, d.H / 2, false);
+    }
+  }
+
+  refresh() {
+    const layers = prefs.get('layers');
+    for (const [k, entry] of this.panes.entries()) {
+      const p = this.st.byPath.get(entry.path);
+      const grade = this.st.grade(p.path);
+      const sigma = p.main ? `${levelName(p.main.level)} σ ${formatNumber(p.main.sigma)}` : '';
+      const eyes = p.faces ? (p.closed ? `<span class="warn">глаза закрыты у ${p.closed}</span>` : '<span class="muted">глаза открыты</span>') : '';
+      entry.head.innerHTML = `<span class="flag-mark ${p.flag}">${flagMark(p.flag) || '○'}</span><span class="name" title="${escapeHtml(p.path)}">${escapeHtml(p.path.split('/').at(-1))}</span>
+        ${starsHtml(p.rating)}<span class="spacer"></span>${eyes}<span>${sigma}</span>${grade ? `<span class="dot ${grade.grade}"></span>` : ''}`;
+      drawLayers(entry.stage.svg, entry.details, layers);
+      entry.pane.classList.toggle('active', k === this.active);
+    }
+  }
+
+  async onKey(e) {
+    const a = keyAction(e);
+    if (!a) return;
+    e.preventDefault();
+    const entry = this.panes[this.active];
+    switch (a.type) {
+      case 'move':
+        if (a.key === 'ArrowLeft' || a.key === 'ArrowUp') this.activate((this.active + this.panes.length - 1) % this.panes.length);
+        else this.activate((this.active + 1) % this.panes.length);
+        return;
+      case 'flag':
+      case 'rate':
+        await this.st.decide([entry.path], a);
+        return;
+      case 'undo': return this.st.undo();
+      case 'redo': return this.st.redo();
+      case 'zoom': return this.zoomAll();
+      case 'layer':
+        toggleLayer(a.layer);
+        this.layers.sync();
+        return this.refresh();
+      case 'open': return go(routes.photo(this.st.id, entry.path));
+      case 'grid':
+      case 'back':
+        return go(routes.shoot(this.st.id));
+      default:
+    }
+  }
+}

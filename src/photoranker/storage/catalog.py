@@ -1,8 +1,8 @@
 """Каталог: SQLite в режиме WAL.
 
-Пишет только главный процесс (один писатель, без блокировок между процессами);
-рабочие процессы открывают каталог только для чтения, чтобы брать готовые
-результаты предыдущих стадий.
+Пишет главный процесс: импорт, анализ, решения отбора из веб-интерфейса — короткими
+транзакциями, одновременных писателей разводит busy_timeout. Рабочие процессы анализа
+открывают каталог только для чтения, чтобы брать готовые результаты предыдущих стадий.
 
 Результаты стадий (артефакты) адресуются тройкой (область, роль, отпечаток).
 Отпечаток зависит от реализации, версии, параметров стадии, структуры её результата
@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from photoranker.domain.decisions import UNDECIDED, Decision, Flag
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import (
     CaptureInfo,
@@ -91,6 +92,19 @@ _MIGRATIONS: tuple[str, ...] = (
         stats           TEXT
     ) STRICT;
     """,
+    # 2: решения отбора; принадлежат файлу в съёмке и исчезают вместе с ним
+    """
+    CREATE TABLE decisions (
+        shoot_id    TEXT NOT NULL,
+        rel_path    TEXT NOT NULL,
+        flag        TEXT NOT NULL CHECK (flag IN ('none', 'pick', 'reject')),
+        rating      INTEGER NOT NULL CHECK (rating BETWEEN 0 AND 5),
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (shoot_id, rel_path),
+        FOREIGN KEY (shoot_id, rel_path)
+            REFERENCES photo_locations(shoot_id, rel_path) ON DELETE CASCADE
+    ) STRICT;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -108,7 +122,7 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _capture_sort_key(capture: CaptureInfo) -> float | None:
+def capture_sort_key(capture: CaptureInfo) -> float | None:
     """Время по часам камеры в секундах; пояс отбрасывается, чтобы кадры одной съёмки
     с поясом и без него сортировались одинаково."""
     if capture.captured_at is None:
@@ -123,9 +137,10 @@ class StoredArtifact:
     fingerprint: str
     implementation: str
     status: Literal["ok", "error"]
-    payload: Encoded | None  # есть у status == "ok"
+    payload: Encoded | None  # есть у status == "ok" (кроме выборок без тел)
     error: str | None  # есть у status == "error"
     elapsed_s: float
+    created_at: str | None = None  # когда записан; у ещё не записанного — None
 
 
 class SchemaMismatchError(RuntimeError):
@@ -212,6 +227,10 @@ class Catalog:
         row = self._conn.execute("SELECT * FROM shoots WHERE name = ?", (name,)).fetchone()
         return None if row is None else self._shoot(row)
 
+    def shoot_by_id(self, shoot: ShootId) -> Shoot | None:
+        row = self._conn.execute("SELECT * FROM shoots WHERE id = ?", (shoot,)).fetchone()
+        return None if row is None else self._shoot(row)
+
     def shoots(self) -> list[Shoot]:
         rows = self._conn.execute("SELECT * FROM shoots ORDER BY created_at").fetchall()
         return [self._shoot(r) for r in rows]
@@ -252,7 +271,7 @@ class Catalog:
                         record.stored_size.width,
                         record.stored_size.height,
                         int(record.orientation),
-                        _capture_sort_key(record.capture),
+                        capture_sort_key(record.capture),
                         encode(record.capture).body,
                     ),
                 )
@@ -273,6 +292,55 @@ class Catalog:
                 "DELETE FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
                 [(shoot, p) for p in rel_paths],
             )
+
+    def paths_of(self, photo: PhotoId) -> list[Path]:
+        """Где лежит файл с этим содержимым: во всех съёмках, по порядку импорта."""
+        rows = self._conn.execute(
+            """
+            SELECT s.root, l.rel_path FROM photo_locations AS l
+            JOIN shoots AS s ON s.id = l.shoot_id
+            WHERE l.photo_id = ? ORDER BY s.created_at, l.rel_path
+            """,
+            (photo,),
+        ).fetchall()
+        return [Path(r["root"]) / r["rel_path"] for r in rows]
+
+    def decisions(self, shoot: ShootId) -> dict[str, Decision]:
+        """Решения отбора съёмки: путь → решение; файлов без решения в словаре нет."""
+        rows = self._conn.execute(
+            "SELECT rel_path, flag, rating FROM decisions WHERE shoot_id = ?", (shoot,)
+        ).fetchall()
+        return {r["rel_path"]: Decision(Flag(r["flag"]), r["rating"]) for r in rows}
+
+    def set_decisions(self, shoot: ShootId, items: Iterable[tuple[str, Decision]]) -> None:
+        """Записать решения одной транзакцией. Решение «без флага и звёзд» удаляет запись.
+        Путь, которого нет в съёмке, — ошибка (KeyError), и ничего не записывается."""
+        items = list(items)
+        now = _now()
+        with self.transaction() as conn:
+            for rel_path, d in items:
+                exists = conn.execute(
+                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
+                    (shoot, rel_path),
+                ).fetchone()
+                if exists is None:
+                    raise KeyError(f"в съёмке нет файла {rel_path!r}")
+                if d == UNDECIDED:
+                    conn.execute(
+                        "DELETE FROM decisions WHERE shoot_id = ? AND rel_path = ?",
+                        (shoot, rel_path),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO decisions (shoot_id, rel_path, flag, rating, updated_at)
+                        VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT (shoot_id, rel_path) DO UPDATE SET
+                            flag = excluded.flag, rating = excluded.rating,
+                            updated_at = excluded.updated_at
+                        """,
+                        (shoot, rel_path, d.flag.value, d.rating, now),
+                    )
 
     def locations(self, shoot: ShootId) -> list[PhotoLocation]:
         rows = self._conn.execute(
@@ -313,6 +381,27 @@ class Catalog:
             out.append((loc, self._photo(r)))
         return out
 
+    def shoot_photo(
+        self, shoot: ShootId, rel_path: str
+    ) -> tuple[PhotoLocation, PhotoRecord] | None:
+        """Один файл съёмки по пути."""
+        r = self._conn.execute(
+            """
+            SELECT l.shoot_id, l.rel_path, l.photo_id, l.byte_size AS loc_byte_size, l.mtime_ns,
+                   p.*
+            FROM photo_locations AS l JOIN photos AS p ON p.id = l.photo_id
+            WHERE l.shoot_id = ? AND l.rel_path = ?
+            """,
+            (shoot, rel_path),
+        ).fetchone()
+        if r is None:
+            return None
+        loc = PhotoLocation(
+            ShootId(r["shoot_id"]), r["rel_path"], PhotoId(r["photo_id"]),
+            r["loc_byte_size"], r["mtime_ns"],
+        )  # fmt: skip
+        return loc, self._photo(r)
+
     @staticmethod
     def _location(row: sqlite3.Row) -> PhotoLocation:
         return PhotoLocation(
@@ -341,18 +430,39 @@ class Catalog:
             "SELECT * FROM artifacts WHERE scope = ? AND role = ? AND fingerprint = ?",
             (scope, role, fingerprint),
         ).fetchone()
-        if row is None:
-            return None
-        payload = None if row["status"] != "ok" else Encoded(row["body"], row["arrays"])
+        return None if row is None else self._artifact(row)
+
+    def shoot_artifacts(
+        self, shoot: ShootId, role: str, fingerprint: str, *, payload: bool = True
+    ) -> dict[PhotoId, StoredArtifact]:
+        """Результаты роли для всех фотографий съёмки одним запросом. payload=False —
+        только статусы и ошибки, без тел (для сводок по тысячам кадров)."""
+        body = "a.body, a.arrays" if payload else "NULL AS body, NULL AS arrays"
+        rows = self._conn.execute(
+            f"""
+            SELECT DISTINCT a.scope, a.role, a.fingerprint, a.implementation, a.status,
+                   {body}, a.error, a.elapsed_s, a.created_at, l.photo_id
+            FROM photo_locations AS l
+            JOIN artifacts AS a ON a.scope = 'photo:' || l.photo_id
+            WHERE l.shoot_id = ? AND a.role = ? AND a.fingerprint = ?
+            """,
+            (shoot, role, fingerprint),
+        ).fetchall()
+        return {PhotoId(r["photo_id"]): self._artifact(r, payload=payload) for r in rows}
+
+    @staticmethod
+    def _artifact(row: sqlite3.Row, *, payload: bool = True) -> StoredArtifact:
+        ok = row["status"] == "ok"
         return StoredArtifact(
             row["scope"],
             row["role"],
             row["fingerprint"],
             row["implementation"],
             row["status"],
-            payload,
+            Encoded(row["body"], row["arrays"]) if ok and payload else None,
             row["error"],
             row["elapsed_s"],
+            row["created_at"],
         )
 
     def artifact_statuses(

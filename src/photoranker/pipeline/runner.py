@@ -87,6 +87,11 @@ def code_version() -> str:
     return f"{version}+{commit}{'.dirty' if dirty else ''}"
 
 
+class RunCancelled(Exception):
+    """Запуск остановлен по запросу (Runner.run(cancel=…)): посчитанное сохранено, повторный
+    запуск продолжит с того же места."""
+
+
 @dataclass(slots=True)
 class RunReport:
     run_id: int = 0
@@ -208,7 +213,10 @@ class Runner:
         force: bool = False,
         retry_failed: bool = False,
         progress: Progress | None = None,
+        cancel: threading.Event | None = None,
     ) -> RunReport:
+        """cancel — событие остановки: проверяется после каждого кадра; тогда run
+        поднимает RunCancelled, а запуск в каталоге отмечается прерванным."""
         stages = self.pipeline.closure(roles) if roles else self.pipeline.order
         photo_stages = [s for s in stages if isinstance(s, PhotoStage)]
         shoot_stages = [s for s in stages if isinstance(s, ShootStage)]
@@ -232,13 +240,21 @@ class Runner:
                 for t in self._plan(shoot, items, photo_stages, None, force, retry_failed, None)
             )
             done = [0]
+            stopping = [False]
 
             def tick(result: TaskResult) -> None:
                 done[0] += len(result.results)
                 if progress is not None:
                     progress(min(done[0], total), total)
+                # Один раз: при остановке пул отдаёт уже готовые кадры через этот же путь,
+                # и они должны сохраниться, а не оборвать сохранение повторной остановкой.
+                if cancel is not None and cancel.is_set() and not stopping[0]:
+                    stopping[0] = True
+                    raise RunCancelled()
 
             for wave in sorted(set(waves.values())):
+                if cancel is not None and cancel.is_set():
+                    raise RunCancelled()
                 emit = {name for name, w in waves.items() if w == wave}
                 tasks = self._plan(shoot, items, photo_stages, report, force, retry_failed, emit)
                 self._execute_wave(tasks, report, tick)
@@ -246,7 +262,7 @@ class Runner:
             for stage in shoot_stages:
                 self._run_shoot_stage(stage, shoot, records, report, force, retry_failed)
             status = "done"
-        except KeyboardInterrupt:
+        except KeyboardInterrupt, RunCancelled:
             status = "interrupted"
             raise
         finally:

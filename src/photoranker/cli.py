@@ -17,7 +17,7 @@ from photoranker.analysis.sharpness import (
     frame_sharpness,
 )
 from photoranker.analysis.sharpness.render import render_overlay
-from photoranker.assets import FACE_ASSETS, AssetError, fetch, missing
+from photoranker.assets import FACE_ASSETS, AssetError, fetch
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
 from photoranker.ingest import ingest_directory
@@ -25,16 +25,13 @@ from photoranker.labels.agreement import compare, format_report
 from photoranker.labels.check import check_labels
 from photoranker.labels.csvio import read_labels, template_rows, write_rows
 from photoranker.labels.model import RULES_VERSION, Issue
-from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.models import (
-    ModelRuntime,
     ModelsUnavailableError,
     WorkerDiedError,
-    default_model_python,
     default_models_dir,
 )
 from photoranker.pipeline.runner import Runner, default_workers
-from photoranker.pipeline.stage import Resource
+from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
 from photoranker.storage.catalog import Catalog
 
 
@@ -88,49 +85,25 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 1 if report.failed else 0
 
 
-def _model_runtime(args: argparse.Namespace) -> ModelRuntime | None:
-    if args.no_models:
-        return None
-    python = args.model_python or default_model_python()
-    if python is None:
-        return None
-    return ModelRuntime(
-        python=python, models_dir=args.models_dir or default_models_dir(), device=args.device
-    )
-
-
 def cmd_analyze(args: argparse.Namespace) -> int:
     if args.models_dir:
         # стадии на CPU (лица) ищут файлы моделей сами — в том числе в рабочих процессах
         os.environ["PHOTORANKER_MODELS_DIR"] = str(args.models_dir)
-    models_dir = args.models_dir or default_models_dir()
     with Catalog(args.library) as catalog:
         shoot = catalog.shoot_by_name(args.shoot)
         if shoot is None:
             print(f"нет съёмки {args.shoot!r}; сначала: photoranker ingest ПАПКА", file=sys.stderr)
             return 2
-        absent = missing(FACE_ASSETS, models_dir)
-        if absent:
-            print(
-                f"нет файлов моделей лиц в {models_dir} ({', '.join(a.name for a in absent)}): "
-                "пропускаю faces; скачать — photoranker fetch-models",
-                file=sys.stderr,
-            )
-        pipeline = default_pipeline(
-            sharpness_max_megapixels=args.sharpness_mp,
-            detection=not args.no_models,
-            faces=not absent,
+        setup = analysis_setup(
+            sharpness_mp=args.sharpness_mp,
+            models_dir=args.models_dir,
+            model_python=args.model_python,
+            device=args.device,
+            no_models=args.no_models,
         )
-        runtime = _model_runtime(args)
-        roles: list[str] | None = args.role or None
-        model_roles = [s.provides.name for s in pipeline.order if s.resource is Resource.GPU]
-        if runtime is None and model_roles and roles is None:
-            roles = [s.provides.name for s in pipeline.order if s.resource is not Resource.GPU]
-            print(
-                "среда моделей не найдена (.venv-models или $PHOTORANKER_MODEL_PYTHON): "
-                f"пропускаю {', '.join(model_roles)}; настройка — docs/MODELS.md",
-                file=sys.stderr,
-            )
+        for warning in setup.warnings:
+            print(warning, file=sys.stderr)
+        pipeline, runtime, roles = setup.pipeline, setup.runtime, args.role or None
         runner = Runner(catalog, pipeline, workers=args.workers, models=runtime)
         try:
             report = runner.run(
@@ -297,6 +270,61 @@ def cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ui(args: argparse.Namespace) -> int:
+    """Интерфейс отбора в браузере: библиотека, сетка, просмотр со слоями, экспорт."""
+    import socket
+    import webbrowser
+
+    import uvicorn
+
+    from photoranker.pipeline.defaults import default_pipeline
+    from photoranker.web.jobs import Jobs
+    from photoranker.web.library import Library
+    from photoranker.web.previews import PreviewCache, default_cache_dir
+    from photoranker.web.ui import create_ui_app
+
+    if args.models_dir:
+        os.environ["PHOTORANKER_MODELS_DIR"] = str(args.models_dir)
+    with socket.socket() as probe:
+        if probe.connect_ex((args.host, args.port)) == 0:
+            print(f"порт {args.port} занят; укажите другой: --port", file=sys.stderr)
+            return 2
+
+    def setup() -> AnalysisSetup:
+        return analysis_setup(
+            sharpness_mp=args.sharpness_mp,
+            models_dir=args.models_dir,
+            model_python=args.model_python,
+            device=args.device,
+            no_models=args.no_models,
+        )
+
+    for warning in setup().warnings:
+        print(warning, file=sys.stderr)
+    display = default_pipeline(sharpness_max_megapixels=args.sharpness_mp)
+    library = Library(args.library, display)
+    jobs = Jobs()
+    hosts = [f"{h}:{args.port}" for h in {args.host, "127.0.0.1", "localhost", "[::1]"}]
+    app = create_ui_app(
+        library,
+        PreviewCache(args.cache or default_cache_dir()),
+        jobs,
+        setup,
+        allowed_hosts=hosts,
+        workers=args.workers,
+    )
+    url = f"http://{args.host}:{args.port}/"
+    print(f"PhotoRanker: {url} (каталог {args.library}); остановить — Ctrl+C")
+    if not args.no_browser:
+        webbrowser.open(url)
+    try:
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    finally:
+        jobs.shutdown()
+        library.close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="photoranker", description=__doc__)
     parser.add_argument(
@@ -380,6 +408,26 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cache", type=Path, help="кэш превью (по умолчанию ~/.cache/photoranker)")
     p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     p.set_defaults(func=cmd_label)
+
+    p = sub.add_parser("ui", help="интерфейс отбора в браузере")
+    p.add_argument("--host", default="127.0.0.1", help="по умолчанию только этот компьютер")
+    p.add_argument("--port", type=int, default=8766)
+    p.add_argument("--cache", type=Path, help="кэш превью (по умолчанию ~/.cache/photoranker)")
+    p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+    p.add_argument(
+        "--workers", type=int, default=default_workers(), help="процессов анализа (0 — в сервере)"
+    )
+    p.add_argument(
+        "--sharpness-mp",
+        type=megapixels,
+        default=DEFAULT_MAX_MEGAPIXELS,
+        help="разрешение карты резкости для анализа и показа (по умолчанию 8)",
+    )
+    p.add_argument("--model-python", type=Path, help="интерпретатор среды моделей")
+    p.add_argument("--models-dir", type=Path, help="каталог весов и моделей")
+    p.add_argument("--device", default="auto", help="auto, cpu, cuda или cuda:N")
+    p.add_argument("--no-models", action="store_true", help="без процесса моделей (GPU)")
+    p.set_defaults(func=cmd_ui)
 
     labels = sub.add_parser(
         "labels", help="разметка: шаблон, проверка, согласие (docs/LABELING.md)"

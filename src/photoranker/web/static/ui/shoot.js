@@ -1,0 +1,625 @@
+// Съёмка: общее состояние (кадры, выделение, история решений) и сетка.
+import { api } from './api.js';
+import {
+  GRADE_LIMITS, History, arrange, decide, formatNumber, formatTime, gridLayout, keyAction, levelName,
+  moveFocus, plural, rangeSelect, visibleRows,
+} from './core.js';
+import { escapeHtml, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+
+// ---- состояние съёмки ----
+
+const states = new Map();
+
+export async function loadShoot(id) {
+  let st = states.get(id);
+  if (!st) {
+    st = new ShootState(id);
+    states.set(id, st);
+    if (states.size > 3) states.delete(states.keys().next().value);
+  }
+  if (!st.loaded) await st.reload();
+  return st;
+}
+
+export class ShootState {
+  constructor(id) {
+    this.id = id;
+    this.loaded = false;
+    this.photos = [];
+    this.byPath = new Map();
+    this.selection = new Set();
+    this.focus = null;
+    this.anchor = null;
+    this.history = new History();
+    this.filter = { flag: prefs.get('flag'), closedEyes: false, soft: false, unanalyzed: false };
+    this.listeners = new Set();
+    this._arranged = null;
+    this._details = new Map();
+  }
+
+  /** Подробности кадра для слоёв и панели; кэш живёт до перезагрузки съёмки (после
+   *  анализа они другие). Флаг и звёзды берутся из сводки — они меняются чаще. */
+  details(path) {
+    if (!this._details.has(path)) {
+      this._details.set(path, api.photo(this.id, path).catch((e) => {
+        this._details.delete(path);
+        throw e;
+      }));
+      if (this._details.size > 80) this._details.delete(this._details.keys().next().value);
+    }
+    return this._details.get(path);
+  }
+
+  async reload() {
+    const data = await api.photos(this.id);
+    this.shoot = data.shoot;
+    this.thresholds = data.thresholds;
+    this.photos = data.photos;
+    this.byPath = new Map(this.photos.map((p) => [p.path, p]));
+    for (const path of [...this.selection]) if (!this.byPath.has(path)) this.selection.delete(path);
+    if (this.focus && !this.byPath.has(this.focus)) this.focus = null;
+    this.loaded = true;
+    this._details.clear();
+    this.invalidate();
+  }
+
+  invalidate() {
+    this._arranged = null;
+    for (const fn of this.listeners) fn();
+  }
+
+  subscribe(fn) {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  get gap() { return prefs.get('bursts') ? prefs.get('gap') : 0; }
+
+  /** Группы на показ и оценки резкости — пересчитываются при изменении данных и фильтров. */
+  arranged() {
+    if (!this._arranged) {
+      this._arranged = arrange(this.photos, { gap: this.gap, sort: prefs.get('sort'), filter: this.filter });
+      this._order = this._arranged.groups.flatMap((g) => g.photos);
+    }
+    return this._arranged;
+  }
+
+  /** Кадры в порядке показа (с фильтром и сортировкой) — по ним листает просмотр. */
+  order() {
+    this.arranged();
+    return this._order;
+  }
+
+  /** Серия кадра (по времени, без фильтра) — для ленты и сравнения. */
+  burstOf(path) {
+    const g = this.arranged().groups.find((x) => x.photos.some((p) => p.path === path));
+    return g ?? null;
+  }
+
+  grade(path) {
+    return this.arranged().grades.get(path) ?? null;
+  }
+
+  counts() {
+    const c = { all: this.photos.length, picks: 0, rejects: 0, unflagged: 0, kept: 0 };
+    for (const p of this.photos) {
+      if (p.flag === 'pick') c.picks++;
+      else if (p.flag === 'reject') c.rejects++;
+      else c.unflagged++;
+    }
+    c.kept = c.all - c.rejects;
+    return c;
+  }
+
+  /** Решение для кадров: сразу видно, сервер подтверждает; не принял — откат. */
+  async decide(paths, action) {
+    const targets = paths.map((p) => this.byPath.get(p)).filter(Boolean);
+    const step = this.history.push(decide(targets, action));
+    if (step) await this._send(step.map((c) => ({ path: c.path, ...c.after })), step.map((c) => ({ path: c.path, ...c.before })));
+    return step;
+  }
+
+  async undo() {
+    const items = this.history.undo();
+    if (!items) return toast('Отменять нечего', 'info', 1500);
+    await this._send(items, null);
+  }
+
+  async redo() {
+    const items = this.history.redo();
+    if (!items) return toast('Возвращать нечего', 'info', 1500);
+    await this._send(items, null);
+  }
+
+  async _send(items, revert) {
+    const apply = (list) => {
+      for (const it of list) {
+        const p = this.byPath.get(it.path);
+        if (p) Object.assign(p, { flag: it.flag, rating: it.rating });
+      }
+      this.invalidate();
+    };
+    apply(items);
+    try {
+      await api.decide(this.id, items.map(({ path, flag, rating }) => ({ path, flag, rating })));
+    } catch (e) {
+      if (revert) apply(revert);
+      reportError(e);
+    }
+  }
+}
+
+// ---- значки ----
+
+export function flagMark(flag) {
+  return flag === 'pick' ? '✓' : flag === 'reject' ? '✕' : '';
+}
+
+export function starsHtml(rating, always = false) {
+  if (!rating && !always) return '';
+  return `<span class="stars" aria-label="${rating} из 5">${'★'.repeat(rating)}<span class="off">${'★'.repeat(5 - rating)}</span></span>`;
+}
+
+const EYE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M2 12c2.6-3.6 6-5.5 10-5.5S19.4 8.4 22 12c-.4.5-.8 1-1.2 1.4l-1.5-1.3c.2-.2.3-.3.5-.5-2.2-2.5-4.8-3.6-7.8-3.6S6.4 9.2 4.2 11.6c2 2.3 4.4 3.5 7.1 3.6l-1 1.9C6.8 16.8 4.1 15 2 12zm4.5 5.6 11-11 1.4 1.4-11 11z"/></svg>';
+
+export function photoTitle(p, grade) {
+  const parts = [p.path];
+  if (p.time) parts.push(formatTime(p.time));
+  if (p.exposure) parts.push(p.exposure);
+  if (p.main) {
+    const best = grade ? ` (лучший в серии ${formatNumber(grade.best)})` : '';
+    parts.push(`${levelName(p.main.level)}: σ ${formatNumber(p.main.sigma)} px${best}`);
+  } else if (p.analysis !== 'done') {
+    parts.push(p.analysis === 'error' ? 'анализ: ошибка' : 'не проанализирован');
+  }
+  if (p.faces) parts.push(`лиц ${p.faces}${p.closed ? `, глаза закрыты у ${p.closed}` : ''}`);
+  return parts.join(' · ');
+}
+
+export function badgesHtml(p, grade) {
+  const bits = [starsHtml(p.rating), '<span class="spacer"></span>'];
+  if (p.closed > 0) bits.push(`<span class="eyes-closed" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
+  if (p.analysis === 'none' || p.analysis === 'partial') bits.push('<span class="no-analysis" title="не проанализирован">…</span>');
+  if (p.analysis === 'error') bits.push('<span class="warn" title="ошибка анализа">⚠</span>');
+  if (grade) bits.push(`<span class="dot ${grade.grade}" title="σ в ${formatNumber(grade.ratio)} раза больше лучшего в серии"></span>`);
+  else if (p.main) bits.push('<span class="dot none" title="не с чем сравнить в серии"></span>');
+  return bits.join('');
+}
+
+// ---- сетка ----
+
+const GAP = 10;
+const HEADER = 34;
+
+export class ShootView {
+  constructor(root, state) {
+    this.root = root;
+    this.st = state;
+    this.cells = new Map();
+    this.layout = null;
+    setCrumbs([{ text: 'Библиотека', href: routes.library() }, { text: state.shoot.name, title: state.shoot.root }]);
+    this.buildToolbar();
+    this.scroll = Object.assign(document.createElement('div'), { className: 'scroll with-status' });
+    this.grid = Object.assign(document.createElement('div'), { className: 'grid' });
+    this.grid.setAttribute('role', 'listbox');
+    this.grid.setAttribute('aria-multiselectable', 'true');
+    this.grid.setAttribute('aria-label', 'Кадры съёмки');
+    this.scroll.append(this.grid);
+    this.status = Object.assign(document.createElement('div'), { className: 'status-line' });
+    root.append(this.scroll, this.status);
+    this.onScroll = () => this.renderVisible();
+    this.scroll.addEventListener('scroll', this.onScroll, { passive: true });
+    this.resizer = new ResizeObserver(() => this.relayout());
+    this.resizer.observe(this.scroll);
+    this.grid.addEventListener('click', (e) => this.onClick(e));
+    this.grid.addEventListener('dblclick', (e) => {
+      const cell = e.target.closest('.cell');
+      if (cell) go(routes.photo(this.st.id, cell.dataset.path));
+    });
+    this.unsubscribe = this.st.subscribe(() => this.relayout());
+    this.unJobs = jobs.onFinished((j) => {
+      if (j.shootId === this.st.id && j.kind === 'analyze') this.st.reload().catch(reportError);
+    });
+    this.poll = setInterval(() => {
+      if (jobs.list().some((j) => j.kind === 'analyze' && j.shootId === this.st.id && j.state === 'running')) {
+        this.st.reload().catch(() => {});
+      }
+    }, 8000);
+    this.relayout();
+    this.restoreScroll();
+    root.focus({ preventScroll: true });
+  }
+
+  destroy() {
+    sessionStorage.setItem(`scroll:${this.st.id}`, String(this.scroll.scrollTop));
+    this.unsubscribe();
+    this.unJobs();
+    clearInterval(this.poll);
+    this.resizer.disconnect();
+  }
+
+  restoreScroll() {
+    const saved = Number(sessionStorage.getItem(`scroll:${this.st.id}`) ?? 0);
+    if (this.st.focus) this.revealFocus();
+    else if (saved) this.scroll.scrollTop = saved;
+  }
+
+  // -- панель инструментов --
+
+  buildToolbar() {
+    const tb = document.querySelector('#toolbar');
+    const seg = document.createElement('div');
+    seg.className = 'seg';
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', 'Флаги');
+    this.flagButtons = {};
+    for (const [key, text] of [['all', 'Все'], ['picks', 'Оставленные'], ['unflagged', 'Без решения'], ['rejects', 'Отклонённые'], ['kept', 'Кроме отклонённых']]) {
+      const b = Object.assign(document.createElement('button'), { type: 'button' });
+      b.dataset.key = key;
+      b.innerHTML = `${text}<span class="n"></span>`;
+      b.onclick = () => {
+        this.st.filter.flag = key;
+        prefs.set('flag', key);
+        this.st.invalidate();
+      };
+      this.flagButtons[key] = b;
+      seg.append(b);
+    }
+    const chip = (text, key, title) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'chip', textContent: text, title });
+      b.onclick = () => {
+        this.st.filter[key] = !this.st.filter[key];
+        this.st.invalidate();
+      };
+      return b;
+    };
+    this.chips = {
+      closedEyes: chip('Глаза закрыты', 'closedEyes', 'кадры, где у кого-то закрыты глаза (предварительно)'),
+      soft: chip('Мягкие', 'soft', `σ главной цели больше лучшего в серии в ${formatNumber(GRADE_LIMITS.ok, 1)} раза`),
+    };
+    const sort = document.createElement('select');
+    sort.setAttribute('aria-label', 'Порядок');
+    sort.innerHTML = '<option value="time">По времени</option><option value="sharpness">Резкие вперёд</option>';
+    sort.value = prefs.get('sort');
+    sort.onchange = () => {
+      prefs.set('sort', sort.value);
+      this.st.invalidate();
+    };
+    const bursts = document.createElement('select');
+    bursts.setAttribute('aria-label', 'Серии');
+    bursts.title = 'Кадры с паузой не больше стольких секунд — одна серия (B — показать / скрыть)';
+    bursts.innerHTML = '<option value="0">Без серий</option>' + [1, 2, 3, 5, 10, 30, 60].map((s) => `<option value="${s}">Серии: пауза ≤ ${s} с</option>`).join('');
+    bursts.value = prefs.get('bursts') ? String(prefs.get('gap')) : '0';
+    bursts.onchange = () => {
+      const v = Number(bursts.value);
+      prefs.set('bursts', v > 0);
+      if (v > 0) prefs.set('gap', v);
+      this.st.invalidate();
+    };
+    this.burstsSelect = bursts;
+    const size = Object.assign(document.createElement('input'), { type: 'range', min: '120', max: '360', step: '20', value: String(prefs.get('cell')) });
+    size.setAttribute('aria-label', 'Размер миниатюр');
+    size.oninput = () => {
+      prefs.set('cell', Number(size.value));
+      this.relayout();
+    };
+    const sizeLabel = Object.assign(document.createElement('label'), { className: 'inline', title: 'Размер миниатюр' });
+    sizeLabel.append('Размер', size);
+    this.analyzeBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Анализ' });
+    this.analyzeBtn.onclick = () => this.analyze();
+    const exportBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Экспорт' });
+    exportBtn.onclick = () => exportDialog(this.st);
+    this.analyzeBtn.classList.add('push');
+    tb.append(seg, this.chips.closedEyes, this.chips.soft, sort, bursts, sizeLabel, this.analyzeBtn, exportBtn);
+  }
+
+  syncToolbar() {
+    const c = this.st.counts();
+    const n = { all: c.all, picks: c.picks, unflagged: c.unflagged, rejects: c.rejects, kept: c.kept };
+    for (const [key, b] of Object.entries(this.flagButtons)) {
+      b.setAttribute('aria-pressed', String(this.st.filter.flag === key));
+      b.querySelector('.n').textContent = n[key];
+    }
+    for (const [key, b] of Object.entries(this.chips)) b.setAttribute('aria-pressed', String(Boolean(this.st.filter[key])));
+    const running = jobs.list().some((j) => j.kind === 'analyze' && j.shootId === this.st.id && (j.state === 'running' || j.state === 'queued'));
+    const missing = this.st.photos.filter((p) => p.analysis !== 'done').length;
+    this.analyzeBtn.textContent = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : 'Анализ';
+    this.analyzeBtn.disabled = running;
+    this.analyzeBtn.title = missing ? `не проанализировано: ${missing}` : 'всё посчитано; запуск проверит новые файлы';
+  }
+
+  async analyze() {
+    try {
+      const { job } = await api.analyze(this.st.id);
+      await jobs.track(job);
+      this.syncToolbar();
+    } catch (e) {
+      reportError(e);
+    }
+  }
+
+  // -- раскладка и отрисовка --
+
+  relayout() {
+    const { groups } = this.st.arranged();
+    const width = this.scroll.clientWidth - 24;
+    if (width <= 0) return;
+    this.layout = gridLayout(groups, { width, cell: prefs.get('cell'), gap: GAP, header: HEADER, showHeaders: this.st.gap > 0 });
+    this.cellW = (width - (this.layout.columns - 1) * GAP) / this.layout.columns;
+    // ячейки переиспользуются (миниатюры не мигают); заголовки серий — заново: числа меняются
+    for (const [key, el] of this.cells) {
+      if (key.startsWith('h:')) {
+        el.remove();
+        this.cells.delete(key);
+      }
+    }
+    this.grid.querySelector('.empty')?.remove();
+    if (!this.layout.flat.length) {
+      for (const el of this.cells.values()) el.remove();
+      this.cells.clear();
+      this.grid.insertAdjacentHTML('beforeend', this.st.photos.length
+        ? '<div class="empty"><h2>Под фильтр ничего не попало</h2><p>Снимите фильтр вверху.</p></div>'
+        : '<div class="empty"><h2>В съёмке нет кадров</h2></div>');
+      this.grid.style.height = 'auto';
+    } else {
+      this.grid.style.height = `${this.layout.height}px`;
+    }
+    this.renderVisible();
+    this.syncToolbar();
+    this.renderStatus();
+  }
+
+  renderVisible() {
+    if (!this.layout) return;
+    const rows = visibleRows(this.layout, this.scroll.scrollTop, this.scroll.clientHeight);
+    const keep = new Set();
+    const thumb = prefs.get('cell') * (window.devicePixelRatio || 1) > 480 ? 1280 : 320;
+    for (const row of rows) {
+      if (row.kind === 'header') {
+        const key = `h:${row.group.key}`;
+        keep.add(key);
+        if (!this.cells.has(key)) this.cells.set(key, this.headerEl(row));
+        continue;
+      }
+      row.items.forEach((p, i) => {
+        const key = `c:${p.path}`;
+        keep.add(key);
+        let el = this.cells.get(key);
+        if (!el) {
+          el = document.createElement('div');
+          el.className = 'cell';
+          el.dataset.path = p.path;
+          el.setAttribute('role', 'option');
+          el.innerHTML = `<img alt="" loading="lazy" decoding="async" src="${api.previewUrl(p.id, thumb)}"><span class="flag"></span><span class="name"></span><div class="badges"></div>`;
+          this.grid.append(el);
+          this.cells.set(key, el);
+        }
+        el.style.cssText = `left:${i * (this.cellW + GAP)}px;top:${row.y}px;width:${this.cellW}px;height:${row.h}px`;
+        this.paintCell(el, p);
+      });
+    }
+    for (const [key, el] of this.cells) {
+      if (!keep.has(key)) {
+        el.remove();
+        this.cells.delete(key);
+      }
+    }
+  }
+
+  headerEl(row) {
+    const g = row.group;
+    const el = document.createElement('div');
+    el.className = 'group-head';
+    el.style.cssText = `top:${row.y}px;height:${row.h}px`;
+    const first = g.photos[0];
+    const times = g.photos.map((p) => p.time).filter(Boolean).sort();
+    const span = times.length ? (times[0] === times.at(-1) ? formatTime(times[0]) : `${formatTime(times[0])}–${formatTime(times.at(-1))}`) : '';
+    const shown = g.photos.length;
+    el.innerHTML = `<b>${g.title ?? (g.key === 'all' ? 'Все кадры' : 'Серия')}</b><span>${plural(g.total, 'кадр', 'кадра', 'кадров')}${shown < g.total ? ` (показано ${shown})` : ''}</span><span class="faint">${span}</span>`;
+    if (shown >= 2) {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'compare-link', textContent: 'сравнить' });
+      b.onclick = () => go(routes.compare(this.st.id, pickForCompare(this.st, g, first.path)));
+      el.append(b);
+    }
+    this.grid.append(el);
+    return el;
+  }
+
+  paintCell(el, p) {
+    const grade = this.st.grade(p.path);
+    el.classList.toggle('reject', p.flag === 'reject');
+    el.classList.toggle('selected', this.st.selection.has(p.path));
+    el.classList.toggle('focused', this.st.focus === p.path);
+    el.setAttribute('aria-selected', String(this.st.selection.has(p.path)));
+    const flag = el.querySelector('.flag');
+    flag.className = `flag ${p.flag}`;
+    flag.textContent = flagMark(p.flag);
+    el.querySelector('.name').textContent = p.path.split('/').at(-1);
+    el.querySelector('.badges').innerHTML = badgesHtml(p, grade);
+    el.title = photoTitle(p, grade);
+  }
+
+  repaint() {
+    for (const [key, el] of this.cells) {
+      if (!key.startsWith('c:')) continue;
+      const p = this.st.byPath.get(key.slice(2));
+      if (p) this.paintCell(el, p);
+    }
+    this.syncToolbar();
+    this.renderStatus();
+  }
+
+  renderStatus() {
+    const sel = this.st.selection.size;
+    const flat = this.layout?.flat ?? [];
+    const focused = this.st.focus ? this.st.byPath.get(this.st.focus) : null;
+    const parts = [`показано ${flat.length} из ${this.st.photos.length}`];
+    if (sel) parts.push(`выделено ${sel}`);
+    if (focused) parts.push(escapeHtml(photoTitle(focused, this.st.grade(focused.path))));
+    parts.push('<span class="faint"><kbd>P</kbd> оставить · <kbd>X</kbd> отклонить · <kbd>1</kbd>–<kbd>5</kbd> звёзды · <kbd>Enter</kbd> открыть · <kbd>C</kbd> сравнить · <kbd>?</kbd> все клавиши</span>');
+    this.status.innerHTML = parts.map((x) => `<span>${x}</span>`).join('');
+  }
+
+  // -- выбор и клавиши --
+
+  indexOf(path) {
+    return this.layout ? this.layout.flat.findIndex((p) => p.path === path) : -1;
+  }
+
+  setFocus(path, { extend = false, toggle = false } = {}) {
+    const st = this.st;
+    if (extend && st.anchor && this.layout) {
+      st.selection = new Set(rangeSelect(this.layout, this.indexOf(st.anchor), this.indexOf(path)));
+    } else if (toggle) {
+      if (st.selection.has(path)) st.selection.delete(path);
+      else st.selection.add(path);
+      st.anchor = path;
+    } else {
+      st.selection = new Set([path]);
+      st.anchor = path;
+    }
+    st.focus = path;
+    this.repaint();
+    this.revealFocus();
+  }
+
+  revealFocus() {
+    const i = this.indexOf(this.st.focus);
+    if (i < 0 || !this.layout) return;
+    const row = this.layout.rows.find((r) => r.kind === 'cells' && i >= r.start && i < r.start + r.items.length);
+    const top = this.scroll.scrollTop;
+    const h = this.scroll.clientHeight;
+    if (row.y < top + 8) this.scroll.scrollTop = Math.max(0, row.y - HEADER - GAP);
+    else if (row.y + row.h > top + h - 8) this.scroll.scrollTop = row.y + row.h - h + GAP;
+    this.renderVisible();
+  }
+
+  onClick(e) {
+    const cell = e.target.closest('.cell');
+    if (!cell) return;
+    this.setFocus(cell.dataset.path, { extend: e.shiftKey, toggle: e.ctrlKey || e.metaKey });
+  }
+
+  targets() {
+    const st = this.st;
+    if (st.selection.size) return this.layout.flat.filter((p) => st.selection.has(p.path)).map((p) => p.path);
+    return st.focus ? [st.focus] : [];
+  }
+
+  async onKey(e) {
+    const a = keyAction(e);
+    if (!a || !this.layout) return;
+    const st = this.st;
+    const flat = this.layout.flat;
+    if (['flag', 'rate', 'undo', 'redo', 'selectAll', 'open', 'compare', 'move', 'back', 'bursts'].includes(a.type)) e.preventDefault();
+    switch (a.type) {
+      case 'move': {
+        if (!flat.length) return;
+        const from = st.focus ? this.indexOf(st.focus) : -1;
+        const to = from < 0 ? 0 : moveFocus(this.layout, from, a.key);
+        this.setFocus(flat[to].path, { extend: a.extend });
+        return;
+      }
+      case 'flag':
+      case 'rate': {
+        const paths = this.targets();
+        if (!paths.length) return toast('Выберите кадр (щелчок или стрелки)', 'info', 2000);
+        const before = this.indexOf(paths[0]);
+        await st.decide(paths, a);
+        if (paths.length === 1 && prefs.get('advance') && this.layout.flat.length) {
+          // кадр мог уйти из показа (фильтр «без решения») — тогда следующий встал на его место
+          const after = this.layout.flat;
+          const stays = this.indexOf(paths[0]) >= 0;
+          const next = after[Math.min(stays ? before + 1 : before, after.length - 1)];
+          this.setFocus(next.path);
+        }
+        return;
+      }
+      case 'undo': return st.undo();
+      case 'redo': return st.redo();
+      case 'selectAll':
+        st.selection = new Set(flat.map((p) => p.path));
+        return this.repaint();
+      case 'back':
+        st.selection.clear();
+        return this.repaint();
+      case 'open':
+        if (st.focus) go(routes.photo(st.id, st.focus));
+        return;
+      case 'compare': return this.compare();
+      case 'bursts': {
+        const on = !prefs.get('bursts');
+        prefs.set('bursts', on);
+        this.burstsSelect.value = on ? String(prefs.get('gap')) : '0';
+        st.invalidate();
+        return;
+      }
+      default:
+    }
+  }
+
+  compare() {
+    const st = this.st;
+    const sel = this.targets();
+    if (sel.length >= 2) {
+      if (sel.length > 4) toast('Сравниваются первые 4 выделенных кадра', 'info', 2500);
+      return go(routes.compare(st.id, sel.slice(0, 4)));
+    }
+    if (!st.focus) return toast('Выделите 2–4 кадра или встаньте на кадр серии', 'info', 2500);
+    const g = st.burstOf(st.focus);
+    if (!g || g.photos.length < 2) return toast('В серии один кадр — выделите кадры для сравнения (Ctrl+щелчок)', 'info', 3000);
+    go(routes.compare(st.id, pickForCompare(st, g, st.focus)));
+  }
+}
+
+/** До 4 кадров серии: этот и самые резкие из остальных, по времени. */
+export function pickForCompare(st, group, path) {
+  const others = group.photos.filter((p) => p.path !== path);
+  others.sort((a, b) => (st.grade(a.path)?.ratio ?? Infinity) - (st.grade(b.path)?.ratio ?? Infinity));
+  const chosen = new Set([path, ...others.slice(0, 3).map((p) => p.path)]);
+  return group.photos.filter((p) => chosen.has(p.path)).map((p) => p.path);
+}
+
+// ---- экспорт ----
+
+export function exportDialog(st) {
+  const c = st.counts();
+  const form = openDialog(`
+    <h2>Экспорт «${escapeHtml(st.shoot.name)}»</h2>
+    <label class="field"><span>Что</span>
+      <select name="which">
+        <option value="picks">Оставленные (${c.picks})</option>
+        <option value="not_rejected">Все, кроме отклонённых (${c.kept})</option>
+        <option value="rated">Со звёздами не меньше…</option>
+      </select></label>
+    <label class="field" data-rating hidden><span>Звёзд не меньше</span>
+      <select name="minRating">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select></label>
+    <label class="field"><span>Скопировать в папку (полный путь; подпапки съёмки сохранятся, ничего не перезаписывается)</span>
+      <input name="folder" type="text" autocomplete="off" spellcheck="false" placeholder="/home/…/Отобранное"></label>
+    <div class="buttons">
+      <button class="btn" value="cancel" formnovalidate>Отмена</button>
+      <button class="btn" value="list" formnovalidate>Скачать список путей</button>
+      <button class="btn primary" value="copy">Копировать</button>
+    </div>`, async (data, how) => {
+    const which = String(data.get('which'));
+    const minRating = Number(data.get('minRating') ?? 1);
+    if (how === 'list') {
+      const a = Object.assign(document.createElement('a'), { href: api.exportListUrl(st.id, which, minRating) });
+      document.body.append(a);
+      a.click();
+      a.remove();
+      return true;
+    }
+    const folder = String(data.get('folder') ?? '').trim();
+    if (!folder) {
+      toast('Укажите папку для копий', 'warn');
+      return false;
+    }
+    const { job } = await api.exportCopy(st.id, folder, which, minRating);
+    await jobs.track(job);
+    toast('Копирование запущено', 'info', 2500);
+    return true;
+  });
+  const whichSel = form.querySelector('[name=which]');
+  whichSel.onchange = () => { form.querySelector('[data-rating]').hidden = whichSel.value !== 'rated'; };
+}

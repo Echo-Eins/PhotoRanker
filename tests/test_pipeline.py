@@ -1,3 +1,4 @@
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +13,7 @@ from photoranker.imaging.decode import load_rgb, luminance
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.pipeline import Pipeline, PipelineError
 from photoranker.pipeline.roles import SHARPNESS_MAP, Role, Scope
-from photoranker.pipeline.runner import Runner
+from photoranker.pipeline.runner import RunCancelled, Runner
 from photoranker.pipeline.stage import PhotoContext, PhotoStage, ShootContext, ShootStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.storage.catalog import Catalog, photo_scope, shoot_scope
@@ -222,3 +223,33 @@ def test_changed_file_is_reported_not_silently_used(
     report = Runner(catalog, Pipeline((MeanStage(),)), workers=0).run(shoot)
     assert report.failed == 1
     assert "повторите импорт" in report.failures[0][2]
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_cancel_keeps_finished_and_resumes(shoot_env: tuple[Catalog, Shoot], workers: int) -> None:
+    """Остановка после первого кадра: посчитанное сохранено, запуск в каталоге —
+    прерванный, повторный запуск берёт готовое из кэша и досчитывает остальное."""
+    catalog, shoot = shoot_env
+    pipeline = Pipeline((MeanStage(),))
+    cancel = threading.Event()
+
+    def progress(done: int, total: int) -> None:
+        cancel.set()
+
+    with pytest.raises(RunCancelled):
+        Runner(catalog, pipeline, workers=workers).run(shoot, progress=progress, cancel=cancel)
+    fp = pipeline.fingerprint(MEAN)
+    stored = sum(
+        catalog.artifact(photo_scope(rec.id), "t_mean", fp) is not None
+        for _, rec in catalog.shoot_photos(shoot.id)
+    )
+    assert stored >= 1
+    if workers == 0:
+        assert stored == 1  # в главном процессе — ровно один кадр
+    status = catalog._conn.execute("SELECT status FROM runs ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert status == "interrupted"
+    again = Runner(catalog, pipeline, workers=workers).run(shoot)
+    assert (again.cached, again.computed, again.failed) == (stored, 3 - stored, 0)
+    # уже поднятое событие останавливает до первой волны
+    with pytest.raises(RunCancelled):
+        Runner(catalog, pipeline, workers=0).run(shoot, force=True, cancel=cancel)

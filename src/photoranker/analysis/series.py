@@ -14,7 +14,9 @@
   следующий всё равно сравнивается с прежними и остаётся в серии. Кадр же совсем другого
   сюжета — граница: вернулись к сюжету после него — новая серия (правило 1);
 - крупность и состав — по людям, сопоставленным между кадрами (analysis.people): кадр
-  сравнивается с последним кадром серии, где есть лица. Крупность — во сколько раз
+  сравнивается с последним кадром серии, где есть лица. Смена состава, которая через
+  кадр-другой откатывается к прежнему (прохожий за группой, детектор на кадр потерял
+  человека), серию не рвёт: решение смотрит на несколько кадров вперёд. Крупность — во сколько раз
   выросли или уменьшились лица тех же людей; состав — не потерялся ли член группы (лицо
   видно, целиком в кадре, сравнимо с крупнейшим). Этого сходство кадров не видит: тот же
   человек крупнее или мельче, без соседа по краю — для эмбеддинга почти тот же кадр.
@@ -30,6 +32,7 @@
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -60,6 +63,10 @@ class SeriesParams:
     # 1,24 (спорная пара) из 72 пар, на границах, которые сходство склеило бы, — 1,35 и выше.
     scale_ratio: float = 1.3
     composition: bool = True  # правило 2: член группы потерялся — новая серия
+    # Мимолётная смена состава — откатилась к прежнему не позже чем через столько кадров,
+    # ещё похожих на серию: прохожий прошёл за группой, детектор на кадр потерял человека.
+    # Серию не рвёт; 0 — любая смена рвёт.
+    transient: int = 2
     people: PeopleParams = PeopleParams()
 
 
@@ -81,17 +88,46 @@ def orientation(f: Frame, tolerance: float) -> str:
     return "landscape" if ratio > 1 else "portrait"
 
 
-def people_changed(series: FramePeople | None, people: FramePeople | None, p: SeriesParams) -> bool:
+type PeopleChange = Literal["scale", "composition"]
+
+
+def people_change(
+    series: FramePeople | None, people: FramePeople | None, p: SeriesParams
+) -> PeopleChange | None:
     """Правила 3 и 2 по людям: сменилась крупность или состав группы. series — люди
-    последнего кадра серии, где есть лица; без лиц в одном из кадров решения нет."""
+    последнего опорного кадра серии (с лицами); без лиц в одном из кадров решения нет."""
     if series is None or people is None:
-        return False
+        return None
     alignment = align(series, people, p.people)
     if alignment is None:
-        return False
+        return None
     if scale_changed(alignment, p.scale_ratio):
-        return True
-    return p.composition and composition_changed(series, people, alignment, p.people)
+        return "scale"
+    if p.composition and composition_changed(series, people, alignment, p.people):
+        return "composition"
+    return None
+
+
+def _composition_returns(
+    series: FramePeople | None, current: Sequence[Frame], upcoming: Sequence[Frame], p: SeriesParams
+) -> bool:
+    """Смена состава мимолётна: среди следующих кадров, ещё похожих на серию, есть кадр с
+    прежним составом. Кадр без лиц решения не даёт и пропускается; кадр не похожий на
+    серию или другой ориентации — серия кончилась раньше, смена не откатилась."""
+    for g in upcoming:
+        if (
+            not same_orientation(current[-1], g, p.square_tolerance)
+            or link_similarity(current, g, p.lookback) < p.similarity
+        ):
+            return False
+        if _with_faces(g.people) is None:
+            continue
+        change = people_change(series, g.people, p)
+        if change is None:
+            return True
+        if change == "scale":
+            return False
+    return False
 
 
 def _with_faces(people: FramePeople | None) -> FramePeople | None:
@@ -123,19 +159,21 @@ def segment_stream(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
     out: list[Segment] = []
     current: list[Frame] = []
     links: list[float] = []
-    people: FramePeople | None = None  # люди последнего кадра серии, где есть лица
-    for f in frames:
+    people: FramePeople | None = None  # люди опорного кадра серии — последнего с лицами
+    for k, f in enumerate(frames):
         if current:
             sim = link_similarity(current, f, p.lookback)
-            if (
-                same_orientation(current[-1], f, p.square_tolerance)
-                and sim >= p.similarity
-                and not people_changed(people, f.people, p)
-            ):
-                current.append(f)
-                links.append(sim)
-                people = _with_faces(f.people) or people
-                continue
+            if same_orientation(current[-1], f, p.square_tolerance) and sim >= p.similarity:
+                change = people_change(people, f.people, p)
+                upcoming = frames[k + 1 : k + 1 + p.transient]
+                if change is None or (
+                    change == "composition" and _composition_returns(people, current, upcoming, p)
+                ):
+                    current.append(f)
+                    links.append(sim)
+                    if change is None:  # кадр с мимолётным составом опорным не становится
+                        people = _with_faces(f.people) or people
+                    continue
             out.append(Segment(tuple(current), tuple(links)))
         current, links, people = [f], [], _with_faces(f.people)
     if current:

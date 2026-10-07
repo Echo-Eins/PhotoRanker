@@ -138,3 +138,38 @@ def test_composition_change_splits_series() -> None:
     frames = framed([("a", one(0.36)), ("b", one(0.35)), ("c", one(0.36, extra=friend))])
     assert series(frames) == [["a", "b"], ["c"]]
     assert series(frames, SeriesParams(similarity=0.7, composition=False)) == [["a", "b", "c"]]
+
+
+PASSER = Person(Box(0.02, 0.18, 0.46, 1.0), Box(0.13, 0.2, 0.35, 0.42))  # лицо 0,22 — как у члена
+
+
+def test_passerby_for_a_frame_or_two_does_not_split() -> None:
+    """Правило 2 с оглядкой вперёд: человек со сравнимым лицом мелькнул на одном или двух
+    кадрах и ушёл — та же серия (прохожий; или детектор на кадр-другой его придумал)."""
+    a, ap = one(0.36), one(0.36, extra=PASSER)
+    once = framed([("a", a), ("b", a), ("p", ap), ("c", a)])
+    assert series(once) == [["a", "b", "p", "c"]]
+    twice = framed([("a", a), ("p1", ap), ("p2", ap), ("c", a)])
+    assert series(twice) == [["a", "p1", "p2", "c"]]
+    assert series(twice, SeriesParams(similarity=0.7, transient=0)) == [["a"], ["p1", "p2"], ["c"]]
+    # кадр без лиц (все отвернулись) решения не даёт — смотрим дальше
+    turned = framed([("a", a), ("p", ap), ("n", one(None)), ("c", a)])
+    assert series(turned) == [["a", "p", "n", "c"]]
+
+
+def test_lasting_composition_change_splits() -> None:
+    """Задержался дольше transient кадров — смена: новая серия, и уход — тоже (правило 1);
+    смена до конца серии (дальше другой сюжет) — новая серия."""
+    a, ap = one(0.36), one(0.36, extra=PASSER)
+    long = framed([("a", a), ("p1", ap), ("p2", ap), ("p3", ap), ("c", a)])
+    assert series(long) == [["a"], ["p1", "p2", "p3"], ["c"]]
+    frames = framed([("a", a), ("b", a), ("p", ap)])
+    other = Frame(PhotoId("x"), 3.0, "a", 6000, 4000, vec(2), a)
+    assert series([*frames, other]) == [["a", "b"], ["p"], ["x"]]
+
+
+def test_member_lost_for_one_frame_is_still_the_group() -> None:
+    """Детектор на кадре не нашёл одного из двоих (ни лица, ни тела) — та же серия."""
+    two = one(0.36, extra=PASSER)
+    lost = one(0.36)
+    assert series(framed([("a", two), ("b", lost), ("c", two)])) == [["a", "b", "c"]]

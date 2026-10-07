@@ -15,7 +15,8 @@ from photoranker.storage.catalog import capture_sort_key
 @dataclass(frozen=True)
 class SeriesStage(ShootStage[SeriesSet]):
     implementation: ClassVar[str] = "series.similarity"
-    version: ClassVar[int] = 3  # 2: крупность (правило 3); 3: люди сопоставляются, состав (2)
+    # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав
+    version: ClassVar[int] = 4
     provides: ClassVar[Role[Any]] = SERIES
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
 

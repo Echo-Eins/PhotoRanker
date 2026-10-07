@@ -97,18 +97,61 @@ export const FLAG_FILTERS = {
   kept: (p) => p.flag !== 'reject',
 };
 
-/** filter: {flag, closedEyes, soft, unanalyzed}. */
+/** Находки: код → слова для людей (photoranker.domain.findings). */
+export const FINDING_TEXT = {
+  'focus.missed': 'фокус мимо',
+  'focus.soft_overall': 'мягко',
+  'blur.camera_shake': 'шевелёнка',
+  'blur.subject_motion': 'смаз объекта',
+  'eyes.closed': 'закрыты глаза',
+  'eyes.half_closed': 'полузакрыты глаза',
+  'exposure.highlights_clipped': 'пересвет',
+  'exposure.shadows_crushed': 'провалы в тенях',
+  'exposure.subject_under': 'объект тёмный',
+  'exposure.subject_over': 'объект пересвечен',
+  'framing.subject_cut': 'срезано лицо',
+  'framing.cut_at_joint': 'край по суставу',
+};
+
+/** Признаки ранжирования: имя → слова (photoranker.analysis.ranking). */
+export const FEATURE_TEXT = {
+  'focus.target_rel': 'резкость главного (от лучшего в серии)',
+  'focus.frame_rel': 'резкость кадра (от лучшего в серии)',
+  ...FINDING_TEXT,
+};
+
+export const findingText = (code) => FINDING_TEXT[code] ?? code;
+export const featureText = (name) => FEATURE_TEXT[name] ?? name;
+
+/** Есть ли у кадра находка с кодом, начинающимся с prefix ('eyes.', 'focus.', …). */
+export function hasFinding(p, prefix) {
+  return Boolean(p.verdict?.findings.some(([code]) => code.startsWith(prefix)));
+}
+
+/** filter: {flag, closedEyes, soft, best, rejected, unanalyzed}. С оценками ранжирования
+ *  «глаза» и «нерезкие» — по находкам; без них — по предварительным пометкам. */
 export function matches(p, filter, grades) {
   if (!(FLAG_FILTERS[filter.flag] ?? FLAG_FILTERS.all)(p)) return false;
-  if (filter.closedEyes && !(p.closed > 0)) return false;
-  if (filter.soft && grades.get(p.path)?.grade !== 'soft') return false;
+  if (filter.closedEyes && !(p.verdict ? hasFinding(p, 'eyes.') : p.closed > 0)) return false;
+  if (filter.soft) {
+    const soft = p.verdict ? hasFinding(p, 'focus.') || hasFinding(p, 'blur.') : grades.get(p.path)?.grade === 'soft';
+    if (!soft) return false;
+  }
+  if (filter.best && !p.verdict?.best) return false;
+  if (filter.rejected && !p.verdict?.rejected) return false;
   if (filter.unanalyzed && p.analysis === 'done') return false;
   return true;
 }
 
-/** Порядок внутри группы: время (как пришло) или резкость — сначала лучшие по серии, затем
- *  по σ; кадры без оценки — в конце, по времени. */
+/** Порядок внутри группы: время (как пришло); резкость — сначала лучшие по серии, затем
+ *  по σ; оценка — по месту в серии (ранжирование). Кадры без оценки — в конце, по времени. */
 export function sortPhotos(photos, sort, grades) {
+  if (sort === 'rank') {
+    return photos
+      .map((p, i) => [p.verdict ? p.verdict.rank : Infinity, i, p])
+      .sort(([a, i], [b, j]) => a - b || i - j)
+      .map(([, , p]) => p);
+  }
   if (sort !== 'sharpness') return [...photos];
   const key = (p) => {
     const g = grades.get(p.path);

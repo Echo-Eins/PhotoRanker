@@ -81,6 +81,29 @@ try {
   await waitFor(`document.querySelectorAll('.cell').length > 0`);
   out.cells = await evaluate(`document.querySelectorAll('.cell').length`);
   out.groups = await evaluate(`document.querySelectorAll('.group-head').length`);
+
+  // оценки: значки, чипы «Лучшие» и «Брак», «Отобрать лучшие» с подтверждением и отменой
+  const shown = () => evaluate(`[...document.querySelectorAll('.cell')].map(c => c.dataset.path)`);
+  const chipClick = (text) => evaluate(`[...document.querySelectorAll('#toolbar .chip')].find(b => b.textContent === ${JSON.stringify(text)}).click()`);
+  out.verdictBadges = await evaluate(`Object.fromEntries([...document.querySelectorAll('.cell')].map(c => [c.dataset.path, c.querySelector('.verdict')?.textContent ?? null]))`);
+  await chipClick('Лучшие');
+  await sleep(200);
+  out.bestShown = await shown();
+  await chipClick('Лучшие');
+  await chipClick('Брак');
+  await sleep(200);
+  out.rejectedShown = await shown();
+  await chipClick('Брак');
+  await sleep(200);
+  await evaluate(`[...document.querySelectorAll('#toolbar .btn')].find(b => b.textContent === 'Отобрать лучшие').click()`);
+  await waitFor(`document.querySelector('dialog[open] button[value=ok]')`);
+  out.pickBestDialog = await evaluate(`document.querySelector('dialog[open] p').textContent`);
+  await click('dialog[open] button[value=ok]');
+  await waitFor(`[...document.querySelectorAll('.toast')].some(t => t.textContent.startsWith('Отобрано'))`);
+  out.afterPickBest = await decisions();
+  await key('KeyZ', 'z', { ctrl: true });
+  await sleep(300);
+  out.afterPickBestUndo = await decisions();
   await key('Home', 'Home');
   await key('KeyP', 'p'); // оставить первый; фокус уходит на второй
   await key('KeyX', 'x'); // отклонить второй
@@ -103,7 +126,8 @@ try {
   await key('Home', 'Home');
   await key('Enter', 'Enter');
   await waitFor(`document.querySelector('.panel .big-metric')`);
-  out.mainMetric = await evaluate(`document.querySelector('.panel .big-metric').innerText`);
+  out.verdictSection = await evaluate(`[...document.querySelectorAll('.panel section')].find(s => s.querySelector('h3')?.textContent === 'Оценка в серии')?.innerText ?? null`);
+  out.mainMetric = await evaluate(`[...document.querySelectorAll('.panel section')].find(s => s.querySelector('h3')?.textContent === 'Резкость главной цели')?.querySelector('.big-metric').innerText ?? null`);
   out.layersTargets = await evaluate(`document.querySelectorAll('svg .ov-target').length`);
   await key('KeyF', 'f');
   out.layersEyes = await evaluate(`document.querySelectorAll('svg .ov-eye').length`);

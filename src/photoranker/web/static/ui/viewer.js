@@ -1,7 +1,8 @@
 // Просмотр кадра и сравнение: масштаб до 100 %, слои анализа, панель сведений.
 import { api } from './api.js';
 import {
-  centerOn, clampView, fitView, formatNumber, keyAction, levelName, relativeSync, syncView, zoomAround,
+  centerOn, clampView, featureText, findingText, fitView, formatNumber, keyAction, levelName, relativeSync,
+  syncView, zoomAround,
 } from './core.js';
 import { escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
@@ -291,6 +292,41 @@ export function drawLayers(svg, details, layers) {
 
 // ---- панель сведений ----
 
+/** Подробности находки словами — по её доказательствам (analysis.findings). */
+export function findingDetail(f, mainSubject) {
+  const e = f.evidence ?? {};
+  if (f.code.startsWith('focus.')) {
+    const rel = e.ratio ? `мягче лучшего в серии в ${formatNumber(e.ratio)} раза` : '';
+    const where = f.code === 'focus.missed' && e.frame_sigma ? `; резче всего другая часть кадра (σ ${formatNumber(e.frame_sigma)} px против ${formatNumber(e.sigma)})` : '';
+    return rel + where;
+  }
+  if (f.code.startsWith('blur.')) {
+    return e.ratio ? `направление ${formatNumber(e.angle, 0)}°, края вдоль шире в ${formatNumber(e.ratio)} раза` : '';
+  }
+  if (f.code.startsWith('eyes.')) return f.subject === mainSubject ? 'у главного человека' : `у человека #${f.subject}`;
+  return '';
+}
+
+/** Раздел «Оценка в серии»: место, брак или лучший, находки и почему — вклады признаков. */
+export function verdictHtml(v) {
+  if (!v.analyzed) return '<section><h3>Оценка в серии</h3><div class="muted">кадр не проанализирован — оценки нет</div></section>';
+  const place = v.of > 1 ? `место ${v.rank} из ${v.of}` : 'одиночный кадр';
+  const status = v.rejected ? '<span class="verdict bad">брак</span>' : v.best ? '<span class="verdict best">лучший в серии</span>' : '';
+  const findings = v.findings.length
+    ? `<ul class="findings">${v.findings.map((f) => `<li><b>${findingText(f.code)}</b>
+        <span class="sev" title="тяжесть ${formatNumber(f.severity)}"><i style="width:${Math.round(f.severity * 100)}%"></i></span>
+        <span class="muted">${escapeHtml(findingDetail(f, v.mainSubject))}</span></li>`).join('')}</ul>`
+    : '<div class="muted">находок нет</div>';
+  const why = v.contributions.length
+    ? `<table class="why"><tbody>${v.contributions.map((c) => `<tr><td class="num ${c.amount >= 0 ? 'plus' : 'minus'}">${c.amount >= 0 ? '+' : '−'}${formatNumber(Math.abs(c.amount))}</td><td>${featureText(c.feature)}</td></tr>`).join('')}</tbody></table>`
+    : '';
+  const disputed = v.disputed ? '<div class="warn">два лучших кадра серии почти равны — выбор за вами</div>' : '';
+  return `<section><h3>Оценка в серии</h3>
+    <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}
+    ${findings}${why ? `<h4>Почему такая оценка</h4>${why}<div class="sub">балл ${formatNumber(v.score)}</div>` : ''}
+    <p class="note">Оценка предварительная: правила и веса ручные, до обучения на разметке.</p></section>`;
+}
+
 function panelHtml(p, d, st) {
   const grade = st.grade(p.path);
   const kv = (rows) => `<dl class="kv">${rows.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
@@ -306,6 +342,7 @@ function panelHtml(p, d, st) {
     parts.push('<section class="muted">загрузка сведений…</section>');
     return parts.join('');
   }
+  if (d.verdict) parts.push(verdictHtml(d.verdict));
   if (d.main) {
     const m = d.main;
     const rel = grade

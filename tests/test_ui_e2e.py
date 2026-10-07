@@ -23,6 +23,8 @@ from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.probes import FaceProbeStage
+from photoranker.stages.ranking import RankingStage
+from photoranker.stages.series import SeriesStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog
@@ -32,6 +34,7 @@ from photoranker.web.previews import PreviewCache
 from photoranker.web.ui import create_ui_app
 from tests.conftest import real_rgb, write_jpeg
 from tests.test_pose import FakeDetection, FakePose
+from tests.test_series_stage import FakeEmbedding
 from tests.test_web_e2e import CHROME, NODE, free_port, wait_http
 
 pytestmark = pytest.mark.slow
@@ -70,7 +73,8 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     write_jpeg(second / "x.jpg", real_rgb("camera"), taken=datetime(2026, 10, 7, 13))
 
     stages = (SharpnessMapStage(), FaceStage(), FaceProbeStage(), FakeDetection(), FakePose())
-    pipeline = Pipeline((*stages, SubjectsStage(), FocusStage()))
+    ranking = (FakeEmbedding(), SeriesStage(), RankingStage())
+    pipeline = Pipeline((*stages, SubjectsStage(), FocusStage(), *ranking))
     path = tmp_path / "lib.db"
     with Catalog(path) as catalog:
         shoot, _ = ingest_directory(catalog, shoot_dir, "Портреты")
@@ -140,6 +144,20 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
         "upside.jpg": ["none", 2],  # Shift+→ и 2 — двум выделенным
         "coffee.jpg": ["none", 2],
     }
+    # оценки: лучший в серии астронавтов — резкий; закрытые глаза — брак; одиночные — без значка
+    badges = report["verdictBadges"]
+    assert (badges["astro_1.jpg"], badges["astro_2.jpg"], badges["closed.jpg"]) == (
+        "лучший",
+        None,
+        "брак",
+    )
+    assert all(badges[p] != "лучший" for p in ("wink.jpg", "upside.jpg", "coffee.jpg"))
+    assert report["bestShown"] == ["astro_1.jpg"] and report["rejectedShown"] == ["closed.jpg"]
+    assert "в 1 серии" in report["pickBestDialog"]
+    untouched = {p: ["none", 0] for p in expected}
+    assert report["afterPickBest"] == {**untouched, "astro_1.jpg": ["pick", 0]}
+    assert report["afterPickBestUndo"] == untouched  # Ctrl+Z снимает весь отбор одним шагом
+    assert report["verdictSection"].startswith("ОЦЕНКА В СЕРИИ\nместо 1 из 2\nлучший в серии")
     assert report["afterKeys"] == expected
     assert "выделено 2" in report["status"]
     assert report["picksShown"] == ["astro_1.jpg"]

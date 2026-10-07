@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   History, arrange, centerOn, relativeSync, viewCenter, clampView, decide, fitView, formatNumber, gradeSharpness,
-  gridLayout, groupBursts, groupPhotos, keyAction, moveFocus, plural, rangeSelect, sortPhotos, syncView,
+  featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, plural,
+  rangeSelect, sortPhotos, syncView,
   visibleRows, zoomAround,
 } from '../../src/photoranker/web/static/ui/core.js';
 
@@ -186,4 +187,24 @@ test('группировка: без посчитанных серий «по с
   const withSeries = ps.map((p, i) => ({ ...p, series: i === 2 ? 0 : 1 }));
   assert.deepEqual(arrange(withSeries, { grouping: 'similar', gap: 3, sort: 'time', filter: { flag: 'all' } })
     .groups.map((g) => g.photos.map((p) => p.path)), [['a', 'b'], ['c']]);
+});
+
+test('оценки ранжирования: фильтры по находкам, лучшие и брак, порядок по месту', () => {
+  const v = (rank, extra = {}) => ({ rank, of: 3, best: rank === 1, rejected: false, findings: [], ...extra });
+  const ps = [
+    photo('a', 0, { verdict: v(2, { findings: [['focus.missed', 0.5]] }) }),
+    photo('b', 1, { verdict: v(1) }),
+    photo('c', 2, { verdict: v(3, { rejected: true, findings: [['eyes.closed', 1]] }), closed: 0 }),
+    photo('u', 3, {}),  // без оценки — предварительные пометки
+  ];
+  const keep = (filter) => ps.filter((p) => matches(p, { flag: 'all', ...filter }, new Map())).map((p) => p.path);
+  assert.deepEqual(keep({ best: true }), ['b']);
+  assert.deepEqual(keep({ rejected: true }), ['c']);
+  assert.deepEqual(keep({ closedEyes: true }), ['c']);  // по находке, хотя closed = 0
+  assert.deepEqual(keep({ soft: true }), ['a']);
+  assert.equal(hasFinding(ps[0], 'focus.'), true);
+  assert.deepEqual(sortPhotos(ps, 'rank', new Map()).map((p) => p.path), ['b', 'a', 'c', 'u']);
+  assert.equal(findingText('blur.camera_shake'), 'шевелёнка');
+  assert.equal(featureText('focus.target_rel'), 'резкость главного (от лучшего в серии)');
+  assert.equal(findingText('new.code'), 'new.code');
 });

@@ -1,8 +1,8 @@
 // Съёмка: общее состояние (кадры, выделение, история решений) и сетка.
 import { api } from './api.js';
 import {
-  GRADE_LIMITS, History, arrange, decide, formatNumber, formatTime, gridLayout, keyAction, levelName,
-  moveFocus, plural, rangeSelect, visibleRows,
+  GRADE_LIMITS, History, arrange, decide, findingText, formatNumber, formatTime, gridLayout, keyAction,
+  levelName, moveFocus, plural, rangeSelect, visibleRows,
 } from './core.js';
 import { escapeHtml, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 
@@ -31,7 +31,7 @@ export class ShootState {
     this.focus = null;
     this.anchor = null;
     this.history = new History();
-    this.filter = { flag: prefs.get('flag'), closedEyes: false, soft: false, unanalyzed: false };
+    this.filter = { flag: prefs.get('flag'), closedEyes: false, soft: false, best: false, rejected: false, unanalyzed: false };
     this.listeners = new Set();
     this._arranged = null;
     this._details = new Map();
@@ -55,6 +55,7 @@ export class ShootState {
     this.shoot = data.shoot;
     this.thresholds = data.thresholds;
     this.hasSeries = data.series !== null && data.series !== undefined;
+    this.ranking = data.ranking ?? null;
     this.photos = data.photos;
     this.byPath = new Map(this.photos.map((p) => [p.path, p]));
     for (const path of [...this.selection]) if (!this.byPath.has(path)) this.selection.delete(path);
@@ -168,19 +169,46 @@ export function photoTitle(p, grade) {
   const parts = [p.path];
   if (p.time) parts.push(formatTime(p.time));
   if (p.exposure) parts.push(p.exposure);
+  const v = p.verdict;
+  if (v && v.analyzed) {
+    const place = v.of > 1 ? `место ${v.rank} из ${v.of} в серии` : 'одиночный кадр';
+    parts.push(v.rejected ? `${place} · брак` : v.best ? 'лучший в серии' : place);
+    if (v.findings.length) parts.push(v.findings.map(([code]) => findingText(code)).join(', '));
+  }
   if (p.main) {
     const best = grade ? ` (лучший в серии ${formatNumber(grade.best)})` : '';
     parts.push(`${levelName(p.main.level)}: σ ${formatNumber(p.main.sigma)} px${best}`);
   } else if (p.analysis !== 'done') {
     parts.push(p.analysis === 'error' ? 'анализ: ошибка' : 'не проанализирован');
   }
-  if (p.faces) parts.push(`лиц ${p.faces}${p.closed ? `, глаза закрыты у ${p.closed}` : ''}`);
+  if (p.faces && !v) parts.push(`лиц ${p.faces}${p.closed ? `, глаза закрыты у ${p.closed}` : ''}`);
   return parts.join(' · ');
 }
 
+const FINDING_MARKS = [
+  ['eyes.', 'eyes'],
+  ['blur.', 'blur'],
+  ['focus.', 'focus'],
+  ['framing.', 'cut'],
+];
+
 export function badgesHtml(p, grade) {
   const bits = [starsHtml(p.rating), '<span class="spacer"></span>'];
-  if (p.closed > 0) bits.push(`<span class="eyes-closed" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
+  const v = p.verdict;
+  if (v) {
+    for (const [prefix, kind] of FINDING_MARKS) {
+      const found = v.findings.filter(([code]) => code.startsWith(prefix));
+      if (!found.length) continue;
+      const text = found.map(([code]) => findingText(code)).join(', ');
+      bits.push(kind === 'eyes'
+        ? `<span class="eyes-closed" title="${text}">${EYE_SVG}${found.length > 1 ? found.length : ''}</span>`
+        : `<span class="finding ${kind}" title="${text}">${{ blur: '≋', focus: '◌', cut: '⌗' }[kind]}</span>`);
+    }
+    if (v.rejected) bits.push(`<span class="verdict bad" title="брак: ${v.findings.map(([c]) => findingText(c)).join(', ')}">брак</span>`);
+    else if (v.best) bits.push(`<span class="verdict best" title="лучший в серии из ${v.of}${v.disputed ? '; серия спорная — два лучших почти равны' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
+  } else if (p.closed > 0) {
+    bits.push(`<span class="eyes-closed" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
+  }
   if (p.analysis === 'none' || p.analysis === 'partial') bits.push('<span class="no-analysis" title="не проанализирован">…</span>');
   if (p.analysis === 'error') bits.push('<span class="warn" title="ошибка анализа">⚠</span>');
   if (grade) bits.push(`<span class="dot ${grade.grade}" title="σ в ${formatNumber(grade.ratio)} раза больше лучшего в серии"></span>`);
@@ -279,12 +307,14 @@ export class ShootView {
       return b;
     };
     this.chips = {
-      closedEyes: chip('Глаза закрыты', 'closedEyes', 'кадры, где у кого-то закрыты глаза (предварительно)'),
-      soft: chip('Мягкие', 'soft', `σ главной цели больше лучшего в серии в ${formatNumber(GRADE_LIMITS.ok, 1)} раза`),
+      best: chip('Лучшие', 'best', 'лучший кадр каждой серии по оценке'),
+      rejected: chip('Брак', 'rejected', 'кадры с тяжёлыми находками: шевелёнка, фокус мимо, смаз, закрытые глаза'),
+      closedEyes: chip('Глаза закрыты', 'closedEyes', 'у кого-то из группы закрыты глаза'),
+      soft: chip('Нерезкие', 'soft', `фокус мимо, мягко, смаз; без оценок — σ главной цели больше лучшего в серии в ${formatNumber(GRADE_LIMITS.ok, 1)} раза`),
     };
     const sort = document.createElement('select');
     sort.setAttribute('aria-label', 'Порядок');
-    sort.innerHTML = '<option value="time">По времени</option><option value="sharpness">Резкие вперёд</option>';
+    sort.innerHTML = '<option value="time">По времени</option><option value="rank">По оценке</option><option value="sharpness">Резкие вперёд</option>';
     sort.value = prefs.get('sort');
     sort.onchange = () => {
       prefs.set('sort', sort.value);
@@ -319,8 +349,11 @@ export class ShootView {
     this.analyzeBtn.onclick = () => this.analyze();
     const exportBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Экспорт' });
     exportBtn.onclick = () => exportDialog(this.st);
+    this.pickBestBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Отобрать лучшие' });
+    this.pickBestBtn.onclick = () => this.pickBest();
     this.analyzeBtn.classList.add('push');
-    tb.append(seg, this.chips.closedEyes, this.chips.soft, sort, bursts, sizeLabel, this.analyzeBtn, exportBtn);
+    tb.append(seg, this.chips.best, this.chips.rejected, this.chips.closedEyes, this.chips.soft, sort, bursts, sizeLabel,
+      this.analyzeBtn, this.pickBestBtn, exportBtn);
   }
 
   syncToolbar() {
@@ -336,6 +369,27 @@ export class ShootView {
     this.analyzeBtn.textContent = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : 'Анализ';
     this.analyzeBtn.disabled = running;
     this.analyzeBtn.title = missing ? `не проанализировано: ${missing}` : 'всё посчитано; запуск проверит новые файлы';
+    this.pickBestBtn.disabled = !this.st.ranking;
+    this.pickBestBtn.title = this.st.ranking ? 'лучший кадр каждой серии — «оставить»' : 'нужен анализ с оценками';
+  }
+
+  /** Лучший кадр каждой серии — «оставить»; кадры с решением не трогаются; одним шагом,
+   *  который отменяет Ctrl+Z. */
+  pickBest() {
+    const best = this.st.photos.filter((p) => p.verdict?.best && p.flag === 'none');
+    if (!best.length) {
+      toast(this.st.ranking ? 'Лучшие кадры уже отобраны или по ним есть решения' : 'Оценок пока нет — запустите анализ', 'info');
+      return;
+    }
+    openDialog(`<h2>Отобрать лучшие</h2>
+      <p>Отметить «оставить» лучший кадр в ${plural(best.length, 'серии', 'сериях', 'сериях')}. Кадры, по которым уже есть решение, не трогаются.</p>
+      <p class="muted">Оценка предварительная (${escapeHtml(this.st.ranking?.model ?? '')}); отменить — Ctrl+Z.</p>
+      <div class="buttons"><button class="btn" value="cancel" formnovalidate>Отмена</button><button class="btn primary" value="ok">Отобрать</button></div>`,
+    async () => {
+      await this.st.decide(best.map((p) => p.path), { type: 'flag', flag: 'pick' });
+      toast(`Отобрано: ${best.length}`, 'info');
+      return true;
+    });
   }
 
   async analyze() {

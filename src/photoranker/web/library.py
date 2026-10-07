@@ -18,7 +18,7 @@ import math
 import os
 import shutil
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -39,6 +39,7 @@ from photoranker.domain.photo import (
     Shoot,
     ShootId,
 )
+from photoranker.domain.ranking import PhotoVerdict, ShootRanking
 from photoranker.domain.series import SeriesSet
 from photoranker.domain.sharpness import FocusReport, RegionSharpness, SharpnessMap, TargetSharpness
 from photoranker.domain.subjects import (
@@ -226,6 +227,88 @@ def heatmap_extent(m: SharpnessMap) -> list[float]:
 
 
 @dataclass(frozen=True, slots=True)
+class Placed:
+    """Оценка кадра и его место: в какой серии, сколько в ней кадров, спорная ли она."""
+
+    verdict: PhotoVerdict
+    series: int
+    size: int
+    disputed: bool
+
+    @property
+    def best(self) -> bool:
+        """Лучший в серии из нескольких кадров (у одиночного «лучший» ничего не значит)."""
+        return self.verdict.rank == 1 and not self.verdict.rejected and self.size > 1
+
+
+@dataclass(frozen=True, slots=True)
+class Ranked:
+    model: str
+    by_photo: Mapping[PhotoId, Placed]
+    disputed: int  # спорных серий
+
+    @staticmethod
+    def of(r: ShootRanking) -> Ranked:
+        by_photo = {
+            v.photo: Placed(v, s.series, len(s.verdicts), s.disputed)
+            for s in r.items
+            for v in s.verdicts
+        }
+        return Ranked(r.model, by_photo, sum(s.disputed for s in r.items))
+
+    def get(self, pid: PhotoId) -> Placed | None:
+        return self.by_photo.get(pid)
+
+
+def verdict_summary(p: Placed | None) -> dict[str, Any] | None:
+    """Для сетки: место, лучший или брак, находки (код и тяжесть)."""
+    if p is None:
+        return None
+    v = p.verdict
+    return {
+        "rank": v.rank,
+        "of": p.size,
+        "best": p.best,
+        "rejected": v.rejected,
+        "analyzed": bool(v.contributions),
+        "score": round(v.score, 3),
+        "disputed": p.disputed,
+        "findings": [[f.code.value, round(f.severity, 2)] for f in v.findings],
+    }
+
+
+def verdict_json(p: Placed | None) -> dict[str, Any] | None:
+    """Для панели кадра: всё из сводки плюс вклады признаков (объяснение) и доказательства."""
+    summary = verdict_summary(p)
+    if p is None or summary is None:
+        return None
+    v = p.verdict
+    return {
+        **summary,
+        "findings": [
+            {
+                "code": f.code.value,
+                "severity": round(f.severity, 2),
+                "confidence": round(f.confidence, 2),
+                "subject": f.subject,
+                "evidence": {k: _num(x) for k, x in f.evidence.items()},
+            }
+            for f in v.findings
+        ],
+        "contributions": [
+            {
+                "feature": c.feature,
+                "value": _num(c.value),
+                "weight": c.weight,
+                "amount": _num(c.amount),
+            }
+            for c in v.contributions
+        ],
+        "mainSubject": v.main_subject,
+    }
+
+
+@dataclass(frozen=True, slots=True)
 class Item:
     """Кадр съёмки: файл и запись каталога."""
 
@@ -250,6 +333,8 @@ class Library:
         # серий может не быть в конвейере (нет эмбеддера) — тогда страница группирует по паузам
         self._series_fp = display.fingerprint("series") if display.has("series") else None
         self._series_cache: dict[ShootId, tuple[str | None, tuple[int, dict[PhotoId, int]]]] = {}
+        self._ranking_fp = display.fingerprint("ranking") if display.has("ranking") else None
+        self._ranking_cache: dict[ShootId, tuple[str | None, Ranked]] = {}
         self._summaries: dict[tuple[PhotoId, str | None, str | None], dict[str, Any]] = {}
 
     def close(self) -> None:
@@ -321,6 +406,7 @@ class Library:
                 for role in DISPLAY_ROLES
             }
         series = self._series(shoot.id)
+        ranked = self._ranking(shoot.id)
         photos = []
         for item in items:
             pid = item.record.id
@@ -333,6 +419,7 @@ class Library:
                     "rating": d.rating,
                     "analysis": _analysis_state([st[r] for r in STATUS_ROLES]),
                     "series": None if series is None else series[1].get(pid),
+                    "verdict": None if ranked is None else verdict_summary(ranked.get(pid)),
                     **self._summary(pid, st["focus"], st["faces"]),
                 }
             )
@@ -340,6 +427,9 @@ class Library:
             "shoot": {"id": shoot.id, "name": shoot.name, "root": str(shoot.root)},
             "photos": photos,
             "series": None if series is None else {"count": series[0]},
+            "ranking": None
+            if ranked is None
+            else {"model": ranked.model, "disputed": ranked.disputed},
             "thresholds": {
                 "eyeClosedOpenness": RULES.eye_closed_openness,
                 "eyeClosedAperture": RULES.eye_closed_aperture,
@@ -416,6 +506,22 @@ class Library:
         ss = decode(SeriesSet, a.payload)
         value = (len(ss.items), {pid: s.index for s in ss.items for pid in s.photos})
         self._series_cache[shoot_id] = (a.created_at, value)
+        return value
+
+    def _ranking(self, shoot_id: ShootId) -> Ranked | None:
+        """Оценки кадров по сериям; None — ранжирования нет (не считалось или нет моделей).
+        Кэш — по времени записи: пересчёт виден сразу."""
+        if self._ranking_fp is None:
+            return None
+        with self._lock:
+            a = self._catalog.artifact(shoot_scope(shoot_id), "ranking", self._ranking_fp)
+        if a is None or a.status != "ok" or a.payload is None:
+            return None
+        cached = self._ranking_cache.get(shoot_id)
+        if cached is not None and cached[0] == a.created_at:
+            return cached[1]
+        value = Ranked.of(decode(ShootRanking, a.payload))
+        self._ranking_cache[shoot_id] = (a.created_at, value)
         return value
 
     def _load[T](self, pid: PhotoId, role: str, tp: type[T]) -> T | None:
@@ -509,6 +615,8 @@ class Library:
             if main is not None:
                 out["main"] = target_json(main)
                 out["motion"] = subject_motion(report, main.target.subject)
+        ranked = self._ranking(ShootId(shoot_id))
+        out["verdict"] = None if ranked is None else verdict_json(ranked.get(pid))
         return out
 
     @staticmethod

@@ -34,6 +34,7 @@ from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.probes import FaceProbeStage
+from photoranker.stages.ranking import RankingStage
 from photoranker.stages.series import SeriesStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
@@ -407,4 +408,38 @@ def test_series_in_photo_summary(env: Env, photo_factory: Callable[..., Path]) -
         data = library.photos(env.shoot_id)
         assert data["series"] == {"count": 4}
         assert [p["series"] for p in data["photos"]] == [0, 0, 1, 2, 3]
+    library.close()
+
+
+def test_ranking_in_summary_and_details(env: Env) -> None:
+    """Оценки ранжирования в сводке сетки (место, лучший, брак, находки) и в сведениях
+    кадра (вклады признаков — объяснение)."""
+    from tests.test_ranking import GrayFocus
+    from tests.test_series_stage import FakeEmbedding, NoSubjects
+
+    assert env.client.get(f"/api/shoots/{env.shoot_id}/photos").json()["ranking"] is None
+    stages = (FakeEmbedding(), NoSubjects(), GrayFocus(), SeriesStage(), RankingStage())
+    pipeline = Pipeline(stages)
+    runtime = ModelRuntime(python=Path(sys.executable), models_dir=env.root / "models")
+    fakes = {EmbeddingStage: FakeEmbedding(), SubjectsStage: NoSubjects(), FocusStage: GrayFocus()}
+    display = Pipeline(tuple(fakes.get(type(s), s) for s in default_pipeline().stages))
+    library = Library(env.root / "lib.db", display)
+    with Catalog(env.root / "lib.db") as catalog:
+        shoot = catalog.shoot_by_id(ShootId(env.shoot_id))
+        assert shoot is not None
+        assert Runner(catalog, pipeline, workers=0, models=runtime).run(shoot).failed == 0
+    data = library.photos(env.shoot_id)
+    # два одинаковых астронавта — равные баллы: серия спорная, выбор за человеком
+    assert data["ranking"] == {"model": "rules-v0", "disputed": 1}
+    v = {p["path"]: p["verdict"] for p in data["photos"]}
+    # два астронавта — одна серия: лучший — один из них; кофе и кошка — одиночные серии
+    pair = [v["a/1.jpg"], v["a/2.jpg"]]
+    assert sorted(x["rank"] for x in pair) == [1, 2] and all(x["of"] == 2 for x in pair)
+    assert [x["best"] for x in pair].count(True) == 1 and all(x["disputed"] for x in pair)
+    assert v["b/3.jpg"]["of"] == 1 and not v["b/3.jpg"]["best"]  # одиночный — не «лучший»
+    best = next(p for p in ("a/1.jpg", "a/2.jpg") if v[p]["best"])
+    details = library.photo(env.shoot_id, best)["verdict"]
+    assert details["rank"] == 1 and details["contributions"]
+    # объектов нет (подделка) — главная цель не выбрана, оценка по резкости кадра
+    assert {c["feature"] for c in details["contributions"]} == {"focus.frame_rel"}
     library.close()

@@ -238,6 +238,10 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .eyes-closed { color: var(--warn); font-weight: 600; display: inline-flex; align-items: center; gap: 2px; }
 .eyes-closed svg { width: 16px; height: 16px; }
 .no-analysis { color: rgba(255, 255, 255, .45); }
+.finding { color: var(--warn); font-weight: 700; }
+.verdict { border-radius: 4px; padding: 0 5px; font-size: 11px; font-weight: 700; letter-spacing: .2px; }
+.verdict.best { background: var(--pick); color: #06210f; }
+.verdict.bad { background: var(--reject); color: #2a0608; }
 .cell .name {
   position: absolute; top: 6px; right: 6px; max-width: 70%;
   font-size: 11px; color: rgba(255, 255, 255, .7);
@@ -411,3 +415,15 @@ table.targets td.num, table.targets th.num { text-align: right; }
 .ov-target { fill: none; stroke: #ffe08a; stroke-width: 1.5; stroke-dasharray: 6 4; }
 .ov-target.main { stroke: #fff; stroke-width: 2.5; stroke-dasharray: none; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .9)); }
 .ov-target.body { stroke: rgba(255, 224, 138, .55); }
+
+/* оценка в серии */
+.panel h4 { margin: 10px 0 4px; font-size: 12px; color: var(--muted); font-weight: 600; }
+ul.findings { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+ul.findings li { display: grid; grid-template-columns: auto 48px 1fr; gap: 8px; align-items: center; }
+ul.findings .sev { height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+ul.findings .sev i { display: block; height: 100%; background: var(--warn); }
+table.why { border-collapse: collapse; width: 100%; }
+table.why td { padding: 1px 6px 1px 0; }
+table.why td.num { text-align: right; font-variant-numeric: tabular-nums; width: 52px; }
+table.why td.plus { color: var(--pick); }
+table.why td.minus { color: var(--reject); }

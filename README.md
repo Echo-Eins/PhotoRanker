@@ -4,7 +4,8 @@
 НИЯУ МИФИ, команда 16. Лицензия — AGPL-3.0-or-later.
 
 Архитектура, решения, формулы и замеры — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md);
-правила разметки — в [docs/LABELING.md](docs/LABELING.md).
+правила разметки — в [docs/LABELING.md](docs/LABELING.md); план работ — в
+[docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Установка
 

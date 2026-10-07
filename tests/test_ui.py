@@ -16,7 +16,7 @@ from PIL import Image
 
 from photoranker.assets import FACE_ASSETS, missing
 from photoranker.domain.geometry import Box, Disk, Point
-from photoranker.domain.photo import CameraId, CaptureInfo, TimeSource
+from photoranker.domain.photo import CameraId, CaptureInfo, ShootId, TimeSource
 from photoranker.domain.sharpness import (
     DirectionalBlur,
     FocusReport,
@@ -30,9 +30,11 @@ from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.probes import FaceProbeStage
+from photoranker.stages.series import SeriesStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog
@@ -160,6 +162,15 @@ def test_previews_and_originals(env: Env) -> None:
     (env.root / "shoot" / "b" / "3.jpg").unlink()
     gone = env.client.get(f"/api/original/{pid}")
     assert gone.status_code == 404 and "не найден" in gone.json()["error"]
+
+
+def test_static_is_revalidated(env: Env) -> None:
+    """Модули страницы всегда перепроверяются: после обновления приложения браузер не
+    возьмёт старый JS к новому серверу; неизменный файл — ответ 304."""
+    r = env.client.get("/static/ui/core.js")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+    again = env.client.get("/static/ui/core.js", headers={"If-None-Match": r.headers["etag"]})
+    assert again.status_code == 304
 
 
 def test_export_list_and_copy(env: Env) -> None:
@@ -392,4 +403,38 @@ def test_full_analysis_in_interface(tmp_path: Path) -> None:
     assert bits.any() and len(bits) == mask["w"] * mask["h"]
     # кэш сводок: тот же ответ без повторного декодирования
     assert library.photos(shoot.id)["photos"] == list(photos.values())
+    library.close()
+
+
+def test_series_in_photo_summary(env: Env, photo_factory: Callable[..., Path]) -> None:
+    """Номер серии по сходству у каждого кадра; кадр, импортированный после расчёта, — без
+    номера, пока анализ не пересчитает серии."""
+    from tests.test_series_stage import FakeEmbedding
+
+    assert env.client.get(f"/api/shoots/{env.shoot_id}/photos").json()["series"] is None
+    assert all(p["series"] is None for p in env.photos())
+    pipeline = Pipeline((FakeEmbedding(), SeriesStage()))
+    runtime = ModelRuntime(python=Path(sys.executable), models_dir=env.root / "models")
+    display = Pipeline(
+        tuple(
+            FakeEmbedding() if isinstance(s, EmbeddingStage) else s
+            for s in default_pipeline().stages
+        )
+    )
+    library = Library(env.root / "lib.db", display)
+    with Catalog(env.root / "lib.db") as catalog:
+        shoot = catalog.shoot_by_id(ShootId(env.shoot_id))
+        assert shoot is not None
+        assert Runner(catalog, pipeline, workers=0, models=runtime).run(shoot).failed == 0
+        data = library.photos(env.shoot_id)
+        # астронавт дважды, кофе, кошка — три серии
+        assert data["series"] == {"count": 3}
+        assert [p["series"] for p in data["photos"]] == [0, 0, 1, 2]
+        photo_factory("c/5.jpg", "camera", taken=datetime(2026, 10, 7, 12, 1, 0))
+        ingest_directory(catalog, env.root / "shoot", "Съёмка")
+        assert [p["series"] for p in library.photos(env.shoot_id)["photos"]] == [0, 0, 1, 2, None]
+        Runner(catalog, pipeline, workers=0, models=runtime).run(shoot)
+        data = library.photos(env.shoot_id)
+        assert data["series"] == {"count": 4}
+        assert [p["series"] for p in data["photos"]] == [0, 0, 1, 2, 3]
     library.close()

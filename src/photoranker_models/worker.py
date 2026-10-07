@@ -1,9 +1,10 @@
 """Процесс моделей: держит модели загруженными и считает пачки изображений.
 
-Запускается приложением в отдельном интерпретаторе со своей средой (torch, ultralytics),
-см. photoranker.pipeline.models. Сеть не нужна и не используется: YOLO_OFFLINE=1 (заодно
-выключает аналитику ultralytics), YOLO_AUTOINSTALL=false — никаких установок пакетов
-на лету; веса — только из локального файла.
+Запускается приложением в отдельном интерпретаторе со своей средой (torch, ultralytics,
+transformers), см. photoranker.pipeline.models. Сеть не нужна и не используется:
+YOLO_OFFLINE=1 (заодно выключает аналитику ultralytics), YOLO_AUTOINSTALL=false — никаких
+установок пакетов на лету; HF_HUB_OFFLINE=1 и HF_HUB_DISABLE_TELEMETRY=1 — то же для
+transformers; веса — только из локальных файлов.
 
 Канал: команды приходят в stdin, ответы уходят в исходный stdout. Сам stdout процесса
 перенаправлен в stderr, чтобы печать библиотек не испортила протокол.
@@ -12,6 +13,7 @@
     hello                      версии и устройство
     load {backend, weights, task, device, half}      → {model, model_id, device, names}
     predict {model, imgsz, conf, iou, max_det} + изображения RGB uint8 → результаты
+    embed {model, pool} + изображения RGB uint8 (уже нужного размера) → векторы (N, D)
     shutdown
 Ошибка — {"ok": false, "error": текст, "oom": нехватка видеопамяти}.
 
@@ -67,6 +69,20 @@ class FakeBackend:
         self.device = "cpu"
         self.calls: list[int] = []
 
+    def embed(self, images: list[np.ndarray], options: dict[str, Any]) -> np.ndarray:
+        """Вектор — уменьшенная яркость 8×8: похожие кадры дают близкие векторы."""
+        self.calls.append(len(images))
+        out = []
+        for img in images:
+            h, w = img.shape[:2]
+            gray = img.astype(np.float32).mean(axis=2)
+            ys, xs = np.linspace(0, h, 9).astype(int), np.linspace(0, w, 9).astype(int)
+            v = np.array([gray[ys[i]:ys[i + 1], xs[j]:xs[j + 1]].mean()
+                          for i in range(8) for j in range(8)], np.float32)  # fmt: skip
+            v = v - v.mean() + 1e-3
+            out.append(v / np.linalg.norm(v))
+        return np.stack(out)
+
     def predict(self, images: list[np.ndarray], options: dict[str, Any]) -> list[list[np.ndarray]]:
         self.calls.append(len(images))
         if self.die_on_call is not None and len(self.calls) == self.die_on_call:
@@ -95,6 +111,82 @@ class FakeBackend:
                 ]
             )
         return out
+
+
+class HFEmbedBackend:
+    """Эмбеддер изображений из transformers (DINOv2): веса — локальная папка с config.json,
+    model.safetensors и preprocessor_config.json; сеть не нужна. Изображения приходят уже
+    нужного размера (стороны кратны патчу) — здесь только нормировка и проход модели.
+    pool — свёртка выхода в вектор (он всегда нормирован):
+      cls        вектор класса — смысл кадра;
+      mean       среднее патчей;
+      gridG      патчи, усреднённые по сетке G×G клеток кадра: каждая клетка нормирована,
+                 сходство векторов = среднее сходство клеток — чувствительно к компоновке,
+                 крупности и ракурсу;
+      cls+gridG  оба поровну: сходство = (сходство cls + сходство gridG) / 2."""
+
+    def __init__(self, options: dict[str, Any]) -> None:
+        import json
+
+        import torch
+        from transformers import AutoModel
+
+        path = Path(options["weights"])
+        weights = path / "model.safetensors"
+        if not weights.is_file():
+            raise FileNotFoundError(f"нет весов {weights}")
+        requested = options.get("device", "auto")
+        self.device = (
+            ("cuda:0" if torch.cuda.is_available() else "cpu") if requested == "auto" else requested
+        )
+        self.half = bool(options.get("half", True)) and self.device.startswith("cuda")
+        model = AutoModel.from_pretrained(path, local_files_only=True).to(self.device).eval()
+        self.model = model.half() if self.half else model
+        prep = json.loads((path / "preprocessor_config.json").read_text(encoding="utf-8"))
+        self.mean = np.array(prep.get("image_mean", [0.485, 0.456, 0.406]), np.float32)
+        self.std = np.array(prep.get("image_std", [0.229, 0.224, 0.225]), np.float32)
+        self.patch = int(model.config.patch_size)
+        self.names: dict[int, str] = {}
+        self.model_id = f"{path.name}@{_sha256(weights)[:16]}"
+        self.torch = torch
+
+    def embed(self, images: list[np.ndarray], options: dict[str, Any]) -> np.ndarray:
+        torch = self.torch
+        pool = str(options.get("pool", "cls"))
+        parts = pool.split("+")
+        for part in parts:
+            if part not in ("cls", "mean") and not (part.startswith("grid") and part[4:].isdigit()):
+                raise ValueError(f"неизвестная свёртка {pool!r}")
+        out: list[np.ndarray | None] = [None] * len(images)
+        by_shape: dict[tuple[int, ...], list[int]] = {}
+        for i, img in enumerate(images):
+            by_shape.setdefault(img.shape, []).append(i)
+        for idx in by_shape.values():
+            x = np.stack([images[i] for i in idx]).astype(np.float32) / 255.0
+            x = (x - self.mean) / self.std
+            t = torch.from_numpy(x.transpose(0, 3, 1, 2).copy()).to(self.device)
+            with torch.no_grad():
+                hidden = self.model(pixel_values=t.half() if self.half else t).last_hidden_state
+            hidden = hidden.float()
+            rows, cols = t.shape[2] // self.patch, t.shape[3] // self.patch
+            patches = hidden[:, -rows * cols :]  # без вектора класса и регистров
+            vectors = [self._pool(part, hidden[:, 0], patches, rows, cols) for part in parts]
+            vec = (torch.cat(vectors, dim=1) / len(vectors) ** 0.5).cpu().numpy()
+            for k, i in enumerate(idx):
+                out[i] = vec[k]
+        return np.stack([v for v in out if v is not None])
+
+    def _pool(self, part: str, cls: Any, patches: Any, rows: int, cols: int) -> Any:
+        """Нормированный вектор одной свёртки (B, D′)."""
+        normalize = self.torch.nn.functional.normalize
+        if part == "cls":
+            return normalize(cls, dim=1)
+        if part == "mean":
+            return normalize(patches.mean(dim=1), dim=1)
+        g = int(part[4:])
+        x = patches.reshape(len(patches), rows, cols, -1).permute(0, 3, 1, 2)
+        cells = self.torch.nn.functional.adaptive_avg_pool2d(x, g).flatten(2)  # (B, D, g²)
+        return normalize(cells, dim=1).flatten(1) / g  # клетки нормированы, вектор — тоже
 
 
 class UltralyticsBackend:
@@ -198,9 +290,8 @@ def serve(inp: Any, out: Any) -> None:
                 backend = request["backend"]
                 key = request["key"]
                 if key not in models:
-                    models[key] = (
-                        FakeBackend(request) if backend == "fake" else UltralyticsBackend(request)
-                    )
+                    factory = {"fake": FakeBackend, "hf-embed": HFEmbedBackend}
+                    models[key] = factory.get(backend, UltralyticsBackend)(request)
                 m = models[key]
                 write_message(
                     out,
@@ -216,6 +307,10 @@ def serve(inp: Any, out: Any) -> None:
                 results = m.predict(arrays, request)
                 flat: list[np.ndarray] = [a for per_image in results for a in per_image]
                 write_message(out, {"ok": True, "count": len(results), "per_image": 6}, flat)
+            elif op == "embed":
+                m = models[request["key"]]
+                vectors = np.ascontiguousarray(m.embed(arrays, request), dtype=np.float32)
+                write_message(out, {"ok": True}, [vectors])
             elif op == "stats":
                 write_message(
                     out,
@@ -254,6 +349,8 @@ def main() -> None:
     os.environ.setdefault("YOLO_OFFLINE", "1")
     os.environ.setdefault("YOLO_AUTOINSTALL", "false")
     os.environ.setdefault("YOLO_VERBOSE", "false")
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")  # transformers: только локальные файлы
+    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
     protocol_out = os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0)
     os.dup2(sys.stderr.fileno(), sys.stdout.fileno())  # печать библиотек — в stderr
     protocol_in = os.fdopen(os.dup(sys.stdin.fileno()), "rb", buffering=0)

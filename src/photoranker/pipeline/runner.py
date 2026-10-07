@@ -22,6 +22,7 @@
 следующем запуске работа продолжится с того же места.
 """
 
+import hashlib
 import json
 import os
 import queue
@@ -42,7 +43,7 @@ from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
 from photoranker.pipeline.context import LocalPhotoContext, LocalShootContext
 from photoranker.pipeline.models import ModelExecutor, ModelRuntime, ModelsUnavailableError
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.pipeline.roles import Role
+from photoranker.pipeline.roles import Role, Scope
 from photoranker.pipeline.stage import PhotoStage, Resource, ShootStage
 from photoranker.pipeline.tasks import (
     MissingArtifactError,
@@ -477,8 +478,14 @@ class Runner:
         scope = shoot_scope(shoot.id)
         name = stage.provides.name
         fingerprint = self.pipeline.fingerprint(name)
-        have = self.catalog.artifact_statuses(name, fingerprint, [scope]).get(scope)
-        if not force and (have == "ok" or (have == "error" and not retry_failed)):
+        inputs = self._shoot_inputs(stage, shoot, records)
+        stored = self.catalog.artifact(scope, name, fingerprint)
+        if (
+            not force
+            and stored is not None
+            and stored.inputs == inputs  # тот же состав съёмки и те же входы
+            and (stored.status == "ok" or not retry_failed)
+        ):
             report.cached += 1
             return
 
@@ -517,6 +524,7 @@ class Runner:
                     payload,
                     error,
                     time.perf_counter() - started,
+                    inputs=inputs,
                 )
             ]
         )
@@ -525,6 +533,28 @@ class Runner:
         else:
             report.failed += 1
             report.failures.append((scope, name, error or ""))
+
+    def _shoot_inputs(
+        self, stage: ShootStage[Any], shoot: Shoot, records: Sequence[PhotoRecord]
+    ) -> str:
+        """Подпись входов результата уровня съёмки: какие кадры и когда записаны их
+        результаты, нужные стадии. Импорт новых файлов или пересчёт кадров меняют её — и
+        результат съёмки считается заново, хотя отпечаток конвейера тот же."""
+        h = hashlib.sha256()
+        for rec in sorted(records, key=lambda r: r.id):
+            h.update(rec.id.encode())
+        for role in stage.requires:
+            fp = self.pipeline.fingerprint(role)
+            if role.scope is Scope.PHOTO:
+                arts = self.catalog.shoot_artifacts(shoot.id, role.name, fp, payload=False)
+                for pid in sorted(arts):
+                    h.update(
+                        f"{role.name}|{pid}|{arts[pid].status}|{arts[pid].created_at}".encode()
+                    )
+            else:
+                a = self.catalog.artifact(shoot_scope(shoot.id), role.name, fp)
+                h.update(f"{role.name}|{None if a is None else a.created_at}".encode())
+        return h.hexdigest()
 
 
 __all__ = [

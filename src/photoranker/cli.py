@@ -17,7 +17,7 @@ from photoranker.analysis.sharpness import (
     frame_sharpness,
 )
 from photoranker.analysis.sharpness.render import render_overlay
-from photoranker.assets import FACE_ASSETS, AssetError, fetch
+from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, AssetError, fetch
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
 from photoranker.ingest import ingest_directory
@@ -129,11 +129,11 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 def cmd_fetch_models(args: argparse.Namespace) -> int:
     models_dir = args.models_dir or default_models_dir()
     try:
-        fetch(FACE_ASSETS, models_dir, force=args.force)
+        fetch((*FACE_ASSETS, *EMBED_ASSETS), models_dir, force=args.force)
     except (OSError, AssetError) as e:
         print(f"не удалось: {e}", file=sys.stderr)
         return 1
-    for asset in FACE_ASSETS:
+    for asset in (*FACE_ASSETS, *EMBED_ASSETS):
         print(f"  {asset.name}: {asset.source}; лицензия {asset.license}")
     return 0
 
@@ -370,9 +370,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.set_defaults(func=cmd_analyze)
 
-    p = sub.add_parser(
-        "fetch-models", help="скачать модели, которые приложение исполняет само (лица)"
-    )
+    p = sub.add_parser("fetch-models", help="скачать закреплённые модели лиц и эмбеддера серий")
     p.add_argument(
         "--models-dir", type=Path, help="каталог моделей (по умолчанию ~/.cache/photoranker/models)"
     )

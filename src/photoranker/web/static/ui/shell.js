@@ -6,7 +6,7 @@ const $ = (sel) => document.querySelector(sel);
 // ---- настройки (в браузере; недоступное хранилище — не беда) ----
 const PREFS_KEY = 'photoranker.ui.v1';
 const DEFAULT_PREFS = {
-  cell: 200, gap: 3, sort: 'time', flag: 'all', bursts: true, advance: true,
+  cell: 200, gap: 3, grouping: 'similar', sort: 'time', flag: 'all', bursts: true, advance: true,
   layers: { heat: false, objects: false, faces: false, targets: true, pose: false }, panel: true,
 };
 export const prefs = (() => {

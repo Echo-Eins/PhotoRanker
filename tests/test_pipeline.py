@@ -253,3 +253,23 @@ def test_cancel_keeps_finished_and_resumes(shoot_env: tuple[Catalog, Shoot], wor
     # уже поднятое событие останавливает до первой волны
     with pytest.raises(RunCancelled):
         Runner(catalog, pipeline, workers=0).run(shoot, force=True, cancel=cancel)
+
+
+def test_shoot_result_follows_the_shoot_contents(
+    shoot_env: tuple[Catalog, Shoot], photo_factory: Callable[..., Path], tmp_path: Path
+) -> None:
+    """Отпечаток конвейера о составе съёмки не знает: после импорта нового файла результат
+    уровня съёмки должен пересчитаться, а без изменений — браться из кэша."""
+    catalog, shoot = shoot_env
+    pipeline = Pipeline((MeanStage(), ScaledStage(), TotalStage()))
+    runner = Runner(catalog, pipeline, workers=0)
+    runner.run(shoot)
+    again = runner.run(shoot)
+    assert again.computed == 0
+    photo_factory("3.jpg", "camera")
+    ingest_directory(catalog, tmp_path / "shoot", "s")
+    third = runner.run(shoot)
+    assert third.computed == 1 + 1 + 1  # mean и scaled нового кадра + итог съёмки
+    total = catalog.artifact(shoot_scope(shoot.id), "t_total", pipeline.fingerprint(TOTAL))
+    assert total is not None and total.payload is not None
+    assert decode(Total, total.payload).photos == 4

@@ -94,7 +94,10 @@ def main() -> None:
         )
     if not args.skip_install:
         subprocess.run(
-            [str(vpy), "-m", "pip", "install", "--quiet", "ultralytics>=8.4"], check=True
+            # transformers — эмбеддер серий (DINOv2); уже подключённый через --torch-from
+            # pip видит и не ставит заново
+            [str(vpy), "-m", "pip", "install", "--quiet", "ultralytics>=8.4", "transformers>=4.40"],
+            check=True,
         )
 
     args.models_dir.mkdir(parents=True, exist_ok=True)

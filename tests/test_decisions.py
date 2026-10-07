@@ -8,7 +8,7 @@ import pytest
 
 from photoranker.domain.decisions import Decision, Flag
 from photoranker.ingest import ingest_directory
-from photoranker.storage.catalog import SCHEMA_VERSION, Catalog
+from photoranker.storage.catalog import _MIGRATIONS, SCHEMA_VERSION, Catalog
 
 
 @pytest.fixture
@@ -61,14 +61,16 @@ def test_decision_lives_and_dies_with_the_file(
 
 
 def test_old_catalog_is_migrated(tmp_path: Path) -> None:
+    """Каталог первой схемы (до решений отбора и подписи входов) поднимается до текущей."""
     path = tmp_path / "old.db"
-    Catalog(path).close()
-    with sqlite3.connect(path) as conn:  # как будто каталог создан до решений отбора
-        conn.execute("DROP TABLE decisions")
+    with sqlite3.connect(path) as conn:
+        conn.executescript(_MIGRATIONS[0])
         conn.execute("PRAGMA user_version = 1")
     with Catalog(path) as catalog:
-        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 2
+        assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 3
         assert catalog.decisions(catalog.create_shoot("x", tmp_path).id) == {}
+        columns = {r[1] for r in catalog._conn.execute("PRAGMA table_info(artifacts)")}
+        assert "inputs" in columns
 
 
 def test_lookups_for_the_interface(shoot: tuple[Catalog, object], tmp_path: Path) -> None:

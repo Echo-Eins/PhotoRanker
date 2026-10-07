@@ -34,7 +34,6 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import photoranker
@@ -45,6 +44,7 @@ from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.web.jobs import Jobs, analyze_task, export_task, ingest_task
 from photoranker.web.library import Library, NotFound
 from photoranker.web.previews import PREVIEW_SIZES, PreviewCache
+from photoranker.web.statics import RevalidatedStaticFiles
 
 STATIC = Path(__file__).parent / "static"
 UI = STATIC / "ui"
@@ -115,7 +115,7 @@ def create_ui_app(
     warm_up: bool = True,
 ) -> FastAPI:
     app = FastAPI(title="PhotoRanker", docs_url=None, redoc_url=None, openapi_url=None)
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", RevalidatedStaticFiles(directory=STATIC), name="static")
     hosts = {h.lower() for h in allowed_hosts}
     warmer = Warmer(previews)
 

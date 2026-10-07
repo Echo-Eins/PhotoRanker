@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   History, arrange, centerOn, relativeSync, viewCenter, clampView, decide, fitView, formatNumber, gradeSharpness,
-  gridLayout, groupBursts, keyAction, moveFocus, plural, rangeSelect, sortPhotos, syncView,
+  gridLayout, groupBursts, groupPhotos, keyAction, moveFocus, plural, rangeSelect, sortPhotos, syncView,
   visibleRows, zoomAround,
 } from '../../src/photoranker/web/static/ui/core.js';
 
@@ -76,6 +76,27 @@ test('раскладка сетки, видимые строки, движени
   assert.deepEqual(visible.map((r) => r.kind), ['header', 'cells']);
 });
 
+test('раскладка: короткие серии в строку подряд, у каждой свой заголовок; длинная — с новой строки', () => {
+  const g = (key, paths) => ({ key, title: null, photos: [...paths].map((c, i) => photo(c, i)), total: paths.length });
+  const groups = [g('s0', 'a'), g('s1', 'b'), g('s2', 'cd'), g('s3', 'e'), g('s4', 'fghij'), g('s5', 'k')];
+  const L = gridLayout(groups, { width: 340, cell: 100, gap: 10, header: 30, showHeaders: true });
+  assert.equal(L.columns, 3);
+  const cells = L.rows.filter((r) => r.kind === 'cells').map((r) => r.items.map((p) => p.path).join(''));
+  // a и b — в одну строку; cd не влезает в остаток (1) — новая строка, e — за ней;
+  // fghij длиннее строки: целые строки, k — с новой строки, хотя после ij есть место
+  assert.deepEqual(cells, ['ab', 'cde', 'fgh', 'ij', 'k']);
+  const heads = L.rows.filter((r) => r.kind === 'header').map((r) => r.heads.map((h) => `${h.group.key}@${h.col}×${h.count}`).join(' '));
+  assert.deepEqual(heads, ['s0@0×1 s1@1×1', 's2@0×2 s3@2×1', 's4@0×3', 's5@0×1']);
+  assert.deepEqual(L.rows.map((r) => r.kind), ['header', 'cells', 'header', 'cells', 'header', 'cells', 'cells', 'header', 'cells']);
+  // стрелка вниз — тот же столбец следующей строки: b (столбец 1) → d
+  assert.equal(L.flat[moveFocus(L, 1, 'ArrowDown')].path, 'd');
+  assert.equal(L.flat[moveFocus(L, L.flat.findIndex((p) => p.path === 'h'), 'ArrowDown')].path, 'j');
+  assert.equal(L.height, 10 + 4 * 30 + 5 * 110);
+  // без заголовков (одна группа «все кадры») — только строки ячеек
+  const plain = gridLayout([g('all', 'abcd')], { width: 340, cell: 100, gap: 10, header: 30, showHeaders: false });
+  assert.deepEqual(plain.rows.map((r) => r.kind), ['cells', 'cells']);
+});
+
 test('клавиши — по физической клавише, в любой раскладке', () => {
   const k = (code, extra = {}) => keyAction({ code, key: '', ...extra });
   assert.deepEqual(k('KeyP'), { type: 'flag', flag: 'pick' });
@@ -142,4 +163,27 @@ test('сравнение: движение повторяется относит
   assert.equal(b1.s, 2);
   const [cx, cy] = viewCenter(b1, dims);
   assert.ok(Math.abs(cx * 4000 - 3100) < 1e-6 && Math.abs(cy * 3000 - 2050) < 1e-6);
+});
+
+test('серии по сходству: группы по номеру серии, кадры вне серий — в конце', () => {
+  const ps = [
+    { path: 'a', ts: 0, series: 0 }, { path: 'x', ts: 0.5, series: 1 }, { path: 'b', ts: 1, series: 0 },
+    { path: 'n', ts: 2, series: null }, { path: 'y', ts: 3, series: 1 },
+  ];
+  const r = groupPhotos(ps, { grouping: 'similar', gap: 3 });
+  assert.equal(r.kind, 'similar');
+  assert.deepEqual(r.groups.map((g) => g.photos.map((p) => p.path)), [['a', 'b'], ['x', 'y'], ['n']]);
+  assert.equal(r.groups[2].key, 'outside');
+});
+
+test('группировка: без посчитанных серий «по сходству» — это паузы; «нет» — одна группа', () => {
+  const ps = [{ path: 'a', ts: 0 }, { path: 'b', ts: 1 }, { path: 'c', ts: 30 }];
+  const sim = groupPhotos(ps, { grouping: 'similar', gap: 3 });
+  assert.equal(sim.kind, 'gap');
+  assert.deepEqual(sim.groups.map((g) => g.photos.length), [2, 1]);
+  assert.equal(groupPhotos(ps, { grouping: 'none', gap: 3 }).kind, 'none');
+  assert.equal(groupPhotos(ps, { grouping: 'gap', gap: 0 }).groups.length, 1);
+  const withSeries = ps.map((p, i) => ({ ...p, series: i === 2 ? 0 : 1 }));
+  assert.deepEqual(arrange(withSeries, { grouping: 'similar', gap: 3, sort: 'time', filter: { flag: 'all' } })
+    .groups.map((g) => g.photos.map((p) => p.path)), [['a', 'b'], ['c']]);
 });

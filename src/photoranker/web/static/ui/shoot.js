@@ -54,6 +54,7 @@ export class ShootState {
     const data = await api.photos(this.id);
     this.shoot = data.shoot;
     this.thresholds = data.thresholds;
+    this.hasSeries = data.series !== null && data.series !== undefined;
     this.photos = data.photos;
     this.byPath = new Map(this.photos.map((p) => [p.path, p]));
     for (const path of [...this.selection]) if (!this.byPath.has(path)) this.selection.delete(path);
@@ -73,12 +74,13 @@ export class ShootState {
     return () => this.listeners.delete(fn);
   }
 
-  get gap() { return prefs.get('bursts') ? prefs.get('gap') : 0; }
+  /** Группировка: B включает и выключает, список выбирает — по сходству или по паузам. */
+  get grouping() { return prefs.get('bursts') ? prefs.get('grouping') : 'none'; }
 
   /** Группы на показ и оценки резкости — пересчитываются при изменении данных и фильтров. */
   arranged() {
     if (!this._arranged) {
-      this._arranged = arrange(this.photos, { gap: this.gap, sort: prefs.get('sort'), filter: this.filter });
+      this._arranged = arrange(this.photos, { grouping: this.grouping, gap: prefs.get('gap'), sort: prefs.get('sort'), filter: this.filter });
       this._order = this._arranged.groups.flatMap((g) => g.photos);
     }
     return this._arranged;
@@ -216,7 +218,10 @@ export class ShootView {
       const cell = e.target.closest('.cell');
       if (cell) go(routes.photo(this.st.id, cell.dataset.path));
     });
-    this.unsubscribe = this.st.subscribe(() => this.relayout());
+    this.unsubscribe = this.st.subscribe(() => {
+      this.syncGroupingSelect();
+      this.relayout();
+    });
     this.unJobs = jobs.onFinished((j) => {
       if (j.shootId === this.st.id && j.kind === 'analyze') this.st.reload().catch(reportError);
     });
@@ -287,16 +292,21 @@ export class ShootView {
     };
     const bursts = document.createElement('select');
     bursts.setAttribute('aria-label', 'Серии');
-    bursts.title = 'Кадры с паузой не больше стольких секунд — одна серия (B — показать / скрыть)';
-    bursts.innerHTML = '<option value="0">Без серий</option>' + [1, 2, 3, 5, 10, 30, 60].map((s) => `<option value="${s}">Серии: пауза ≤ ${s} с</option>`).join('');
-    bursts.value = prefs.get('bursts') ? String(prefs.get('gap')) : '0';
+    bursts.title = 'Серии: по сходству кадров (считает анализ) или по паузе между кадрами (B — показать / скрыть)';
+    bursts.innerHTML = '<option value="0">Без серий</option><option value="similar">Серии по сходству</option>'
+      + [1, 2, 3, 5, 10, 30, 60].map((s) => `<option value="${s}">Серии: пауза ≤ ${s} с</option>`).join('');
     bursts.onchange = () => {
-      const v = Number(bursts.value);
-      prefs.set('bursts', v > 0);
-      if (v > 0) prefs.set('gap', v);
+      const v = bursts.value;
+      prefs.set('bursts', v !== '0');
+      if (v === 'similar') prefs.set('grouping', 'similar');
+      else if (v !== '0') {
+        prefs.set('grouping', 'gap');
+        prefs.set('gap', Number(v));
+      }
       this.st.invalidate();
     };
     this.burstsSelect = bursts;
+    this.syncGroupingSelect();
     const size = Object.assign(document.createElement('input'), { type: 'range', min: '120', max: '360', step: '20', value: String(prefs.get('cell')) });
     size.setAttribute('aria-label', 'Размер миниатюр');
     size.oninput = () => {
@@ -344,7 +354,7 @@ export class ShootView {
     const { groups } = this.st.arranged();
     const width = this.scroll.clientWidth - 24;
     if (width <= 0) return;
-    this.layout = gridLayout(groups, { width, cell: prefs.get('cell'), gap: GAP, header: HEADER, showHeaders: this.st.gap > 0 });
+    this.layout = gridLayout(groups, { width, cell: prefs.get('cell'), gap: GAP, header: HEADER, showHeaders: this.st.arranged().kind !== 'none' });
     this.cellW = (width - (this.layout.columns - 1) * GAP) / this.layout.columns;
     // ячейки переиспользуются (миниатюры не мигают); заголовки серий — заново: числа меняются
     for (const [key, el] of this.cells) {
@@ -376,9 +386,11 @@ export class ShootView {
     const thumb = prefs.get('cell') * (window.devicePixelRatio || 1) > 480 ? 1280 : 320;
     for (const row of rows) {
       if (row.kind === 'header') {
-        const key = `h:${row.group.key}`;
-        keep.add(key);
-        if (!this.cells.has(key)) this.cells.set(key, this.headerEl(row));
+        for (const head of row.heads) {
+          const key = `h:${head.group.key}`;
+          keep.add(key);
+          if (!this.cells.has(key)) this.cells.set(key, this.headerEl(row, head));
+        }
         continue;
       }
       row.items.forEach((p, i) => {
@@ -406,19 +418,33 @@ export class ShootView {
     }
   }
 
-  headerEl(row) {
-    const g = row.group;
+  /** Список серий показывает выбранное; «по сходству» без посчитанных серий — подсказка. */
+  syncGroupingSelect() {
+    const sel = this.burstsSelect;
+    if (!sel) return;
+    const sim = sel.querySelector('option[value=similar]');
+    sim.textContent = this.st.hasSeries ? 'Серии по сходству' : 'Серии по сходству (нужен анализ; пока по паузам)';
+    sel.value = !prefs.get('bursts') ? '0' : prefs.get('grouping') === 'similar' ? 'similar' : String(prefs.get('gap'));
+  }
+
+  /** Заголовок группы — над её ячейками: число кадров (или имя особой группы), время,
+   *  «сравнить». В узком заголовке первым обрезается время. */
+  headerEl(row, head) {
+    const g = head.group;
     const el = document.createElement('div');
     el.className = 'group-head';
-    el.style.cssText = `top:${row.y}px;height:${row.h}px`;
-    const first = g.photos[0];
+    const step = this.cellW + GAP;
+    el.style.cssText = `top:${row.y}px;height:${row.h}px;left:${head.col * step}px;width:${head.count * step - GAP}px`;
     const times = g.photos.map((p) => p.time).filter(Boolean).sort();
     const span = times.length ? (times[0] === times.at(-1) ? formatTime(times[0]) : `${formatTime(times[0])}–${formatTime(times.at(-1))}`) : '';
     const shown = g.photos.length;
-    el.innerHTML = `<b>${g.title ?? (g.key === 'all' ? 'Все кадры' : 'Серия')}</b><span>${plural(g.total, 'кадр', 'кадра', 'кадров')}${shown < g.total ? ` (показано ${shown})` : ''}</span><span class="faint">${span}</span>`;
+    const count = `${plural(g.total, 'кадр', 'кадра', 'кадров')}${shown < g.total ? ` (показано ${shown})` : ''}`;
+    const title = g.title ?? (g.key === 'all' ? 'Все кадры' : null);
+    el.innerHTML = `${title ? `<b>${escapeHtml(title)}</b><span>${count}</span>` : `<b>${count}</b>`}<span class="faint time">${span}</span>`;
+    el.title = [title, count, span].filter(Boolean).join(' · ');
     if (shown >= 2) {
       const b = Object.assign(document.createElement('button'), { type: 'button', className: 'compare-link', textContent: 'сравнить' });
-      b.onclick = () => go(routes.compare(this.st.id, pickForCompare(this.st, g, first.path)));
+      b.onclick = () => go(routes.compare(this.st.id, pickForCompare(this.st, g, g.photos[0].path)));
       el.append(b);
     }
     this.grid.append(el);
@@ -548,9 +574,8 @@ export class ShootView {
         return;
       case 'compare': return this.compare();
       case 'bursts': {
-        const on = !prefs.get('bursts');
-        prefs.set('bursts', on);
-        this.burstsSelect.value = on ? String(prefs.get('gap')) : '0';
+        prefs.set('bursts', !prefs.get('bursts'));
+        this.syncGroupingSelect();
         st.invalidate();
         return;
       }

@@ -37,6 +37,7 @@ from photoranker.domain.photo import (
     Shoot,
     ShootId,
 )
+from photoranker.domain.series import SeriesSet
 from photoranker.domain.sharpness import FocusReport, RegionSharpness, SharpnessMap, TargetSharpness
 from photoranker.domain.subjects import (
     EyeObservation,
@@ -48,7 +49,7 @@ from photoranker.domain.subjects import (
 )
 from photoranker.ingest import content_id
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope
+from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
 
 # Предварительные пороги, до разметки. Замеры 2026-10-07 (~25 лиц, docs/MODELS.md):
@@ -306,6 +307,9 @@ class Library:
         self._catalog = Catalog(catalog_path)  # заодно миграции
         self._lock = threading.RLock()
         self._fp = {role: display.fingerprint(role) for role in DISPLAY_ROLES}
+        # серий может не быть в конвейере (нет эмбеддера) — тогда страница группирует по паузам
+        self._series_fp = display.fingerprint("series") if display.has("series") else None
+        self._series_cache: dict[ShootId, tuple[str | None, tuple[int, dict[PhotoId, int]]]] = {}
         self._summaries: dict[tuple[PhotoId, str | None, str | None], dict[str, Any]] = {}
 
     def close(self) -> None:
@@ -376,6 +380,7 @@ class Library:
                 role: self._catalog.shoot_artifacts(shoot.id, role, self._fp[role], payload=False)
                 for role in DISPLAY_ROLES
             }
+        series = self._series(shoot.id)
         photos = []
         for item in items:
             pid = item.record.id
@@ -387,12 +392,14 @@ class Library:
                     "flag": d.flag.value,
                     "rating": d.rating,
                     "analysis": _analysis_state([st[r] for r in STATUS_ROLES]),
+                    "series": None if series is None else series[1].get(pid),
                     **self._summary(pid, st["focus"], st["faces"]),
                 }
             )
         return {
             "shoot": {"id": shoot.id, "name": shoot.name, "root": str(shoot.root)},
             "photos": photos,
+            "series": None if series is None else {"count": series[0]},
             "thresholds": {
                 "eyeClosedOpenness": EYE_CLOSED_OPENNESS,
                 "eyeClosedAperture": EYE_CLOSED_APERTURE,
@@ -452,6 +459,24 @@ class Library:
                     }
         self._summaries[key] = summary
         return summary
+
+    def _series(self, shoot_id: ShootId) -> tuple[int, dict[PhotoId, int]] | None:
+        """Серии по сходству: число серий и номер серии каждого кадра; None — серий нет
+        (не считались или нет эмбеддера). Кадры, импортированные после расчёта, в них не
+        входят — у них номер отсутствует, страница покажет их отдельно."""
+        if self._series_fp is None:
+            return None
+        with self._lock:
+            a = self._catalog.artifact(shoot_scope(shoot_id), "series", self._series_fp)
+        if a is None or a.status != "ok" or a.payload is None:
+            return None
+        cached = self._series_cache.get(shoot_id)
+        if cached is not None and cached[0] == a.created_at:
+            return cached[1]
+        ss = decode(SeriesSet, a.payload)
+        value = (len(ss.items), {pid: s.index for s in ss.items for pid in s.photos})
+        self._series_cache[shoot_id] = (a.created_at, value)
+        return value
 
     def _load[T](self, pid: PhotoId, role: str, tp: type[T]) -> T | None:
         with self._lock:

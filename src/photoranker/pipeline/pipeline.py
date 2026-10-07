@@ -121,6 +121,9 @@ class Pipeline:
         blob = json.dumps(spec, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(blob.encode()).hexdigest()[:32]
 
+    def has(self, role: Role[Any] | str) -> bool:
+        return (role if isinstance(role, str) else role.name) in self._by_role
+
     def stage(self, role: Role[Any] | str) -> AnyStage:
         name = role if isinstance(role, str) else role.name
         try:

@@ -22,8 +22,9 @@ python3.14 -m venv .venv
 python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
 ```
 
-Модели лиц и глаз (YuNet, MediaPipe FaceMesh — около 4 МБ) приложение исполняет само,
-на CPU через OpenCV; их нужно один раз скачать:
+Модели лиц и глаз (YuNet, MediaPipe FaceMesh — около 4 МБ; приложение исполняет их само,
+на CPU через OpenCV) и эмбеддер серий DINOv2 ViT-B/14 (330 МБ, для процесса моделей)
+скачиваются один раз — закреплённые версии со сверкой хэша:
 
 ```bash
 .venv/bin/photoranker fetch-models
@@ -36,7 +37,8 @@ python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
 ```
 
 Библиотека съёмок, импорт папки и анализ — кнопками, с прогрессом и остановкой. Сетка
-кадров по сериям (паузы во времени) с флагами, звёздами, резкостью главной цели
+кадров по сериям похожих кадров (до анализа — по паузам во времени; короткие серии
+встают в строку подряд, у каждой свой заголовок) с флагами, звёздами, резкостью главной цели
 относительно лучших кадров серии и пометкой закрытых глаз. Просмотр кадра со слоями
 анализа (цели фокуса, лица и глаза, объекты, поза, карта резкости) и 100 % одной
 клавишей; при листании масштаб и место сохраняются — удобно проверять глаз по всей
@@ -88,6 +90,8 @@ src/photoranker/
   web/         локальный веб-интерфейс: отбор и разметка (FastAPI + страницы без сборки)
 src/photoranker_models/   процесс моделей (Python 3.12, torch, ultralytics), без зависимостей от photoranker
 tools/models_env.py       настройка среды моделей и весов
+tools/series_bench.py     бенчмарк серий на размеченных съёмках с Wikimedia Commons
+bench/series/             определения этих съёмок: файлы, время, номера серий
   ingest.py    импорт съёмки
   cli.py       командная строка
 tests/         калибровка приборов на эталонах и свойства на реальных фото
@@ -99,6 +103,8 @@ tests/         калибровка приборов на эталонах и с
 .venv/bin/python -m pytest          # быстрые
 .venv/bin/python -m pytest -m slow  # кадры до 68 Мп, настоящие модели, браузер (Chrome без окна)
 node --test tests/web/*.test.mjs      # чистая логика страниц
+.venv/bin/python tools/series_bench.py fetch bench/series/*.json   # превью съёмок бенчмарка (сеть, один раз)
+.venv/bin/python tools/series_bench.py eval bench/series/*.json    # Pairwise F1 серий
 .venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
 .venv/bin/mypy
 ```

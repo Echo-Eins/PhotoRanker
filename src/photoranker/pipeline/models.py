@@ -101,9 +101,9 @@ class ModelRuntime:
 
 @dataclass(frozen=True, slots=True)
 class ModelSpec:
-    backend: str  # "ultralytics" или "fake" (для тестов исполнителя)
-    weights: str  # имя файла весов в каталоге моделей
-    task: str  # "segment", "pose", "detect"
+    backend: str  # "ultralytics", "hf-embed" или "fake" (для тестов исполнителя)
+    weights: str  # файл весов (папка — для hf-embed) в каталоге моделей
+    task: str  # "segment", "pose", "detect", "embed"
     half: bool = True
     options: tuple[tuple[str, Any], ...] = ()  # для fake: fail_marker, oom_above
 
@@ -147,6 +147,7 @@ class ModelWorker:
         package_dir = Path(photoranker_models.__file__).resolve().parent
         env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
         env.update(YOLO_OFFLINE="1", YOLO_AUTOINSTALL="false", YOLO_VERBOSE="false")
+        env.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")  # transformers — без сети
         self._proc = subprocess.Popen(
             [str(self.runtime.python), "-I", "-c", _BOOTSTRAP, str(package_dir)],
             stdin=subprocess.PIPE,
@@ -187,7 +188,8 @@ class ModelWorker:
 
     def load(self, spec: ModelSpec) -> LoadedModel:
         weights = self.runtime.models_dir / spec.weights
-        if spec.backend != "fake" and not weights.is_file():
+        present = weights.is_file() or (weights / "config.json").is_file()  # файл или папка
+        if spec.backend != "fake" and not present:
             raise ModelsUnavailableError(
                 f"нет весов {weights}; скачайте: "
                 f"python3.12 tools/models_env.py --weights {spec.weights}"
@@ -263,6 +265,18 @@ class LoadedModel:
             polygons = tuple(flat[offsets[k] : offsets[k + 1]] for k in range(len(boxes)))
             out.append(RawPrediction(boxes, scores, classes, polygons, keypoints))
         return out
+
+    def embed(
+        self, images: Sequence[npt.NDArray[np.uint8]], *, pool: str = "cls"
+    ) -> npt.NDArray[np.float32]:
+        """Нормированные векторы (N, D); изображения — уже нужного модели размера."""
+        _, arrays = self.worker.request(
+            {"op": "embed", "key": self.spec.key, "pool": pool}, list(images)
+        )
+        vectors: npt.NDArray[np.float32] = np.asarray(arrays[0], np.float32)
+        if len(vectors) != len(images):
+            raise ModelError(f"векторов {len(vectors)} на {len(images)} изображений")
+        return vectors
 
 
 class ModelStage[T](PhotoStage[T], ABC):

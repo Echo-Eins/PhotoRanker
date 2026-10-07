@@ -105,6 +105,11 @@ _MIGRATIONS: tuple[str, ...] = (
             REFERENCES photo_locations(shoot_id, rel_path) ON DELETE CASCADE
     ) STRICT;
     """,
+    # 3: подпись входов результата уровня съёмки — какие кадры и какие их результаты в него
+    # вошли; отпечаток конвейера о составе съёмки не знает
+    """
+    ALTER TABLE artifacts ADD COLUMN inputs TEXT;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -141,6 +146,7 @@ class StoredArtifact:
     error: str | None  # есть у status == "error"
     elapsed_s: float
     created_at: str | None = None  # когда записан; у ещё не записанного — None
+    inputs: str | None = None  # подпись входов (результаты уровня съёмки)
 
 
 class SchemaMismatchError(RuntimeError):
@@ -441,7 +447,7 @@ class Catalog:
         rows = self._conn.execute(
             f"""
             SELECT DISTINCT a.scope, a.role, a.fingerprint, a.implementation, a.status,
-                   {body}, a.error, a.elapsed_s, a.created_at, l.photo_id
+                   {body}, a.error, a.elapsed_s, a.created_at, a.inputs, l.photo_id
             FROM photo_locations AS l
             JOIN artifacts AS a ON a.scope = 'photo:' || l.photo_id
             WHERE l.shoot_id = ? AND a.role = ? AND a.fingerprint = ?
@@ -463,6 +469,7 @@ class Catalog:
             row["error"],
             row["elapsed_s"],
             row["created_at"],
+            row["inputs"],
         )
 
     def artifact_statuses(
@@ -489,8 +496,8 @@ class Catalog:
                     """
                     INSERT OR REPLACE INTO artifacts
                         (scope, role, fingerprint, implementation, status, body, arrays, error,
-                         elapsed_s, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         elapsed_s, created_at, inputs)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         a.scope,
@@ -503,6 +510,7 @@ class Catalog:
                         a.error,
                         a.elapsed_s,
                         _now(),
+                        a.inputs,
                     ),
                 )
 

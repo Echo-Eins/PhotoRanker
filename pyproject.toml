@@ -58,6 +58,7 @@ extend-immutable-calls = [
     "photoranker.analysis.sharpness.SharpnessParams",
     "photoranker.analysis.sharpness.params.SharpnessParams",
     "photoranker.analysis.subjects.MatchParams",
+    "photoranker.analysis.series.SeriesParams",
 ]
 
 [tool.mypy]
@@ -68,5 +69,5 @@ mypy_path = "src"
 packages = ["photoranker", "photoranker_models"]
 
 [[tool.mypy.overrides]]
-module = ["cv2", "cv2.*", "skimage", "skimage.*", "torch", "torch.*", "ultralytics", "ultralytics.*"]  # torch и ultralytics — только в среде моделей
+module = ["cv2", "cv2.*", "skimage", "skimage.*", "torch", "torch.*", "ultralytics", "ultralytics.*", "transformers", "transformers.*"]  # torch, ultralytics и transformers — только в среде моделей
 ignore_missing_imports = true

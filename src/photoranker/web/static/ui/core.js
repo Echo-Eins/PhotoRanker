@@ -24,6 +24,42 @@ export function groupBursts(photos, gapSeconds) {
   return groups;
 }
 
+/** Серии по сходству (номер серии считает сервер). Группа — в порядке её первого кадра,
+ *  кадры внутри — как пришли (по времени). Кадры без номера (импортированы после анализа
+ *  или анализ не дошёл) — отдельной группой в конце. */
+export function groupSeries(photos) {
+  const byIndex = new Map();
+  const groups = [];
+  const outside = [];
+  for (const p of photos) {
+    if (p.series === null || p.series === undefined) {
+      outside.push(p);
+      continue;
+    }
+    let g = byIndex.get(p.series);
+    if (!g) {
+      g = { key: `s${p.series}`, title: null, photos: [] };
+      byIndex.set(p.series, g);
+      groups.push(g);
+    }
+    g.photos.push(p);
+  }
+  if (outside.length) groups.push({ key: 'outside', title: 'Вне серий — нужен анализ', photos: outside });
+  return groups;
+}
+
+/** Как группировать: grouping — 'similar' (по сходству; если серий нет — по паузам),
+ *  'gap' (пауза ≤ gap секунд), 'none'. → {kind: 'similar'|'gap'|'none', groups}. */
+export function groupPhotos(photos, { grouping, gap }) {
+  if (grouping === 'none' || !(gap > 0 || grouping === 'similar')) {
+    return { kind: 'none', groups: groupBursts(photos, 0) };
+  }
+  if (grouping === 'similar' && photos.some((p) => p.series !== null && p.series !== undefined)) {
+    return { kind: 'similar', groups: groupSeries(photos) };
+  }
+  return { kind: 'gap', groups: groupBursts(photos, gap > 0 ? gap : 3) };
+}
+
 export const GRADES = ['sharp', 'ok', 'soft'];
 export const GRADE_LIMITS = { sharp: 1.15, ok: 1.4 }; // σ / лучший σ той же цели в серии
 
@@ -86,35 +122,66 @@ export function sortPhotos(photos, sort, grades) {
     .map(([, , p]) => p);
 }
 
-/** Группы, готовые к показу: отфильтрованы, отсортированы, пустые убраны. */
-export function arrange(photos, { gap, sort, filter }) {
-  const groups = groupBursts(photos, gap);
+/** Группы, готовые к показу: отфильтрованы, отсортированы, пустые убраны.
+ *  kind — какая группировка на деле применилась (см. groupPhotos). */
+export function arrange(photos, { grouping = 'gap', gap, sort, filter }) {
+  const { kind, groups } = groupPhotos(photos, { grouping, gap });
   const grades = gradeSharpness(groups);
   const shown = [];
   for (const g of groups) {
     const kept = sortPhotos(g.photos.filter((p) => matches(p, filter, grades)), sort, grades);
     if (kept.length) shown.push({ ...g, photos: kept, total: g.photos.length });
   }
-  return { groups: shown, grades };
+  return { kind, groups: shown, grades };
 }
 
-/** Раскладка виртуальной сетки: строки заголовков групп и строки ячеек с координатами. */
+/** Раскладка виртуальной сетки. Столбцы равные; короткие группы (не длиннее строки)
+ *  укладываются в строку подряд — одиночные серии не съедают по целой строке; группа
+ *  длиннее строки занимает целые строки, следующая начинается с новой. Над строкой, где
+ *  начинается хотя бы одна группа, — полоса заголовков: у каждой группы свой, над её
+ *  ячейками (heads: {group, col, count}). Строка ячеек: start — индекс первой в flat. */
 export function gridLayout(groups, { width, cell, gap, header, showHeaders }) {
   const columns = Math.max(1, Math.floor((width + gap) / (cell + gap)));
-  const rows = [];
+  const lines = [];
   const flat = [];
-  let y = gap;
+  let cur = null;
+  const open = (packable) => { cur = { heads: [], items: [], start: flat.length, packable }; };
+  const flush = () => {
+    if (cur) lines.push(cur);
+    cur = null;
+  };
+  const put = (g, items, head) => {
+    if (head) cur.heads.push({ group: g, col: cur.items.length, count: items.length });
+    cur.items.push(...items);
+    flat.push(...items);
+  };
   for (const g of groups) {
-    if (showHeaders) {
-      rows.push({ kind: 'header', y, h: header, group: g });
+    const n = g.photos.length;
+    if (n <= columns) {
+      if (!cur || !cur.packable || columns - cur.items.length < n) {
+        flush();
+        open(true);
+      }
+      put(g, g.photos, true);
+    } else {
+      flush();
+      for (let i = 0; i < n; i += columns) {
+        open(false);
+        put(g, g.photos.slice(i, i + columns), i === 0);
+        flush();
+      }
+    }
+  }
+  flush();
+  const rows = [];
+  let y = gap;
+  for (const l of lines) {
+    if (showHeaders && l.heads.length) {
+      rows.push({ kind: 'header', y, h: header, heads: l.heads });
       y += header;
     }
-    for (let i = 0; i < g.photos.length; i += columns) {
-      const items = g.photos.slice(i, i + columns);
-      rows.push({ kind: 'cells', y, h: cell, group: g, start: flat.length, items });
-      flat.push(...items);
-      y += cell + gap;
-    }
+    rows.push({ kind: 'cells', y, h: cell, start: l.start, items: l.items });
+    y += cell + gap;
   }
   return { rows, flat, columns, height: y };
 }

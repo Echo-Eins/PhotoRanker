@@ -17,7 +17,6 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import photoranker
@@ -31,6 +30,7 @@ from photoranker.web.session import (
     StaleRevisionError,
     issue_json,
 )
+from photoranker.web.statics import RevalidatedStaticFiles
 
 STATIC = Path(__file__).parent / "static"
 _MEDIA = {ImageFormat.JPEG: "image/jpeg", ImageFormat.PNG: "image/png"}
@@ -53,7 +53,7 @@ def create_app(
     session: LabelingSession, previews: PreviewCache, *, warm_up: bool = True
 ) -> FastAPI:
     app = FastAPI(title="PhotoRanker — разметка", docs_url=None, redoc_url=None, openapi_url=None)
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", RevalidatedStaticFiles(directory=STATIC), name="static")
 
     def photo(index: int) -> Any:
         if not 0 <= index < len(session.photos):

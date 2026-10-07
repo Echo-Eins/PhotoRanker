@@ -61,6 +61,32 @@ FACE_LANDMARKER = Asset(
 )
 FACE_ASSETS: tuple[Asset, ...] = (YUNET, FACE_LANDMARKER)
 
+# Эмбеддер кадров для серий — DINOv2 ViT-B/14 (Meta, Apache-2.0); исполняется в процессе
+# моделей (transformers), здесь — только закреплённые файлы. Папка — веса EmbeddingStage.
+# Базовая, а не малая (ViT-S/14, 88 МБ): на bench/series среднее Pairwise F1 0,83 против
+# 0,79, и порог держится на плато 0,725–0,775, а у малой — острый пик (замер 2026-10-07).
+DINOV2_DIR = "dinov2-base"
+_DINOV2_REV = (
+    "https://huggingface.co/facebook/dinov2-base/resolve/f9e44c814b77203eaa57a6bdbbd535f21ede1415"
+)
+EMBED_ASSETS: tuple[Asset, ...] = tuple(
+    Asset(
+        name=f"{DINOV2_DIR}/{file}",
+        url=f"{_DINOV2_REV}/{file}",
+        sha256=digest,
+        license="Apache-2.0",
+        source="DINOv2 ViT-B/14 (Meta AI): эмбеддинги кадров для серий",
+    )
+    for file, digest in (
+        ("config.json", "f7ff4cfa73d2f70647dbf6950541ad25d73082d54c2e7e9bded160c7656b2a70"),
+        (
+            "preprocessor_config.json",
+            "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+        ),
+        ("model.safetensors", "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841"),
+    )
+)
+
 
 class AssetError(RuntimeError):
     pass
@@ -117,6 +143,7 @@ def fetch(
     models_dir.mkdir(parents=True, exist_ok=True)
     for asset in assets:
         path = asset.path(models_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
         if force or not path.is_file() or sha256_of(path) != asset.sha256:
             log(f"скачиваю {asset.name} ({asset.license}) …")
             part = path.with_name(path.name + ".part")

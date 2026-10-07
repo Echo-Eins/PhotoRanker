@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
-from photoranker.assets import FACE_ASSETS, missing
+from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, missing
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
@@ -58,7 +58,17 @@ def analysis_setup(
             )
         else:
             runtime = ModelRuntime(python=python, models_dir=models_dir, device=device)
+    embed_absent = missing(EMBED_ASSETS, models_dir)
+    if runtime is not None and embed_absent:
+        warnings.append(
+            f"нет эмбеддера кадров в {models_dir} ({embed_absent[0].name.split('/')[0]}): серии "
+            "по сходству не строятся, кадры группируются по паузам; скачать — "
+            "photoranker fetch-models"
+        )
     pipeline = default_pipeline(
-        sharpness_max_megapixels=sharpness_mp, detection=runtime is not None, faces=not absent
+        sharpness_max_megapixels=sharpness_mp,
+        detection=runtime is not None,
+        faces=not absent,
+        embeddings=not embed_absent,
     )
     return AnalysisSetup(pipeline, runtime, tuple(warnings))

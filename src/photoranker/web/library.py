@@ -186,7 +186,7 @@ def keypoints_json(kp: Keypoints) -> dict[str, Any]:
     }
 
 
-def eye_json(side: str, e: EyeObservation, face: Face) -> dict[str, Any]:
+def eye_json(side: str, e: EyeObservation, closed: bool | None) -> dict[str, Any]:
     return {
         "side": side,
         "x": round(e.center.x, 2),
@@ -195,20 +195,22 @@ def eye_json(side: str, e: EyeObservation, face: Face) -> dict[str, Any]:
         "openness": _num(e.openness),
         "aperture": _num(e.aperture),
         "confidence": round(e.confidence, 3),
-        "closed": findings.eye_closed(face, e, RULES),
+        "closed": closed,
     }
 
 
 def face_json(face: Face) -> dict[str, Any]:
+    closed = findings.eye_states(face, RULES)
     eyes = [
-        eye_json(side, e, face)
-        for side, e in (("right", face.eye_right), ("left", face.eye_left))
+        eye_json(side, e, c)
+        for side, e, c in (("right", face.eye_right, closed[0]), ("left", face.eye_left, closed[1]))
         if e is not None
     ]
     return {
         "box": box_json(face.box),
         "score": round(face.score, 3),
         "smile": _num(face.smile),
+        "yaw": None if face.head_pose is None else round(face.head_pose.yaw, 1),
         "eyes": eyes,
         "state": findings.face_eyes_state(face, RULES),
     }
@@ -435,6 +437,7 @@ class Library:
                 "eyeClosedOpenness": RULES.eye_closed_openness,
                 "eyeClosedAperture": RULES.eye_closed_aperture,
                 "eyeMinFace": RULES.eye_min_face,
+                "eyeProfileYaw": RULES.eye_profile_yaw,
                 "motionRatio": RULES.motion_ratio,
             },
         }

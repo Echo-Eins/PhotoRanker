@@ -55,6 +55,11 @@ class FindingParams:
     # 500 px у лиц 40–50 px открытые глаза выходили «закрытыми» (те же лица на 3840 px —
     # моргание 0,2), в толпе Open Images у лиц 47–64 px просвет доходит до невозможных 0,7.
     eye_min_face: float = 60.0
+    # В профиль дальний глаз за переносицей, и сетка его додумывает: у всех 5 лиц Open
+    # Images с рысканием 47–71° (относительно луча на голову) просвет дальнего глаза —
+    # невозможные 0,47–0,73. Судим по ближнему. Наклон головы читающих не выделяет: у них
+    # тангаж −8…−10°, у смотрящих в камеру с открытыми глазами бывает −11…−19°.
+    eye_profile_yaw: float = 45.0
     # Опора: краевых точек в круге глаза — у лица ~120 px их 2–12, не мерится.
     min_eye_support: float = 20.0
     min_target_support: float = 10.0
@@ -109,15 +114,37 @@ def eye_closed(face: Face, e: EyeObservation, p: FindingParams) -> bool | None:
     return e.openness < limit and e.aperture < p.eye_closed_aperture
 
 
+def near_side(face: Face, p: FindingParams) -> Literal["right", "left"] | None:
+    """В профиль — ближний к камере глаз (нос к правому краю кадра — ближе правый глаз
+    самого человека); не в профиль — None: видны оба."""
+    pose = face.head_pose
+    if pose is None or abs(pose.yaw) < p.eye_profile_yaw:
+        return None
+    return "right" if pose.yaw > 0 else "left"
+
+
+def eye_states(face: Face, p: FindingParams) -> tuple[bool | None, bool | None]:
+    """Закрыт ли (правый, левый) глаз самого человека; None — не мерился, не оценить или
+    дальний глаз в профиль."""
+    near = near_side(face, p)
+
+    def one(e: EyeObservation | None, side: str) -> bool | None:
+        return None if e is None or near not in (None, side) else eye_closed(face, e, p)
+
+    return one(face.eye_right, "right"), one(face.eye_left, "left")
+
+
 type EyesState = Literal["open", "closed", "unknown"]
 
 
 def face_eyes_state(face: Face, p: FindingParams) -> EyesState:
-    """open / closed (подмигивание тоже) / unknown."""
-    states = [eye_closed(face, e, p) for e in (face.eye_right, face.eye_left) if e is not None]
+    """open / closed (подмигивание тоже) / unknown. Открыты — если оценены оба глаза, а в
+    профиль — ближний."""
+    states = eye_states(face, p)
     if any(s is True for s in states):
         return "closed"
-    if len(states) == 2 and all(s is False for s in states):
+    judged = [s for s in states if s is not None]
+    if len(judged) == (2 if near_side(face, p) is None else 1):
         return "open"
     return "unknown"
 

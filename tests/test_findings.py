@@ -11,6 +11,7 @@ from photoranker.analysis.findings import (
     FrameFacts,
     Motion,
     eye_closed,
+    eye_states,
     face_eyes_state,
     findings,
     frame_facts,
@@ -30,6 +31,7 @@ from photoranker.domain.subjects import (
     EyeObservation,
     Face,
     FocusTarget,
+    HeadPose,
     KeypointRole,
     Keypoints,
     Subject,
@@ -116,6 +118,23 @@ def test_smile_squint_and_small_faces() -> None:
     assert face_eyes_state(f(0.15, smile=0.87), P) == "closed"  # моргнул, улыбаясь
     assert face_eyes_state(f(0.15, size=50, smile=0.0), P) == "unknown"
     assert face_eyes_state(f(0.15, size=P.eye_min_face, smile=0.0), P) == "closed"
+
+
+def test_profile_judged_by_near_eye() -> None:
+    """В профиль дальний глаз сетка додумывает (просвет 0,5–0,7) — судим по ближнему: нос к
+    правому краю кадра — ближе правый глаз самого человека."""
+    shut, wild = eye(0.34, 0.13), eye(0.9, 0.6)
+
+    def f(yaw: float, right: EyeObservation, left: EyeObservation) -> Face:
+        return Face(Box(0, 0, 150, 150), 0.9, None, eye_left=left, eye_right=right,
+                    head_pose=HeadPose(yaw, -10.0, 0.0))  # fmt: skip
+
+    assert face_eyes_state(f(69.0, shut, wild), P) == "closed"  # поцелуй в профиль
+    assert face_eyes_state(f(-69.0, wild, shut), P) == "closed"  # зеркально
+    assert face_eyes_state(f(69.0, eye(0.9, 0.3), shut), P) == "open"  # дальний не в счёт
+    assert eye_states(f(69.0, eye(0.9, 0.3), shut), P) == (False, None)
+    assert face_eyes_state(f(30.0, eye(0.9, 0.3), shut), P) == "closed"  # не профиль — оба
+    assert face_eyes_state(f(P.eye_profile_yaw, eye(0.9, 0.3), shut), P) == "open"
 
 
 def test_main_target_rules() -> None:

@@ -102,6 +102,13 @@ def test_rotated_frame_gives_same_face(
         assert (t.center.x, t.center.y) == pytest.approx(expected, abs=1.5)
         assert measured(t)[0] == pytest.approx(measured(b)[0], abs=0.08)
         assert measured(t)[1] == pytest.approx(measured(b)[1], abs=0.04)
+    # поза головы: рыскание и тангаж — те же, крен — плюс поворот кадра
+    pb = only_face(results, "astronaut_None.jpg").head_pose
+    pt = only_face(results, f"astronaut_{orientation}.jpg").head_pose
+    assert pb is not None and pt is not None
+    turn = 90.0 if orientation == 6 else 180.0
+    assert (pt.yaw, pt.pitch) == (pytest.approx(pb.yaw, abs=3), pytest.approx(pb.pitch, abs=3))
+    assert (pt.roll - pb.roll - turn + 180) % 360 - 180 == pytest.approx(0, abs=3)
 
 
 def test_closed_eyes(results: dict[str, tuple[Faces, int, int]]) -> None:
@@ -121,6 +128,7 @@ def test_upside_down_face(results: dict[str, tuple[Faces, int, int]]) -> None:
     assert mouth is not None and mouth.y < min(right.center.y, left.center.y)  # рот выше глаз
     for e in (right, left):
         assert e.confidence > 0.99 and measured(e)[1] < 0.12  # просвет (0,07–0,09)
+    assert face.head_pose is not None and abs(face.head_pose.roll) > 160  # (−173°)
 
 
 def test_wink(results: dict[str, tuple[Faces, int, int]]) -> None:

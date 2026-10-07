@@ -12,16 +12,19 @@ from photoranker.analysis.facemesh import (
     EYE_LEFT,
     EYE_RIGHT,
     MESH_POINTS,
+    NOSE_TIP,
+    POSE_MODEL,
     ROI_SCALE,
     Roi,
     apply,
     crop_roi,
     eye_aperture,
+    head_pose,
     roi_affine,
     roi_from_landmarks,
 )
 from photoranker.assets import Asset, AssetError, fetch, missing, verify
-from photoranker.domain.geometry import Point
+from photoranker.domain.geometry import Point, Size
 
 
 def blob(shape: tuple[int, int], at: tuple[float, float], sigma: float) -> np.ndarray:
@@ -99,6 +102,61 @@ def remote(tmp_path: Path, name: str, data: bytes, **kw: object) -> Asset:
     src.write_bytes(data)
     sha = kw.pop("sha256", hashlib.sha256(data).hexdigest())
     return Asset(name, src.as_uri(), str(sha), "MIT", "тест", **kw)  # type: ignore[arg-type]
+
+
+def posed_face(
+    yaw: float, pitch: float, roll: float, frame: Size, at: tuple[float, float, float] = (0, 0, 60)
+) -> np.ndarray:
+    """Точки канонической модели, повёрнутой на заданные углы (соглашение head_pose) и
+    поставленной в точку at (см, оси камеры), для камеры с фокусным расстоянием — длинная
+    сторона кадра и главной точкой в центре кадра."""
+    a, b, c = (math.radians(v) for v in (-pitch, -yaw, roll))
+    rx = np.array([[1, 0, 0], [0, math.cos(a), -math.sin(a)], [0, math.sin(a), math.cos(a)]])
+    ry = np.array([[math.cos(b), 0, math.sin(b)], [0, 1, 0], [-math.sin(b), 0, math.cos(b)]])
+    rz = np.array([[math.cos(c), -math.sin(c), 0], [math.sin(c), math.cos(c), 0], [0, 0, 1]])
+    ids = list(POSE_MODEL)
+    model = np.array([POSE_MODEL[i] for i in ids]) * (1.0, -1.0, -1.0)
+    cam = model @ (rz @ ry @ rx).T + at
+    f = max(frame.width, frame.height)
+    xy = np.zeros((MESH_POINTS, 2))
+    xy[ids] = f * cam[:, :2] / cam[:, 2:] + (frame.width / 2, frame.height / 2)
+    return xy
+
+
+@pytest.mark.parametrize(
+    ("yaw", "pitch", "roll"),
+    [(0, 0, 0), (30, 0, 0), (0, -35, 0), (0, 20, 0), (-25, 10, 15), (10, -30, 180)],
+)
+def test_head_pose_recovers_rotation(yaw: float, pitch: float, roll: float) -> None:
+    frame = Size(4000, 3000)
+    pose = head_pose(posed_face(yaw, pitch, roll, frame), frame)
+    assert (pose.yaw, pose.pitch) == (pytest.approx(yaw, abs=0.5), pytest.approx(pitch, abs=0.5))
+    assert (pose.roll - roll + 180) % 360 - 180 == pytest.approx(0, abs=0.5)
+
+
+def test_head_pose_relative_to_line_of_sight() -> None:
+    """Человек у края кадра смотрит в камеру: относительно оси камеры голова повёрнута на
+    угол луча (~22°), относительно луча — нет. Видимость дальнего глаза зависит от второго."""
+    frame = Size(4000, 3000)
+    x, y, z = 24.0, -9.0, 60.0
+    toward = math.degrees(math.atan2(x, z))  # нос — на камеру: к левому краю кадра
+    tilt = math.degrees(math.atan2(-y, math.hypot(x, z)))
+    pose = head_pose(posed_face(-toward, -tilt, 0, frame, (x, y, z)), frame)
+    assert abs(toward) > 20
+    assert (pose.yaw, pose.pitch) == (pytest.approx(0, abs=1.5), pytest.approx(0, abs=1.5))
+
+
+def test_head_pose_signs_in_frame() -> None:
+    """Знаки — в осях кадра, проверка без формул поворота: голова опущена — кончик носа ниже
+    уголков глаз, чем анфас; рыскание > 0 — нос правее середины глаз."""
+    frame = Size(4000, 3000)
+
+    def nose_offset(xy: np.ndarray) -> np.ndarray:
+        return xy[NOSE_TIP] - (xy[33] + xy[263]) / 2
+
+    front = nose_offset(posed_face(0, 0, 0, frame))
+    assert nose_offset(posed_face(0, -30, 0, frame))[1] > front[1] + 20
+    assert nose_offset(posed_face(30, 0, 0, frame))[0] > front[0] + 20
 
 
 def test_fetch_verifies_and_extracts(tmp_path: Path) -> None:

@@ -366,7 +366,7 @@ function panelHtml(p, d, st) {
     const states = { open: 'открыты', closed: 'закрыты?', unknown: 'не оценить' };
     parts.push(`<section><h3>Глаза <span class="faint">· предварительно</span></h3>${d.faces.map((f, i) => `
       <div class="face-row"><span>лицо ${i + 1}</span><span class="state ${f.state}">${states[f.state]}</span>
-      <span class="muted">${f.eyes.map((e) => `${e.side === 'right' ? 'пр.' : 'лев.'} ${e.openness === null ? '—' : formatNumber(e.openness)}/${e.aperture === null ? '—' : formatNumber(e.aperture)}`).join(' · ')}${f.smile === null ? '' : ` · улыбка ${formatNumber(f.smile)}`}</span></div>`).join('')}
+      <span class="muted">${f.eyes.map((e) => `${e.side === 'right' ? 'пр.' : 'лев.'} ${e.openness === null ? '—' : formatNumber(e.openness)}/${e.aperture === null ? '—' : formatNumber(e.aperture)}`).join(' · ')}${f.smile === null ? '' : ` · улыбка ${formatNumber(f.smile)}`}${f.yaw !== null && Math.abs(f.yaw) >= st.thresholds.eyeProfileYaw ? ` · в профиль (${formatNumber(Math.abs(f.yaw), 0)}°) — по ближнему глазу` : ''}</span></div>`).join('')}
       <p class="note">открытость (модель) / просвет век; закрытым считается глаз, у которого низки обе меры, а при улыбке — только явное моргание (прищур от улыбки — норма). У лиц мельче ${st.thresholds.eyeMinFace} px глаза не оцениваются.</p></section>`);
   }
   if (d.targets.length) {

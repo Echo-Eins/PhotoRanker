@@ -57,6 +57,7 @@ from photoranker.analysis.facemesh import (
     crop_roi,
     eye_aperture,
     eye_width,
+    head_pose,
     roi_from_landmarks,
 )
 from photoranker.analysis.multiscale import Candidate, merge_multiscale, model_size
@@ -211,7 +212,7 @@ def detector_face(det: FaceDetection) -> Face:
 @dataclass(frozen=True)
 class FaceStage(PhotoStage[Faces]):
     implementation: ClassVar[str] = "faces.yunet-facemesh"
-    version: ClassVar[int] = 2  # 2: улыбка (Blendshape)
+    version: ClassVar[int] = 3  # 2: улыбка (Blendshape); 3: поза головы
     provides: ClassVar[Role[Any]] = FACES
 
     scales: tuple[int, ...] = (640, 1280)
@@ -322,5 +323,6 @@ class FaceStage(PhotoStage[Faces]):
             landmarks,
             eye_left=mesh_eye(xy, EYE_LEFT, ex.blink_left, mesh.presence),
             eye_right=mesh_eye(xy, EYE_RIGHT, ex.blink_right, mesh.presence),
+            head_pose=head_pose(xy, Size(rgb.shape[1], rgb.shape[0])),
             smile=ex.smile,
         )

@@ -24,6 +24,7 @@ import numpy as np
 import numpy.typing as npt
 
 from photoranker.domain.geometry import Point, Size
+from photoranker.domain.subjects import HeadPose
 from photoranker.imaging.decode import RGB8, resize_area
 
 MESH_POINTS = 478
@@ -33,6 +34,33 @@ IRIS_RIGHT, IRIS_LEFT = 468, 473
 NOSE_TIP = 1
 MOUTH_RIGHT, MOUTH_LEFT = 61, 291
 ROLL_LINE = (33, 263)  # по ним MediaPipe выравнивает лицо
+
+
+# Жёсткие точки канонической модели лица MediaPipe (face_geometry/data/canonical_face_model.obj,
+# Apache-2.0; сантиметры, y вверх, z к зрителю): лоб, переносица, нос, уголки глаз, скулы.
+# Рта и подбородка нет: смех и речь двигают челюсть, и наклон головы «уезжал» бы.
+POSE_MODEL: dict[int, tuple[float, float, float]] = {
+    10: (0.0, 8.261778, 4.481535),
+    151: (0.0, 6.54539, 5.027311),
+    9: (0.0, 4.885979, 5.385258),
+    168: (0.0, 3.271027, 5.236015),
+    6: (0.0, 2.473255, 5.788627),
+    197: (0.0, 1.728369, 6.31675),
+    195: (0.0, 1.059413, 6.774605),
+    5: (0.0, 0.365669, 7.24287),
+    4: (0.0, -0.46317, 7.58658),
+    1: (0.0, -1.126865, 7.475604),
+    33: (-4.445859, 2.663991, 3.173422),
+    133: (-1.856432, 2.585245, 3.757904),
+    362: (1.856432, 2.585245, 3.757904),
+    263: (4.445859, 2.663991, 3.173422),
+    234: (-7.664182, 0.673132, -2.435867),
+    454: (7.664182, 0.673132, -2.435867),
+    127: (-7.743095, 2.364999, -2.005167),
+    356: (7.743095, 2.364999, -2.005167),
+    98: (-1.405627, -1.714196, 5.241087),
+    327: (1.405627, -1.714196, 5.241087),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,3 +183,33 @@ def eye_aperture(xy: npt.ArrayLike, eye: EyeIndices) -> float:
     gaps = [float(np.linalg.norm(pts[u] - pts[d])) for u, d in eye.lids]
     width = eye_width(pts, eye)
     return 0.0 if width == 0 else sum(gaps) / (2 * width)
+
+
+def head_pose(xy: npt.ArrayLike, frame: Size) -> HeadPose:
+    """Поворот головы по точкам сетки: solvePnP канонической модели, фокусное расстояние —
+    длинная сторона кадра (угол зрения ~53°; на углы поворота он влияет слабо).
+
+    Углы — относительно луча из камеры на голову, а не оси камеры: у человека у края кадра,
+    который смотрит в камеру, рыскание и тангаж ≈ 0, а видимость дальнего глаза зависит
+    именно от этого угла. В градусах и в осях кадра:
+    рыскание > 0 — нос к правому краю кадра, тангаж > 0 — нос вверх (< 0 — голова
+    опущена), крен > 0 — по часовой стрелке. Разложение R = Rz(крен)·Ry(рыскание)·Rx(тангаж):
+    кивок — вокруг оси самой головы, поэтому у лица вверх ногами (крен 180°) тангаж
+    по-прежнему «к груди или от неё»."""
+    pts = np.asarray(xy, np.float64).reshape(-1, 2)
+    ids = list(POSE_MODEL)
+    image = pts[ids]
+    model = np.array([POSE_MODEL[i] for i in ids]) * (1.0, -1.0, -1.0)  # оси камеры OpenCV
+    f = float(max(frame.width, frame.height))
+    camera = np.array([[f, 0.0, frame.width / 2], [0.0, f, frame.height / 2], [0.0, 0.0, 1.0]])
+    _, rvec, tvec = cv2.solvePnP(model, image, camera, None, flags=cv2.SOLVEPNP_SQPNP)
+    r, _ = cv2.Rodrigues(rvec)
+    # оси луча: z — из камеры на голову, x — горизонталь кадра (без крена)
+    z = np.asarray(tvec, np.float64).reshape(3) / float(np.linalg.norm(tvec))
+    x = np.cross((0.0, 1.0, 0.0), z)
+    x /= float(np.linalg.norm(x))
+    r = np.vstack([x, np.cross(z, x), z]) @ r
+    pitch = math.degrees(math.atan2(r[2, 1], r[2, 2]))
+    yaw = math.degrees(math.asin(float(np.clip(-r[2, 0], -1.0, 1.0))))
+    roll = math.degrees(math.atan2(r[1, 0], r[0, 0]))
+    return HeadPose(yaw=-yaw, pitch=-pitch, roll=roll)

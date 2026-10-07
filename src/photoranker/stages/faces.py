@@ -50,6 +50,7 @@ from photoranker.analysis.facemesh import (
     MOUTH_RIGHT,
     NOSE_TIP,
     ROI_SCALE,
+    SMILE,
     EyeIndices,
     Roi,
     apply,
@@ -139,12 +140,22 @@ class FaceModels:
         xy = apply(affine, np.asarray(landmarks).reshape(MESH_POINTS, 3)[:, :2])
         return MeshResult(xy, float(np.asarray(presence).reshape(-1)[0]))
 
-    def blink(self, xy: npt.NDArray[np.float64]) -> tuple[float, float]:
-        """Моргание (правый, левый глаз самого человека), 0..1."""
+    def expression(self, xy: npt.NDArray[np.float64]) -> Expression:
+        """Моргание каждого глаза самого человека и улыбка (среднее углов рта), всё 0..1."""
         self._blend.setInput(xy[list(BLENDSHAPE_SUBSET)].astype(np.float32)[None])
-        scores = np.asarray(self._blend.forward()).reshape(-1)
-        right, left = (float(np.clip(scores[i], 0.0, 1.0)) for i in (BLINK_RIGHT, BLINK_LEFT))
-        return right, left
+        scores = np.clip(np.asarray(self._blend.forward()).reshape(-1), 0.0, 1.0)
+        return Expression(
+            blink_right=float(scores[BLINK_RIGHT]),
+            blink_left=float(scores[BLINK_LEFT]),
+            smile=float(scores[list(SMILE)].mean()),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Expression:
+    blink_right: float
+    blink_left: float
+    smile: float
 
 
 _MODELS: dict[Path, FaceModels] = {}
@@ -200,7 +211,7 @@ def detector_face(det: FaceDetection) -> Face:
 @dataclass(frozen=True)
 class FaceStage(PhotoStage[Faces]):
     implementation: ClassVar[str] = "faces.yunet-facemesh"
-    version: ClassVar[int] = 1
+    version: ClassVar[int] = 2  # 2: улыбка (Blendshape)
     provides: ClassVar[Role[Any]] = FACES
 
     scales: tuple[int, ...] = (640, 1280)
@@ -299,7 +310,7 @@ class FaceStage(PhotoStage[Faces]):
         mesh = self._mesh(models, rgb, roi)
         if mesh is None or (mesh.logit < self.sure_logit and det.score < self.backed_score):
             return detector_face(det) if det.score >= self.confirmed_score else None
-        blink_right, blink_left = models.blink(mesh.xy)
+        ex = models.expression(mesh.xy)
         xy = mesh.xy
         points = xy[[EYE_RIGHT.iris, EYE_LEFT.iris, NOSE_TIP, MOUTH_RIGHT, MOUTH_LEFT]]
         landmarks = Keypoints(
@@ -309,6 +320,7 @@ class FaceStage(PhotoStage[Faces]):
             det.box,
             det.score,
             landmarks,
-            eye_left=mesh_eye(xy, EYE_LEFT, blink_left, mesh.presence),
-            eye_right=mesh_eye(xy, EYE_RIGHT, blink_right, mesh.presence),
+            eye_left=mesh_eye(xy, EYE_LEFT, ex.blink_left, mesh.presence),
+            eye_right=mesh_eye(xy, EYE_RIGHT, ex.blink_right, mesh.presence),
+            smile=ex.smile,
         )

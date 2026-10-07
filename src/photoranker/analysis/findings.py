@@ -44,6 +44,17 @@ class FindingParams:
     # Закрыт глаз, у которого низки обе меры.
     eye_closed_openness: float = 0.6
     eye_closed_aperture: float = 0.15
+    # Прищур от улыбки — норма (LABELING v1.1). Замер 2026-10-08 (Open Images, метки Smile и
+    # Laugh, 39 лиц; Apolda-15 на 3840 px): у улыбающихся (улыбка ≥ 0,5) с опущенными веками
+    # и взглядом вниз моргание до 0,66 при просвете 0,03–0,09 — по двум мерам «закрыты»;
+    # у закрытого глаза анфас — 0,84–0,86. При улыбке закрыт только глаз с морганием
+    # ≥ smile_blink. Прищур модели (eyeSquint) не различает: у закрытых он тот же 0,5–0,7.
+    smile_min: float = 0.5
+    smile_blink: float = 0.75
+    # Глаза лица мельче (px высоты рамки в каноническом кадре) не оцениваются: на превью
+    # 500 px у лиц 40–50 px открытые глаза выходили «закрытыми» (те же лица на 3840 px —
+    # моргание 0,2), в толпе Open Images у лиц 47–64 px просвет доходит до невозможных 0,7.
+    eye_min_face: float = 60.0
     # Опора: краевых точек в круге глаза — у лица ~120 px их 2–12, не мерится.
     min_eye_support: float = 20.0
     min_target_support: float = 10.0
@@ -85,11 +96,17 @@ class Motion:
         return math.degrees(self.angle)
 
 
-def eye_closed(e: EyeObservation, p: FindingParams) -> bool | None:
-    """Закрыт, если низки и оценка модели, и просвет век. None — не мерился."""
-    if e.openness is None or e.aperture is None:
+def smiling(face: Face, p: FindingParams) -> bool:
+    return face.smile is not None and face.smile >= p.smile_min
+
+
+def eye_closed(face: Face, e: EyeObservation, p: FindingParams) -> bool | None:
+    """Глаз лица закрыт, если низки и оценка модели, и просвет век; у улыбающегося — только
+    при явном моргании. None — не мерился или лицо слишком мелкое, чтобы судить."""
+    if e.openness is None or e.aperture is None or face.box.height < p.eye_min_face:
         return None
-    return e.openness < p.eye_closed_openness and e.aperture < p.eye_closed_aperture
+    limit = 1.0 - p.smile_blink if smiling(face, p) else p.eye_closed_openness
+    return e.openness < limit and e.aperture < p.eye_closed_aperture
 
 
 type EyesState = Literal["open", "closed", "unknown"]
@@ -97,7 +114,7 @@ type EyesState = Literal["open", "closed", "unknown"]
 
 def face_eyes_state(face: Face, p: FindingParams) -> EyesState:
     """open / closed (подмигивание тоже) / unknown."""
-    states = [eye_closed(e, p) for e in (face.eye_right, face.eye_left) if e is not None]
+    states = [eye_closed(face, e, p) for e in (face.eye_right, face.eye_left) if e is not None]
     if any(s is True for s in states):
         return "closed"
     if len(states) == 2 and all(s is False for s in states):

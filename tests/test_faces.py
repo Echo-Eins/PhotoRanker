@@ -23,7 +23,7 @@ from photoranker.analysis.facemesh import (
 from photoranker.cli import main
 from photoranker.domain.geometry import Size
 from photoranker.domain.subjects import FACE5, Faces, KeypointRole
-from photoranker.stages.faces import FaceStage, MeshResult
+from photoranker.stages.faces import Expression, FaceStage, MeshResult
 from tests.conftest import real_rgb, write_jpeg
 
 FRAME = Size(2400, 1600)
@@ -112,8 +112,9 @@ class FakeFaceModels:
         roll = f.roll if abs(d_angle) < math.pi / 4 else roi.angle
         return MeshResult(f.points(roll, center), logit)
 
-    def blink(self, xy: np.ndarray) -> tuple[float, float]:
-        return self._nearest(tuple(xy[NOSE_TIP])).blink
+    def expression(self, xy: np.ndarray) -> Expression:
+        right, left = self._nearest(tuple(xy[NOSE_TIP])).blink
+        return Expression(right, left, 0.1)
 
 
 @dataclass
@@ -153,6 +154,7 @@ def test_upright_face(monkeypatch: pytest.MonkeyPatch) -> None:
         tuple(expected_points(truth)[0]), abs=1
     )
     assert right.openness == pytest.approx(0.9) and left.openness == pytest.approx(0.3)
+    assert face.smile == pytest.approx(0.1)
     assert right.confidence > 0.99 and right.aperture == pytest.approx(0.3, abs=1e-6)
     assert right.radius == pytest.approx(0.1 * 300, rel=1e-3)  # половина ширины глаза
     # уверенный первый проход: остальные повороты не пробуются (ранний выход + проверка

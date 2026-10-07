@@ -86,17 +86,36 @@ def person(index: int, prominence: float, f: Face | None = None, keypoints: Keyp
 
 
 def test_eye_state_rules() -> None:
-    assert eye_closed(eye(0.4, 0.05), P) is True
-    assert eye_closed(eye(0.4, 0.25), P) is False  # просвет большой — не закрыт
-    assert eye_closed(eye(0.9, 0.05), P) is False  # модель уверена, что открыт
-    assert eye_closed(eye(None, None), P) is None
+    def f(
+        r: EyeObservation, left: EyeObservation, *, size: float = 200, smile: float | None = None
+    ) -> Face:
+        return Face(Box(0, 0, size, size), 0.9, None, eye_left=left, eye_right=r, smile=smile)
 
-    def f(r: EyeObservation, left: EyeObservation) -> Face:
-        return Face(Box(0, 0, 10, 10), 0.9, None, eye_left=left, eye_right=r)
-
+    big = f(eye(0.9, 0.3), eye(0.9, 0.3))
+    assert eye_closed(big, eye(0.4, 0.05), P) is True
+    assert eye_closed(big, eye(0.4, 0.25), P) is False  # просвет большой — не закрыт
+    assert eye_closed(big, eye(0.9, 0.05), P) is False  # модель уверена, что открыт
+    assert eye_closed(big, eye(None, None), P) is None
     assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05)), P) == "closed"  # подмигивание
     assert face_eyes_state(f(eye(0.9, 0.3), eye(0.9, 0.3)), P) == "open"
     assert face_eyes_state(f(eye(0.9, 0.3), eye(None, None)), P) == "unknown"
+
+
+def test_smile_squint_and_small_faces() -> None:
+    """Прищур от улыбки — норма: у улыбающегося веки опущены (моргание до 0,66), закрыт только
+    глаз с явным морганием; без улыбки те же меры — «закрыт». Лицо мельче 60 px — глаза не
+    оцениваются: на превью сетка «закрывает» открытые глаза."""
+
+    def f(openness: float, *, size: float = 244, smile: float | None) -> Face:
+        e = eye(openness, 0.06)
+        return Face(Box(0, 0, size, size), 0.9, None, eye_left=e, eye_right=e, smile=smile)
+
+    assert face_eyes_state(f(0.34, smile=0.87), P) == "open"  # Apolda-15 на 3840 px
+    assert face_eyes_state(f(0.34, smile=0.1), P) == "closed"
+    assert face_eyes_state(f(0.34, smile=None), P) == "closed"  # улыбка не мерилась
+    assert face_eyes_state(f(0.15, smile=0.87), P) == "closed"  # моргнул, улыбаясь
+    assert face_eyes_state(f(0.15, size=50, smile=0.0), P) == "unknown"
+    assert face_eyes_state(f(0.15, size=P.eye_min_face, smile=0.0), P) == "closed"
 
 
 def test_main_target_rules() -> None:

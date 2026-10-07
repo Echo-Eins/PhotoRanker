@@ -288,6 +288,7 @@ class Face:
     eye_left: EyeObservation | None  # левый глаз самого человека
     eye_right: EyeObservation | None
     head_pose: HeadPose | None = None
+    smile: float | None = None  # улыбка (Blendshape, 0..1): прищур от улыбки — норма
 
     def __post_init__(self) -> None:
         _check_unit("score", self.score)

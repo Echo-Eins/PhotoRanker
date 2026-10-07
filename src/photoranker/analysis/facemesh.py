@@ -70,6 +70,7 @@ BLENDSHAPE_NAMES = (
 )  # fmt: skip
 BLINK_RIGHT = BLENDSHAPE_NAMES.index("eyeBlinkRight")
 BLINK_LEFT = BLENDSHAPE_NAMES.index("eyeBlinkLeft")
+SMILE = (BLENDSHAPE_NAMES.index("mouthSmileLeft"), BLENDSHAPE_NAMES.index("mouthSmileRight"))
 
 Affine = npt.NDArray[np.float64]  # (2, 3): непрерывные координаты кропа → кадра
 

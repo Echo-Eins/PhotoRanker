@@ -21,6 +21,10 @@
 обрезан прохожий или край толпы), не меньше min_face высоты кадра (люди в парке, зал
 вдали) и не меньше group_relative от самого крупного такого лица (стоящие поодаль). Затылки
 на переднем плане и люди без лица в группу не входят: по ним о составе не судить.
+Прохожий (LABELING.md v1.1) — идёт мимо: корпус развёрнут по ходу движения, а не к камере,
+даже если он повернул голову в камеру. Его выдаёт ширина плеч: у стоящего к камере плечи
+широко, у развёрнутого боком почти сходятся. Сторону (лицом или спиной) не берём — модель
+позы путает левое и правое у людей спиной к камере. Плеч не видно — человек в группе.
 
 Состав сменился (composition_changed), если член группы одного кадра не нашёлся в другом:
 ни его лица, ни рамки человека там, куда он переносится, — или это место за краем кадра
@@ -37,7 +41,7 @@ from dataclasses import dataclass
 
 from photoranker.analysis.subjects import greedy
 from photoranker.domain.geometry import Box, Point, Size
-from photoranker.domain.subjects import SubjectCategory, Subjects
+from photoranker.domain.subjects import KeypointRole, Subject, SubjectCategory, Subjects
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,12 +56,18 @@ class PeopleParams:
     min_face: float = 0.04  # член группы: лицо не меньше этой доли высоты кадра
     group_relative: float = 0.5  # …и не меньше этой доли самого крупного лица группы
     edge: float = 0.005  # лицо ближе к краю кадра (доли высоты) — обрезано
+    # Прохожий: плечи уже sideways высот лица — корпус боком. Замер 2026-10-08 (NRW): у
+    # стоящих к камере, кто входил в кадр или выходил из него, — 1,3–2,2, у членов групп в
+    # профиль — 0,1–0,9.
+    sideways: float = 1.0
+    shoulder_confidence: float = 0.5  # точки плеч позы — не ниже такой уверенности
 
 
 @dataclass(frozen=True, slots=True)
 class Person:
     box: Box  # тело (или лицо, если человек найден только по лицу); доли высоты кадра
     face: Box | None
+    shoulders: float | None = None  # расстояние между плечами по горизонтали; None — не видны
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,15 +83,22 @@ class FramePeople:
         }
 
 
-def frame_people(subjects: Subjects, size: Size) -> FramePeople:
+def frame_people(subjects: Subjects, size: Size, p: PeopleParams) -> FramePeople:
     """Люди кадра в долях высоты канонического кадра."""
     k = 1.0 / size.height
 
     def norm(b: Box) -> Box:
         return Box(b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k)
 
+    def shoulders(s: Subject) -> float | None:
+        if s.keypoints is None:
+            return None
+        left = s.keypoints.get(KeypointRole.SHOULDER_LEFT, p.shoulder_confidence)
+        right = s.keypoints.get(KeypointRole.SHOULDER_RIGHT, p.shoulder_confidence)
+        return None if left is None or right is None else abs(left.x - right.x) * k
+
     people = tuple(
-        Person(norm(s.box), None if s.face is None else norm(s.face.box))
+        Person(norm(s.box), None if s.face is None else norm(s.face.box), shoulders(s))
         for s in subjects.items
         if s.category is SubjectCategory.PERSON
     )
@@ -148,8 +165,14 @@ def align(a: FramePeople, b: FramePeople, p: PeopleParams) -> Alignment | None:
     return Alignment(scale, dx, dy, tuple(pairs))
 
 
+def sideways(person: Person, face: Box, p: PeopleParams) -> bool:
+    """Корпус развёрнут боком (прохожий): плечи уже sideways высот лица."""
+    return person.shoulders is not None and person.shoulders < p.sideways * face.height
+
+
 def group(f: FramePeople, p: PeopleParams) -> list[int]:
-    """Члены группы: лицо целиком в кадре, не мельче min_face и group_relative от крупнейшего."""
+    """Члены группы: лицо целиком в кадре, не мельче min_face и group_relative от крупнейшего,
+    корпус не боком."""
     inside = {
         i: face
         for i, face in f.faces.items()
@@ -158,6 +181,7 @@ def group(f: FramePeople, p: PeopleParams) -> list[int]:
         and face.x1 < f.aspect - p.edge
         and face.y1 < 1 - p.edge
         and face.height >= p.min_face
+        and not sideways(f.people[i], face, p)
     }
     if not inside:
         return []

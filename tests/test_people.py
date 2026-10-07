@@ -3,6 +3,7 @@
 
 import math
 
+import numpy as np
 import pytest
 
 from photoranker.analysis.people import (
@@ -16,18 +17,29 @@ from photoranker.analysis.people import (
     scale_changed,
 )
 from photoranker.domain.geometry import Box, Size
-from photoranker.domain.subjects import Face, Subject, SubjectCategory, Subjects
+from photoranker.domain.subjects import (
+    COCO17,
+    Face,
+    KeypointRole,
+    Keypoints,
+    Subject,
+    SubjectCategory,
+    Subjects,
+)
 
 P = PeopleParams()
 
 
-def person(cx: float, cy: float, face: float | None, body: float = 3.0) -> Person:
+def person(
+    cx: float, cy: float, face: float | None, body: float = 3.0, shoulders: float | None = 2.0
+) -> Person:
     """Человек с лицом высоты face (центр лица — cx, cy) и телом в body высот лица ниже;
-    face=None — лица не видно (отвернулся), рамка тела та же."""
+    face=None — лица не видно (отвернулся), рамка тела та же; shoulders — плечи в высотах
+    лица (2 — стоит к камере, меньше 1 — боком), None — плеч не видно."""
     h = face if face is not None else 0.1
     box = Box(cx - h, cy - h / 2, cx + h, min(1.0, cy + body * h))
     face_box = None if face is None else Box(cx - h / 2, cy - h / 2, cx + h / 2, cy + h / 2)
-    return Person(box, face_box)
+    return Person(box, face_box, None if shoulders is None else shoulders * h)
 
 
 def frame(*people: Person, aspect: float = 1.5) -> FramePeople:
@@ -50,16 +62,29 @@ TRIO = frame(person(0.4, 0.3, 0.12), person(0.75, 0.32, 0.11), person(1.1, 0.3, 
 
 def test_frame_people_in_frame_heights() -> None:
     face = Face(Box(400, 100, 600, 350), 0.9, None, None, None)
+    xy = np.zeros((17, 2), np.float32)
+    conf = np.zeros(17, np.float32)
+    for role, x, c in (
+        (KeypointRole.SHOULDER_LEFT, 650, 0.9),
+        (KeypointRole.SHOULDER_RIGHT, 350, 0.8),
+    ):
+        i = COCO17.index(role)
+        assert i is not None
+        xy[i], conf[i] = (x, 400), c
+    pose = Keypoints(COCO17, xy, conf)
     subjects = Subjects(
         (
             Subject(0, SubjectCategory.PERSON, "person", Box(300, 50, 700, 1000), 0.9,
-                    None, face, None, (), 0.5),
+                    None, face, pose, (), 0.5),
             Subject(1, SubjectCategory.ANIMAL, "dog", Box(0, 0, 10, 10), 0.9,
                     None, None, None, (), 0.1),
         )
     )  # fmt: skip
-    f = frame_people(subjects, Size(1500, 1000))
+    f = frame_people(subjects, Size(1500, 1000), P)
     assert f.aspect == 1.5 and len(f.people) == 1  # животное — не человек
+    assert f.people[0].shoulders == pytest.approx(0.3)  # 300 px из 1000 по высоте
+    unsure = frame_people(subjects, Size(1500, 1000), PeopleParams(shoulder_confidence=0.85))
+    assert unsure.people[0].shoulders is None  # правое плечо — 0,8
     face_box, body = f.people[0].face, f.people[0].box
     assert face_box is not None
     assert (face_box.x0, face_box.y0, face_box.x1, face_box.y1) == pytest.approx(
@@ -138,8 +163,10 @@ def test_group_is_visible_comparable_faces_inside_the_frame() -> None:
         person(0.03, 0.3, 0.1),  # обрезано левым краем
         person(0.5, 0.97, 0.1),  # нижним
         person(1.0, 0.02, 0.1),  # верхним
+        person(1.2, 0.6, 0.12, shoulders=0.6),  # корпус боком — прохожий, хоть лицо и видно
+        person(0.3, 0.6, 0.12, shoulders=None),  # плеч не видно — в группе
     )
-    assert group(f, P) == [0, 1]
+    assert group(f, P) == [0, 1, 10]
     assert group(frame(person(0.5, 0.5, 0.03)), P) == []  # одни мелкие лица — группы нет
 
 
@@ -167,12 +194,14 @@ def test_turned_away_member_is_still_present() -> None:
 
 
 def test_new_member_or_only_background_appears() -> None:
-    """Подошёл человек со сравнимым лицом — состав сменился; позади мелькнул прохожий с
-    мелким лицом или затылок на переднем плане — нет."""
+    """Подошёл и встал к камере человек со сравнимым лицом — состав сменился; позади
+    мелькнул человек с мелким лицом, затылок на переднем плане или прошёл мимо прохожий
+    (корпус боком, голова повёрнута в камеру) — нет."""
     joined = frame(*TRIO.people, person(0.15, 0.35, 0.11))
     al = align(TRIO, joined, P)
     assert al is not None and composition_changed(TRIO, joined, al, P)
-    for extra in (person(0.15, 0.2, 0.03), person(0.15, 0.6, None)):
+    passer = person(0.15, 0.35, 0.11, shoulders=0.5)
+    for extra in (person(0.15, 0.2, 0.03), person(0.15, 0.6, None), passer):
         busy = frame(*TRIO.people, extra)
         al_busy = align(TRIO, busy, P)
         assert al_busy is not None and not composition_changed(TRIO, busy, al_busy, P)

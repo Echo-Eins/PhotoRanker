@@ -173,3 +173,12 @@ def test_member_lost_for_one_frame_is_still_the_group() -> None:
     two = one(0.36, extra=PASSER)
     lost = one(0.36)
     assert series(framed([("a", two), ("b", lost), ("c", two)])) == [["a", "b", "c"]]
+
+
+def test_passerby_walking_by_does_not_split_however_long() -> None:
+    """LABELING v1.1: прохожий (корпус боком, голова в камеру) не меняет состав — серия
+    цела, даже если он в кадре дольше мимолётного."""
+    walker = Person(Box(0.02, 0.18, 0.46, 1.0), Box(0.13, 0.2, 0.35, 0.42), shoulders=0.12)
+    a, aw = one(0.36), one(0.36, extra=walker)
+    frames = framed([("a", a), ("w1", aw), ("w2", aw), ("w3", aw), ("c", a)])
+    assert series(frames) == [["a", "w1", "w2", "w3", "c"]]

@@ -12,7 +12,7 @@ from typing import Literal
 
 from photoranker.domain.findings import FindingCode
 
-RULES_VERSION = "1.0"
+RULES_VERSION = "1.1"
 
 
 class Level(IntEnum):

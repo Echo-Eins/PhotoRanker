@@ -15,8 +15,9 @@ from photoranker.storage.catalog import capture_sort_key
 @dataclass(frozen=True)
 class SeriesStage(ShootStage[SeriesSet]):
     implementation: ClassVar[str] = "series.similarity"
-    # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав
-    version: ClassVar[int] = 4
+    # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав;
+    # 5: прохожий по развороту корпуса (LABELING v1.1)
+    version: ClassVar[int] = 5
     provides: ClassVar[Role[Any]] = SERIES
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
 
@@ -38,7 +39,9 @@ class SeriesStage(ShootStage[SeriesSet]):
                     rec.size.width,
                     rec.size.height,
                     emb.vector,
-                    None if subjects is None else frame_people(subjects, rec.size),
+                    None
+                    if subjects is None
+                    else frame_people(subjects, rec.size, self.settings.people),
                 )
             )
         segments = find_series(frames, self.settings)

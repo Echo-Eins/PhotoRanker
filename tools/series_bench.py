@@ -365,7 +365,7 @@ def prepare(shoot: Shoot, analyzed: list[Analyzed]) -> Prepared:
             a.width,
             a.height,
             a.embedding.vector,
-            frame_people(a.subjects, Size(a.width, a.height)),
+            frame_people(a.subjects, Size(a.width, a.height), SeriesParams().people),
         )
         for i, (f, a) in enumerate(zip(shoot.frames, analyzed, strict=True))
     ]

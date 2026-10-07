@@ -85,7 +85,8 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
         for loc, rec in catalog.shoot_photos(shoot.id):
             sa = catalog.artifact(photo_scope(rec.id), "subjects", pipeline.fingerprint(SUBJECTS))
             assert sa is not None and sa.payload is not None
-            people[loc.rel_path] = frame_people(decode(Subjects, sa.payload), rec.size)
+            subjects = decode(Subjects, sa.payload)
+            people[loc.rel_path] = frame_people(subjects, rec.size, PeopleParams())
         al = align(people["0.jpg"], people["1.jpg"], PeopleParams())
         assert al is not None and len(al.pairs) == 1, people
         assert abs(al.scale - 1) < 0.1, al

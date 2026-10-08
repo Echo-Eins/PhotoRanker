@@ -15,6 +15,7 @@ from photoranker.analysis.findings import (
     face_eyes_state,
     findings,
     frame_facts,
+    main_subject,
     main_target,
     series_context,
 )
@@ -142,7 +143,7 @@ def test_main_target_rules() -> None:
     eye_soft, eye_sharp = ts(TargetLevel.EYE, 2.0, 300), ts(TargetLevel.EYE, 1.2, 300)
     face_t = ts(TargetLevel.FACE, 1.0)
     assert main_target(report(eye_soft, eye_sharp, face_t), P) is eye_sharp  # из глаз — резкий
-    weak_eye = ts(TargetLevel.EYE, 0.5, P.min_eye_support - 1)
+    weak_eye = ts(TargetLevel.EYE, 0.5, P.min_support - 1)
     assert main_target(report(weak_eye, face_t), P) is face_t  # глаз без опоры — к лицу
     table = ts(TargetLevel.OBJECT, 1.0, 9000, subject=0)
     body = ts(TargetLevel.BODY, 3.0, 9000, subject=1)
@@ -202,6 +203,9 @@ def test_shake_panning_and_subject_motion() -> None:
     across = facts(report(ts(TargetLevel.FACE, 2.5, motion=blur),
                           frame_motion=(3.0, 1.0, 0.3 + math.pi / 2)), MAN)  # fmt: skip
     assert codes(across, best) == [FindingCode.SUBJECT_MOTION]
+    # ориентированная фактура у предела прибора: вдоль 0,64, поперёк 0,3 — не смаз
+    texture = facts(report(ts(TargetLevel.FACE, 1.0), frame_motion=(0.64, 0.3, 1.0)), MAN)
+    assert texture.frame_motion is None and codes(texture, best) == []
 
 
 def test_dynamics_of_limbs_is_not_a_defect() -> None:
@@ -239,6 +243,11 @@ def test_cut_face_and_joint() -> None:
     assert FindingCode.SUBJECT_CUT in codes(facts(SHARP, side))
     top = person(0, 0.5, face(Box(650, 0, 800, 180)))
     assert codes(facts(SHARP, top)) == []
+    # крупный план: лицо выше половины кадра, подбородок у нижнего края — по замыслу
+    close = person(0, 0.9, face(Box(500, 400, 900, 1000)), box=Box(400, 300, 1000, 1000))
+    assert codes(facts(SHARP, close)) == []
+    low = person(0, 0.5, face(Box(650, 700, 800, 1000)), box=Box(550, 600, 950, 1000))
+    assert FindingCode.SUBJECT_CUT in codes(facts(SHARP, low))  # то же у мелкого лица — срез
     xy = np.zeros((17, 2), np.float32)
     conf = np.zeros(17, np.float32)
     i = COCO17.index(KeypointRole.KNEE_LEFT)
@@ -313,3 +322,18 @@ def test_exposure_region_face_or_body() -> None:
     assert frame_facts(SHARP, Subjects((MAN,)), SIZE, P, exposure=rep).main_tones == face_t
     rep = ExposureReport(body_t, None, (SubjectTones(0, None, body_t),), 1.0)
     assert frame_facts(SHARP, Subjects((MAN,)), SIZE, P, exposure=rep).main_tones == body_t
+
+
+def test_main_subject_does_not_depend_on_measurability() -> None:
+    """Главный — самый заметный объект, даже если его цели не измерить (мало краёв): иначе
+    главным стал бы менее заметный, но измеримый. Тогда главной цели нет, и выводов о
+    резкости тоже нет — ни о главном, ни «мягко всё» по кадру."""
+    weak = ts(TargetLevel.BODY, 2.0, P.min_support - 1, subject=0)
+    other = ts(TargetLevel.BODY, 1.0, 5000, subject=1)
+    rep = report(weak, other, frame_sigma=3.0)
+    people = Subjects((person(0, 0.5), person(1, 0.3, box=Box(1000, 100, 1400, 1000))))
+    assert main_subject(rep, P, people) == 0 and main_target(rep, P, people) is None
+    f = frame_facts(rep, people, SIZE, P)
+    assert f.main is None and f.main_subject is not None and f.main_subject.index == 0
+    sharp = frame_facts(report(weak, other, frame_sigma=1.0), people, SIZE, P)
+    assert codes(f, sharp) == []  # кадр втрое мягче соседа, но главного не измерить

@@ -61,9 +61,16 @@ class FindingParams:
     # невозможные 0,47–0,73. Судим по ближнему. Наклон головы читающих не выделяет: у них
     # тангаж −8…−10°, у смотрящих в камеру с открытыми глазами бывает −11…−19°.
     eye_profile_yaw: float = 45.0
-    # Опора: краевых точек в круге глаза — у лица ~120 px их 2–12, не мерится.
-    min_eye_support: float = 20.0
-    min_target_support: float = 10.0
+    # Опора — краевых точек в области цели; σ по меньшему числу между кадрами не
+    # сравнивается. Замер 2026-10-08 на оригиналах NRW (18 Мп, высокий ISO): внутри серии,
+    # где лицо по пробе стабильно (±10 %), глаз с опорой 50–100 даёт 0,34–0,50 медианы
+    # серии (тёмная шумная радужка, блики), от 150 — 0,85–1,13; а «резчайший из двух глаз»
+    # выбирает именно случайно низкую оценку, и соседи по серии становятся «мягкими». На
+    # превью 500 px тела уток с опорой 19 и 25 расходились вдвое. Шум оценки зависит от
+    # числа точек, а не от вида области, — порог общий. Измеримы: на оригиналах 94 % лиц,
+    # 87 % тел, 41 % глаз; на снимках 1024 px — ~¾ лиц и тел; на превью 500 px — почти
+    # ничего (там резкость и не проверить).
+    min_support: float = 150.0
     # Самая резкая часть кадра сравнивается, только если краёв на карте кадра достаточно:
     # на превью 500 px их 0–170, σ упирается в предел прибора 0,3 px, и разница между
     # кадрами — шум (замер 2026-10-08, превью Commons); у кадра 8 Мп — десятки тысяч.
@@ -77,6 +84,10 @@ class FindingParams:
     # лицо 2,91 (направление верное), а глаза 2,0–2,5 с неверным направлением.
     motion_ratio: float = 2.0
     motion_min_support: float = 1000.0
+    # И σ вдоль — не меньше пикселя карты: смаз короче не виден, а отношение величин у
+    # предела прибора (0,3 px) — шум. Превью 500 px клумбы (колья, стебли): вдоль 0,64,
+    # поперёк 0,3 — «шевелёнка» 2,1 без всякого смаза.
+    motion_min_sigma: float = 1.0
     # Шевелёнка: направления смаза кадра и главной цели совпадают с точностью до стольких
     # градусов (замер: направление смаза ℓ ≥ 9 px — ±12°).
     shake_angle: float = 20.0
@@ -87,6 +98,9 @@ class FindingParams:
     # резко что-то другое.
     elsewhere_ratio: float = 1.5
     face_edge: float = 0.005  # лицо ближе к краю кадра (доли высоты) — срезано
+    # Лицо выше этой доли кадра — крупный план, край режет его по замыслу (оригиналы NRW:
+    # лицо во всю высоту кадра, у края подбородок или нос — портретное кадрирование).
+    close_up: float = 0.5
     joint_margin: float = 0.03  # сустав ближе к краю (доли высоты) — край режет по суставу
     joint_confidence: float = 0.5
     # Экспозиция — по главному объекту (кожа лица, без лица — маска). Замер 2026-10-08:
@@ -169,17 +183,16 @@ def face_eyes_state(face: Face, p: FindingParams) -> EyesState:
 
 def usable(t: TargetSharpness, p: FindingParams) -> bool:
     sh = t.sharpness
-    need = p.min_eye_support if t.target.level is TargetLevel.EYE else p.min_target_support
-    return sh.edge_sigma is not None and sh.edge_support >= need
+    return sh.edge_sigma is not None and sh.edge_support >= p.min_support
 
 
-def main_target(
+def main_subject(
     report: FocusReport, p: FindingParams, subjects: Subjects | None = None
-) -> TargetSharpness | None:
-    """Главная цель кадра: самый заметный живой объект (у людей и животных есть цели уровня
-    тела и выше), иначе самый заметный предмет; у него — самая важная цель, которую можно
-    измерить, а из двух глаз — более резкий (фокусируют на ближний). С subjects объекты
-    мельче min_main_prominence главными не бывают — главное тогда кадр (None)."""
+) -> int | None:
+    """Главный объект кадра: самый заметный живой (у людей и животных есть цели уровня тела
+    и выше), иначе самый заметный предмет. С subjects объекты мельче min_main_prominence
+    главными не бывают — главное тогда кадр (None). Измеримость целей здесь не важна:
+    иначе главным становился бы менее заметный, но измеримый объект."""
     prominence = {s.index: s.prominence for s in subjects.items} if subjects is not None else {}
     found = sorted({t.target.subject for t in report.targets if t.target.subject is not None})
     if subjects is not None:
@@ -189,14 +202,23 @@ def main_target(
         for s in found
         if any(t.target.subject == s and t.target.level <= TargetLevel.BODY for t in report.targets)
     ]
-    for subject in living or found:
-        own = [t for t in report.targets if t.target.subject == subject and usable(t, p)]
-        if not own:
-            continue
-        level = min(t.target.level for t in own)
-        same = [t for t in own if t.target.level == level]
-        return min(same, key=lambda t: t.edge_sigma_frame or math.inf)
-    return None
+    candidates = living or found
+    return candidates[0] if candidates else None
+
+
+def main_target(
+    report: FocusReport, p: FindingParams, subjects: Subjects | None = None
+) -> TargetSharpness | None:
+    """Главная цель — у главного объекта самая важная цель, которую можно измерить, а из
+    двух глаз — более резкий (фокусируют на ближний). None — главное кадр или цели главного
+    объекта не измерить."""
+    subject = main_subject(report, p, subjects)
+    own = [t for t in report.targets if t.target.subject == subject and usable(t, p)]
+    if subject is None or not own:
+        return None
+    level = min(t.target.level for t in own)
+    same = [t for t in own if t.target.level == level]
+    return min(same, key=lambda t: t.edge_sigma_frame or math.inf)
 
 
 def motion_blur(sh: RegionSharpness, p: FindingParams) -> Motion | None:
@@ -204,6 +226,8 @@ def motion_blur(sh: RegionSharpness, p: FindingParams) -> Motion | None:
     областей (motion_min_support краёв)."""
     d = sh.directional
     if d is None or sh.edge_support < p.motion_min_support or d.sigma_across <= 0:
+        return None
+    if d.sigma_along < p.motion_min_sigma:
         return None
     ratio = d.sigma_along / d.sigma_across
     return Motion(d.angle, ratio) if ratio >= p.motion_ratio else None
@@ -258,12 +282,8 @@ def frame_facts(
     exposure: ExposureReport | None = None,
 ) -> FrameFacts:
     main = main_target(report, p, subjects)
-    by_index = {s.index: s for s in subjects.items}
-    subject = (
-        by_index.get(main.target.subject)
-        if main is not None and main.target.subject is not None
-        else None
-    )
+    index = main_subject(report, p, subjects)
+    subject = None if index is None else {s.index: s for s in subjects.items}.get(index)
     motion = subject_motion(report, subject.index, p) if subject is not None else None
     if (
         subject is not None
@@ -307,7 +327,10 @@ def _main_tones(exposure: ExposureReport, subject: Subject) -> Tones | None:
 
 def _face_cut(face: Box, size: Size, p: FindingParams) -> bool:
     """Лицо касается левого, правого или нижнего края. Верхний — нет: срезанная макушка при
-    крупном плане — портретное кадрирование, не дефект (LABELING.md)."""
+    крупном плане — портретное кадрирование, не дефект (LABELING.md); у лица выше половины
+    кадра — никакой."""
+    if face.height >= p.close_up * size.height:
+        return False
     m = p.face_edge * size.height
     return face.x0 <= m or face.x1 >= size.width - m or face.y1 >= size.height - m
 
@@ -438,7 +461,10 @@ def _focus_findings(
     f: FrameFacts, ctx: SeriesContext, p: FindingParams, subject: int | None, region: Box | None
 ) -> list[Finding]:
     """Главная цель мягче лучших в серии: резко что-то другое — фокус мимо, резкого нет
-    нигде — мягко всё. Без главного объекта — по самой резкой части кадра."""
+    нигде — мягко всё. Без главного объекта — по самой резкой части кадра; если главный
+    объект есть, но его не измерить, — выводов нет."""
+    if f.main is None and f.main_subject is not None:
+        return []
     if f.main is None:
         fr = frame_ratio(f, ctx)
         if fr is None or fr < p.soft_ratio:

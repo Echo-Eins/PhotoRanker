@@ -33,6 +33,8 @@ WEIGHTS: tuple[tuple[str, float], ...] = (
     (FindingCode.EYES_CLOSED.value, -0.8),
     (FindingCode.SUBJECT_MOTION.value, -0.7),
     (FindingCode.SOFT_OVERALL.value, -0.6),
+    (FindingCode.SUBJECT_OVEREXPOSED.value, -0.6),
+    (FindingCode.SUBJECT_UNDEREXPOSED.value, -0.6),
     (FindingCode.SUBJECT_CUT.value, -0.5),
     (FindingCode.CUT_AT_JOINT.value, -0.15),
 )

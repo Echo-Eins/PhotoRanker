@@ -18,6 +18,7 @@ from photoranker.analysis.findings import (
     main_target,
     series_context,
 )
+from photoranker.domain.exposure import ExposureReport, SubjectTones, Tones
 from photoranker.domain.findings import FindingCode
 from photoranker.domain.geometry import Box, Disk, Point, Size
 from photoranker.domain.sharpness import (
@@ -272,3 +273,43 @@ def test_frame_sharpness_needs_support() -> None:
     f = facts(sparse)
     assert f.frame_sigma is None
     assert codes(f, facts(report(frame_sigma=1.0))) == []
+
+
+def test_exposure_of_main_subject() -> None:
+    """Пересвет — выбита кожа главного человека; недодержка — темны и светлые тона кожи, и в
+    кадре нет светлого. Почти чёрный человек — силуэт, светлый кадр — контровой свет или
+    сцена по замыслу. Без главного объекта и без замера — выводов нет."""
+
+    def tone(p50: float, p95: float, clipped: float = 0.0) -> Tones:
+        return Tones(5000, p50 / 2, p50, p95, clipped, 0.0)
+
+    def run(skin: Tones, frame_p95: float, *, main: bool = True) -> list[tuple[FindingCode, float]]:
+        rep = ExposureReport(
+            frame=tone(0.3, frame_p95),
+            background=None,
+            subjects=(SubjectTones(0, skin, tone(0.5, 0.8)),),
+            scale=1.0,
+        )
+        man = MAN if main else person(0, 0.04, face())  # мельче 10 % — не главный
+        f = frame_facts(SHARP, Subjects((man,)), SIZE, P, exposure=rep)
+        return [(x.code, x.severity) for x in findings(f, series_context([f]), P)]
+
+    assert run(tone(0.5, 0.8), 0.9) == []
+    ((code, severity),) = run(tone(0.9, 1.0, clipped=0.15), 1.0)
+    assert code is FindingCode.SUBJECT_OVEREXPOSED and severity == pytest.approx(0.75)
+    ((code, severity),) = run(tone(0.12, 0.2), 0.35)
+    assert code is FindingCode.SUBJECT_UNDEREXPOSED and severity == pytest.approx(5 / 6)
+    assert run(tone(0.12, 0.2), 0.9) == []  # в кадре есть светлое: контровой свет, сцена
+    assert run(tone(0.03, 0.2), 0.35) == []  # силуэт
+    assert run(tone(0.9, 1.0, clipped=0.5), 1.0, main=False) == []  # главное — кадр
+    no_exposure = frame_facts(SHARP, Subjects((MAN,)), SIZE, P)
+    assert no_exposure.frame_tones is None and findings(no_exposure, series_context([]), P) == ()
+
+
+def test_exposure_region_face_or_body() -> None:
+    """Тона главного: кожа лица, а без лица — маска."""
+    face_t, body_t = Tones(900, 0.4, 0.5, 0.6, 0.0, 0.0), Tones(9000, 0.1, 0.2, 0.3, 0.0, 0.0)
+    rep = ExposureReport(body_t, None, (SubjectTones(0, face_t, body_t),), 1.0)
+    assert frame_facts(SHARP, Subjects((MAN,)), SIZE, P, exposure=rep).main_tones == face_t
+    rep = ExposureReport(body_t, None, (SubjectTones(0, None, body_t),), 1.0)
+    assert frame_facts(SHARP, Subjects((MAN,)), SIZE, P, exposure=rep).main_tones == body_t

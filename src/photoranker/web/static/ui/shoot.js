@@ -190,6 +190,7 @@ const FINDING_MARKS = [
   ['blur.', 'blur'],
   ['focus.', 'focus'],
   ['framing.', 'cut'],
+  ['exposure.', 'exposure'],
 ];
 
 export function badgesHtml(p, grade) {
@@ -202,7 +203,7 @@ export function badgesHtml(p, grade) {
       const text = found.map(([code]) => findingText(code)).join(', ');
       bits.push(kind === 'eyes'
         ? `<span class="eyes-closed" title="${text}">${EYE_SVG}${found.length > 1 ? found.length : ''}</span>`
-        : `<span class="finding ${kind}" title="${text}">${{ blur: '≋', focus: '◌', cut: '⌗' }[kind]}</span>`);
+        : `<span class="finding ${kind}" title="${text}">${{ blur: '≋', focus: '◌', cut: '⌗', exposure: '◐' }[kind]}</span>`);
     }
     if (v.rejected) bits.push(`<span class="verdict bad" title="брак: ${v.findings.map(([c]) => findingText(c)).join(', ')}">брак</span>`);
     else if (v.best) bits.push(`<span class="verdict best" title="лучший в серии из ${v.of}${v.disputed ? '; серия спорная — два лучших почти равны' : ''}">лучший${v.disputed ? '?' : ''}</span>`);

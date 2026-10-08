@@ -304,7 +304,26 @@ export function findingDetail(f, mainSubject) {
     return e.ratio ? `направление ${formatNumber(e.angle, 0)}°, края вдоль шире в ${formatNumber(e.ratio)} раза` : '';
   }
   if (f.code.startsWith('eyes.')) return f.subject === mainSubject ? 'у главного человека' : `у человека #${f.subject}`;
+  if (f.code === 'exposure.subject_over') return `выбито ${formatNumber(100 * e.clipped, 0)} % главного объекта`;
+  if (f.code === 'exposure.subject_under') {
+    return `светлые тона объекта ${formatNumber(e.p95)}, кадра ${formatNumber(e.frame_p95)} (из 1)`;
+  }
   return '';
+}
+
+/** Раздел «Экспозиция»: тона главного объекта (кожа лица или маска) и кадра. */
+export function exposureHtml(ex, mainSubject) {
+  const row = (name, t) => (t ? `<tr><td>${name}</td><td class="num">${formatNumber(t.p50)}</td><td class="num">${formatNumber(t.p95)}</td>
+    <td class="num">${formatNumber(100 * t.clipped, 1)} %</td><td class="num">${formatNumber(100 * t.crushed, 1)} %</td></tr>` : '');
+  const main = ex.subjects.find((s) => s.index === mainSubject);
+  const rows = [
+    main?.face ? row(`кожа лица #${mainSubject}`, main.face) : main?.body ? row(`объект #${mainSubject}`, main.body) : '',
+    row('фон', ex.background),
+    row('кадр', ex.frame),
+  ].join('');
+  return `<section><h3>Экспозиция</h3><table class="targets"><thead><tr><th></th><th>медиана</th><th>светлые</th><th>выбито</th><th>провал</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    <p class="note">Яркость 0–1; «светлые» — 95-й процентиль. Пересвет — выбито ≥ 5 % главного объекта; недодержка — темны и он, и весь кадр (почти чёрный объект — силуэт по замыслу).</p></section>`;
 }
 
 /** Раздел «Оценка в серии»: место, брак или лучший, находки и почему — вклады признаков. */
@@ -343,6 +362,7 @@ function panelHtml(p, d, st) {
     return parts.join('');
   }
   if (d.verdict) parts.push(verdictHtml(d.verdict));
+  if (d.exposure) parts.push(exposureHtml(d.exposure, d.verdict?.mainSubject ?? null));
   if (d.main) {
     const m = d.main;
     const rel = grade

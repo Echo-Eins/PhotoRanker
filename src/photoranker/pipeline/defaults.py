@@ -4,6 +4,7 @@ from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
 from photoranker.pipeline.pipeline import AnyStage, Pipeline
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
+from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.pose import YoloPoseStage
@@ -27,7 +28,7 @@ def default_pipeline(
     if detection:
         stages += [YoloDetectionStage(), YoloPoseStage()]
     if detection and faces:
-        stages += [SubjectsStage(), FocusStage()]
+        stages += [SubjectsStage(), FocusStage(), ExposureStage()]
     if detection and faces and embeddings:  # серии берут крупность из объектов кадра
         stages += [EmbeddingStage(), SeriesStage(), RankingStage()]
     return Pipeline(tuple(stages))

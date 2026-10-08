@@ -31,6 +31,7 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.stages.embedding import EmbeddingStage
+from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.probes import FaceProbeStage
@@ -418,7 +419,14 @@ def test_ranking_in_summary_and_details(env: Env) -> None:
     from tests.test_series_stage import FakeEmbedding, NoSubjects
 
     assert env.client.get(f"/api/shoots/{env.shoot_id}/photos").json()["ranking"] is None
-    stages = (FakeEmbedding(), NoSubjects(), GrayFocus(), SeriesStage(), RankingStage())
+    stages = (
+        FakeEmbedding(),
+        NoSubjects(),
+        GrayFocus(),
+        ExposureStage(),
+        SeriesStage(),
+        RankingStage(),
+    )
     pipeline = Pipeline(stages)
     runtime = ModelRuntime(python=Path(sys.executable), models_dir=env.root / "models")
     fakes = {EmbeddingStage: FakeEmbedding(), SubjectsStage: NoSubjects(), FocusStage: GrayFocus()}
@@ -438,7 +446,9 @@ def test_ranking_in_summary_and_details(env: Env) -> None:
     assert [x["best"] for x in pair].count(True) == 1 and all(x["disputed"] for x in pair)
     assert v["b/3.jpg"]["of"] == 1 and not v["b/3.jpg"]["best"]  # одиночный — не «лучший»
     best = next(p for p in ("a/1.jpg", "a/2.jpg") if v[p]["best"])
-    details = library.photo(env.shoot_id, best)["verdict"]
+    shown = library.photo(env.shoot_id, best)
+    assert shown["exposure"]["frame"]["p50"] > 0 and shown["exposure"]["subjects"] == []
+    details = shown["verdict"]
     assert details["rank"] == 1 and details["contributions"]
     # объектов нет (подделка) — главная цель не выбрана, оценка по резкости кадра
     assert {c["feature"] for c in details["contributions"]} == {"focus.frame_rel"}

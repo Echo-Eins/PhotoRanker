@@ -21,6 +21,7 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import FOCUS, RANKING, Role
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
+from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.ranking import RankingStage
 from photoranker.stages.series import SeriesStage
 from photoranker.storage.catalog import Catalog, shoot_scope
@@ -87,7 +88,14 @@ def test_ranking_stage_in_pipeline(tmp_path: Path) -> None:
         img[100:160, 150:210] = 255  # «лицо» одного размера — одна серия
         write_jpeg(tmp_path / "shoot" / f"{i}.jpg", img, taken=datetime(2026, 10, 8, 12, 0, i))
     pipeline = Pipeline(
-        (ConstEmbedding(), SquareFace(), GrayFocus(), SeriesStage(), RankingStage())
+        (
+            ConstEmbedding(),
+            SquareFace(),
+            GrayFocus(),
+            ExposureStage(),
+            SeriesStage(),
+            RankingStage(),
+        )
     )
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")

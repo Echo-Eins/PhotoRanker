@@ -30,6 +30,7 @@ from photoranker.analysis import findings
 from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.sharpness.render import tile_rgba
 from photoranker.domain.decisions import MAX_RATING, Decision, Flag
+from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.geometry import Box, BoxMask, Disk, Region
 from photoranker.domain.photo import (
     CaptureInfo,
@@ -199,6 +200,29 @@ def eye_json(side: str, e: EyeObservation, closed: bool | None) -> dict[str, Any
     }
 
 
+def tones_json(t: Tones | None) -> dict[str, Any] | None:
+    if t is None:
+        return None
+    return {
+        "p05": round(t.p05, 3),
+        "p50": round(t.p50, 3),
+        "p95": round(t.p95, 3),
+        "clipped": round(t.clipped, 4),
+        "crushed": round(t.crushed, 4),
+    }
+
+
+def exposure_json(r: ExposureReport) -> dict[str, Any]:
+    return {
+        "frame": tones_json(r.frame),
+        "background": tones_json(r.background),
+        "subjects": [
+            {"index": s.subject, "face": tones_json(s.face), "body": tones_json(s.body)}
+            for s in r.subjects
+        ],
+    }
+
+
 def face_json(face: Face) -> dict[str, Any]:
     closed = findings.eye_states(face, RULES)
     eyes = [
@@ -337,6 +361,7 @@ class Library:
         self._series_fp = display.fingerprint("series") if display.has("series") else None
         self._series_cache: dict[ShootId, tuple[str | None, tuple[int, dict[PhotoId, int]]]] = {}
         self._ranking_fp = display.fingerprint("ranking") if display.has("ranking") else None
+        self._exposure_fp = display.fingerprint("exposure") if display.has("exposure") else None
         self._ranking_cache: dict[ShootId, tuple[str | None, Ranked]] = {}
         self._summaries: dict[tuple[PhotoId, str | None, str | None], dict[str, Any]] = {}
 
@@ -555,6 +580,11 @@ class Library:
             stored = {
                 r: self._catalog.artifact(photo_scope(pid), r, self._fp[r]) for r in DISPLAY_ROLES
             }
+            exposure_artifact = (
+                None
+                if self._exposure_fp is None
+                else self._catalog.artifact(photo_scope(pid), "exposure", self._exposure_fp)
+            )
         roles = {
             r: None if a is None else {"status": a.status, "error": a.error}
             for r, a in stored.items()
@@ -620,6 +650,8 @@ class Library:
             if main is not None:
                 out["main"] = target_json(main)
                 out["motion"] = subject_motion(report, main.target.subject)
+        exposure = self._decoded(exposure_artifact, ExposureReport)
+        out["exposure"] = None if exposure is None else exposure_json(exposure)
         ranked = self._ranking(ShootId(shoot_id))
         out["verdict"] = None if ranked is None else verdict_json(ranked.get(pid))
         return out

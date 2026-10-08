@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from photoranker.analysis.people import PeopleParams, frame_people, group
+from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.findings import Finding, FindingCode
 from photoranker.domain.geometry import Box, Size
 from photoranker.domain.sharpness import FocusReport, RegionSharpness, TargetSharpness
@@ -88,6 +89,23 @@ class FindingParams:
     face_edge: float = 0.005  # лицо ближе к краю кадра (доли высоты) — срезано
     joint_margin: float = 0.03  # сустав ближе к краю (доли высоты) — край режет по суставу
     joint_confidence: float = 0.5
+    # Экспозиция — по главному объекту (кожа лица, без лица — маска). Замер 2026-10-08:
+    # 16 портретов, сдвинутых на −3…+2 EV в линейном свете, и 196 снимков-исключений Open
+    # Images (силуэты, контровой свет, концерты, сцена, ночь, темнота, снег, закаты).
+    # Пересвет — выбитая доля (LABELING: «белые пятна без деталей»): при EV 0 у кожи до
+    # 3,1 %, у объектов на снегу и сцене — до 4,3 %; при +2 EV — 0,1–79 % (тёмная кожа не
+    # выбивается — по правилу это и не пересвет).
+    over_clipped: float = 0.05
+    over_full: float = 0.25  # тяжесть 1
+    # Недодержка — темны и светлые тона объекта (p95), и во всём кадре нет светлого: у
+    # портретов при EV 0 p95 кожи 0,40–0,91, при −3 EV — 0,14–0,35; в кадре при −3 EV
+    # p95 ≤ 0,38, а у сцены, заката, контрового света по замыслу есть светлое (0,5–1).
+    # Почти чёрный объект — силуэт по замыслу. Ловит 12 из 16 портретов при −3 EV и 2 при
+    # −2 EV; на исключениях — 3 из 196 (зритель на концерте, ночной объект, низкий ключ).
+    under_p95: float = 0.30
+    under_full: float = 0.15  # тяжесть 1
+    under_frame_p95: float = 0.6
+    silhouette_p50: float = 0.06
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +245,8 @@ class FrameFacts:
     closed_eyes: tuple[tuple[int, bool], ...]  # (Subject.index, главный ли) с закрытыми глазами
     face_cut: bool  # лицо главного человека срезано краем (не макушка)
     joint_cut: bool  # край кадра режет главного человека по суставу
+    main_tones: Tones | None = None  # тона главного объекта: кожа лица, без лица — маска
+    frame_tones: Tones | None = None  # None — экспозиция не мерилась
 
 
 def frame_facts(
@@ -235,6 +255,7 @@ def frame_facts(
     size: Size,
     p: FindingParams,
     people: PeopleParams = PeopleParams(),
+    exposure: ExposureReport | None = None,
 ) -> FrameFacts:
     main = main_target(report, p, subjects)
     by_index = {s.index: s for s in subjects.items}
@@ -272,7 +293,16 @@ def frame_facts(
         and subject.face is not None
         and _face_cut(subject.face.box, size, p),
         joint_cut=subject is not None and _joint_cut(subject, size, p),
+        main_tones=None if subject is None or exposure is None else _main_tones(exposure, subject),
+        frame_tones=None if exposure is None else exposure.frame,
     )
+
+
+def _main_tones(exposure: ExposureReport, subject: Subject) -> Tones | None:
+    st = next((t for t in exposure.subjects if t.subject == subject.index), None)
+    if st is None:
+        return None
+    return st.face if st.face is not None else st.body
 
 
 def _face_cut(face: Box, size: Size, p: FindingParams) -> bool:
@@ -378,7 +408,30 @@ def findings(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> tuple[Findi
         out.append(Finding(FindingCode.SUBJECT_CUT, 1.0, 0.7, subject, None, {}))
     elif f.joint_cut:
         out.append(Finding(FindingCode.CUT_AT_JOINT, 0.3, 0.5, subject, None, {}))
+    out += _exposure_findings(f, p, subject)
     return tuple(out)
+
+
+def _ramp(x: float, threshold: float, full: float) -> float:
+    """Тяжесть: на пороге — 0,5, на full и дальше — 1."""
+    return max(0.0, min(1.0, 0.5 + 0.5 * (x - threshold) / (full - threshold)))
+
+
+def _exposure_findings(f: FrameFacts, p: FindingParams, subject: int | None) -> list[Finding]:
+    """Пересвет и недодержка главного объекта. Без главного объекта выводов нет: на
+    исключениях выбито 6–88 % кадра по замыслу (снег, белый фон, солнце в кадре)."""
+    t, frame = f.main_tones, f.frame_tones
+    if t is None or frame is None:
+        return []
+    if t.clipped >= p.over_clipped:
+        severity = _ramp(t.clipped, p.over_clipped, p.over_full)
+        evidence = {"clipped": t.clipped, "p50": t.p50}
+        return [Finding(FindingCode.SUBJECT_OVEREXPOSED, severity, 0.5, subject, None, evidence)]
+    if t.p95 <= p.under_p95 and frame.p95 <= p.under_frame_p95 and t.p50 > p.silhouette_p50:
+        severity = _ramp(-t.p95, -p.under_p95, -p.under_full)
+        evidence = {"p95": t.p95, "p50": t.p50, "frame_p95": frame.p95}
+        return [Finding(FindingCode.SUBJECT_UNDEREXPOSED, severity, 0.5, subject, None, evidence)]
+    return []
 
 
 def _focus_findings(

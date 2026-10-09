@@ -248,6 +248,23 @@ def test_dynamics_of_limbs_is_not_a_defect() -> None:
     assert run.main_motion is not None and run.main_motion.level is TargetLevel.BODY
 
 
+def test_animal_motion_needs_wide_blur() -> None:
+    """У животного смаз мерится только по телу, где шерсть и усы дают направленные края:
+    неподвижная кошка с усами (Commons) — отношение 2,65 при σ вдоль 1,2 px. У животного σ
+    вдоль должно быть не меньше 2 px; у лица человека хватает 1 px. Без смаза главного
+    направленный кадр — не шевелёнка: кошка занимает кадр, и края кадра те же."""
+    cat = Subject(
+        0, SubjectCategory.ANIMAL, "cat", Box(300, 100, 1300, 1000), 0.9, None, None, None, (), 0.8
+    )
+    whiskers = (1.2, 0.45, 2.7)
+    still = facts(report(ts(TargetLevel.BODY, 1.2, motion=whiskers), frame_motion=whiskers), cat)
+    assert still.main_motion is None and codes(still) == []
+    moving = facts(report(ts(TargetLevel.BODY, 2.5, motion=(2.4, 1.0, 2.7))), cat)
+    assert moving.main_motion is not None and codes(moving) == [FindingCode.SUBJECT_MOTION]
+    face_level = facts(report(ts(TargetLevel.FACE, 1.2, motion=whiskers)), MAN)
+    assert face_level.main_motion is not None  # у человека порог прежний
+
+
 def test_objects_get_no_motion_or_exposure_findings() -> None:
     """Предмет сам не движется, а белое у него — по замыслу: главный — плетёный стул с
     «направленными» краями (Apolda-23) или белая буква (Apolda-40) — без смаза и пересвета.

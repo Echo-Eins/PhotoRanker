@@ -111,6 +111,17 @@ class FindingParams:
     # предела прибора (0,3 px) — шум. Превью 500 px клумбы (колья, стебли): вдоль 0,64,
     # поперёк 0,3 — «шевелёнка» 2,1 без всякого смаза.
     motion_min_sigma: float = 1.0
+    # У животного смаз мерится только по телу (головы и глаз нет, ROADMAP §7а), а шерсть,
+    # усы и блики дают направленные края: неподвижные лошадь (Open Images, 1024 px) и кошка
+    # с усами при малой ГРИП (Commons, 2304 px) — 2,38 и 2,65 при σ вдоль 1,19 и 1,20. Поэтому
+    # у животного σ вдоль — не меньше 2 px карты. Замер 2026-10-10 на 62 неподвижных
+    # животных (34 Open Images 1024 px, 28 Commons до 3840 px) и искусственном смазе тех же
+    # кадров под 4 углами (без условия опоры): неподвижные — ни одного смаза (было 2); смаз
+    # 9 px на 1024 px — 94 из 134 случаев (было 97), 9 px на Commons — 44 из 112 (было 49),
+    # 15 px и длиннее — как было. Порог по отношению (3 вместо 2) убрал бы те же два случая,
+    # но терял больше половины смазов. Пропущенный смаз в серии виден как «мягко»: σ тела
+    # при смазе 9 px растёт с 1,7–1,9 до 2,8–3,0.
+    animal_motion_min_sigma: float = 2.0
     # Шевелёнка: направления смаза кадра и главной цели совпадают с точностью до стольких
     # градусов (замер: направление смаза ℓ ≥ 9 px — ±12°).
     shake_angle: float = 20.0
@@ -280,19 +291,24 @@ def main_target(
     return targets[0] if targets else None
 
 
-def motion_blur(sh: RegionSharpness, p: FindingParams) -> Motion | None:
+def motion_blur(
+    sh: RegionSharpness, p: FindingParams, min_sigma: float | None = None
+) -> Motion | None:
     """Смаз, если края вдоль одного направления заметно шире остальных; только для крупных
-    областей (motion_min_support краёв)."""
+    областей (motion_min_support краёв) и σ вдоль не меньше min_sigma (по умолчанию
+    motion_min_sigma)."""
     d = sh.directional
     if d is None or sh.edge_support < p.motion_min_support or d.sigma_across <= 0:
         return None
-    if d.sigma_along < p.motion_min_sigma:
+    if d.sigma_along < (p.motion_min_sigma if min_sigma is None else min_sigma):
         return None
     ratio = d.sigma_along / d.sigma_across
     return Motion(d.angle, ratio) if ratio >= p.motion_ratio else None
 
 
-def subject_motion(report: FocusReport, subject: int | None, p: FindingParams) -> Motion | None:
+def subject_motion(
+    report: FocusReport, subject: int | None, p: FindingParams, min_sigma: float | None = None
+) -> Motion | None:
     """Смаз объекта — по самой важной его цели из лица, головы, тела, предмета."""
     levels = (TargetLevel.FACE, TargetLevel.HEAD, TargetLevel.BODY, TargetLevel.OBJECT)
     own = sorted(
@@ -300,7 +316,7 @@ def subject_motion(report: FocusReport, subject: int | None, p: FindingParams) -
         key=lambda t: t.target.level,
     )
     for t in own:
-        m = motion_blur(t.sharpness, p)
+        m = motion_blur(t.sharpness, p, min_sigma)
         if m is not None:
             return Motion(m.angle, m.ratio, t.target.level)
     return None
@@ -356,8 +372,14 @@ def frame_facts(
     # плане вышел «смазанным» (3,7). Белое или чёрное у предмета — по замыслу (белая
     # буква-скульптура, Apolda-40, — «пересвет»), пороги экспозиции мерились по коже.
     # Поэтому смаз и экспозиция — только у живого главного объекта; резкость предметов
-    # сравнивается как прежде.
-    motion = subject_motion(report, subject.index, p) if subject is not None and living else None
+    # сравнивается как прежде. У животного смаз — только заметный (animal_motion_min_sigma).
+    animal = subject is not None and subject.category is SubjectCategory.ANIMAL
+    min_sigma = p.animal_motion_min_sigma if animal else None
+    motion = (
+        subject_motion(report, subject.index, p, min_sigma)
+        if subject is not None and living
+        else None
+    )
     if (
         subject is not None
         and subject.category is SubjectCategory.PERSON

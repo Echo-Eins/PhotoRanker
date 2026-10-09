@@ -1,0 +1,108 @@
+"""Оценка системы по разметке команды — теми же функциями, что и согласие разметчиков
+(labels.agreement.compare): выводы системы записываются как ещё один «разметчик», поэтому
+метрики системы и потолок согласия людей меряются одинаково.
+
+Перевод выводов в разметку:
+- серия — серия системы;
+- оценка: брак → 1, лучший кадр серии и одиночный кадр без брака → 4, второй → 3,
+  остальные → 2;
+- уровень дефекта колонки — по находкам (labels.model.DEFECT_FINDINGS): тяжесть ≥ 0,5 —
+  2 (виден на экране), меньше — 1 (только при 100 %). Видимость система пока не меряет,
+  тяжесть её заменяет до калибровки по разметке.
+
+Попарные предпочтения — по месту кадра в серии системы (непрерывный порядок), а не по
+грубой оценке 1–4: иначе равные «2» у кадров ниже второго места выглядели бы отказом
+выбирать. Кадры без анализа в оценку не входят (они в списке «только у разметки»).
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+
+from photoranker.domain.findings import Finding
+from photoranker.domain.photo import PhotoId, ShootId
+from photoranker.domain.ranking import ShootRanking
+from photoranker.eval.metrics import preference_scores
+from photoranker.labels.agreement import Agreement, compare
+from photoranker.labels.model import (
+    DEFECT_FINDINGS,
+    Defect,
+    Grade,
+    Level,
+    PhotoLabel,
+    ShootLabels,
+)
+from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.roles import RANKING
+from photoranker.storage.catalog import Catalog, shoot_scope
+from photoranker.storage.codec import decode
+
+VISIBLE_SEVERITY = 0.5  # тяжесть находки, с которой дефект считается видимым на экране
+
+
+@dataclass(frozen=True, slots=True)
+class SystemOutput:
+    """Выводы системы о кадре."""
+
+    series: int
+    rank: int  # место в серии системы, 1 — лучший
+    rejected: bool
+    findings: tuple[Finding, ...]
+
+
+def grade(out: SystemOutput) -> Grade:
+    if out.rejected:
+        return Grade.REJECT
+    if out.rank == 1:
+        return Grade.BEST
+    return Grade.SPARE if out.rank == 2 else Grade.WEAK
+
+
+def defect_levels(found: tuple[Finding, ...]) -> dict[Defect, Level]:
+    out: dict[Defect, Level] = {}
+    for defect, codes in DEFECT_FINDINGS.items():
+        severities = [f.severity for f in found if f.code in codes]
+        if severities:
+            out[defect] = Level.VISIBLE if max(severities) >= VISIBLE_SEVERITY else Level.MINOR
+    return out
+
+
+def system_labels(shoot: str, name: str, outputs: Mapping[str, SystemOutput]) -> ShootLabels:
+    photos = tuple(
+        PhotoLabel(file, o.series + 1, grade(o), defect_levels(o.findings), "")
+        for file, o in outputs.items()
+    )
+    return ShootLabels(shoot, name, photos)
+
+
+def evaluate(labels: ShootLabels, outputs: Mapping[str, SystemOutput], name: str) -> Agreement:
+    """Разметка — эталон (первый «разметчик»), система — второй."""
+    result = compare(labels, system_labels(labels.shoot, name, outputs))
+    common = [p for p in labels.photos if p.file in outputs]
+    cells = [(p.series, outputs[p.file].series) for p in common]
+    preferences = preference_scores(
+        cells, [p.grade for p in common], [-outputs[p.file].rank for p in common]
+    )
+    return replace(result, preferences=preferences)
+
+
+def system_outputs(
+    catalog: Catalog, shoot: ShootId, pipeline: Pipeline
+) -> tuple[str, dict[str, SystemOutput]] | None:
+    """Модель и выводы системы по файлам съёмки из каталога (результат RankingStage с
+    отпечатком конвейера); None — ранжирования ещё нет: нужен анализ."""
+    a = catalog.artifact(shoot_scope(shoot), RANKING.name, pipeline.fingerprint(RANKING))
+    if a is None or a.payload is None:
+        return None
+    ranking = decode(ShootRanking, a.payload)
+    files = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot)}
+    return ranking.model, outputs_of(ranking, files)
+
+
+def outputs_of(ranking: ShootRanking, files: Mapping[PhotoId, str]) -> dict[str, SystemOutput]:
+    """Выводы по файлам; кадры без анализа и кадры, которых больше нет в съёмке, — нет."""
+    return {
+        files[v.photo]: SystemOutput(s.series, v.rank, v.rejected, v.findings)
+        for s in ranking.items
+        for v in s.verdicts
+        if v.analyzed and v.photo in files
+    }

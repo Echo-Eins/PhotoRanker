@@ -18,6 +18,7 @@ from photoranker.analysis.sharpness import (
 )
 from photoranker.analysis.sharpness.render import render_overlay
 from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, AssetError, fetch
+from photoranker.eval.system import evaluate, system_outputs
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
 from photoranker.ingest import ingest_directory
@@ -25,6 +26,7 @@ from photoranker.labels.agreement import compare, format_report
 from photoranker.labels.check import check_labels
 from photoranker.labels.csvio import read_labels, template_rows, write_rows
 from photoranker.labels.model import RULES_VERSION, Issue
+from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.models import (
     ModelsUnavailableError,
     WorkerDiedError,
@@ -236,6 +238,32 @@ def cmd_labels_agree(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Система против разметки команды: метрики из презентации теми же функциями, что и
+    согласие разметчиков (photoranker labels agree)."""
+    labels, issues = read_labels(args.labels, args.shoot)
+    errors = [i for i in issues if i.severity == "error"]
+    if errors or labels is None:
+        print("файл разметки с ошибками, сначала: photoranker labels check", file=sys.stderr)
+        return _print_issues(errors)
+    if not args.library.exists():
+        print(f"каталога {args.library} нет", file=sys.stderr)
+        return 1
+    with Catalog(args.library, readonly=True) as catalog:
+        shoot = catalog.shoot_by_name(args.shoot)
+        if shoot is None:
+            print(f"съёмки {args.shoot!r} нет в каталоге", file=sys.stderr)
+            return 1
+        got = system_outputs(catalog, shoot.id, default_pipeline())
+    if got is None:
+        print(f"оценок системы нет: сначала photoranker analyze {args.shoot}", file=sys.stderr)
+        return 1
+    model, outputs = got
+    print(f"Эталон — разметка {labels.annotator}, проверяемый — система {model}")
+    print(format_report(evaluate(labels, outputs, model), details=args.details))
+    return 0
+
+
 def cmd_label(args: argparse.Namespace) -> int:
     """Страница разметки в браузере: локальный сервер, файл разметки CSV как источник истины."""
     import socket
@@ -426,6 +454,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--device", default="auto", help="auto, cpu, cuda или cuda:N")
     p.add_argument("--no-models", action="store_true", help="без процесса моделей (GPU)")
     p.set_defaults(func=cmd_ui)
+
+    p = sub.add_parser("eval", help="система против разметки команды: метрики из презентации")
+    p.add_argument("shoot")
+    p.add_argument("labels", type=Path, help="файл разметки (обычно сведённый final.csv)")
+    p.add_argument("--details", action="store_true", help="по каждой колонке дефектов")
+    p.set_defaults(func=cmd_eval)
 
     labels = sub.add_parser(
         "labels", help="разметка: шаблон, проверка, согласие (docs/LABELING.md)"

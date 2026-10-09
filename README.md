@@ -40,7 +40,8 @@ python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
 Библиотека съёмок, импорт папки и анализ — кнопками, с прогрессом и остановкой. Сетка
 кадров по сериям похожих кадров (до анализа — по паузам во времени; короткие серии
 встают в строку подряд, у каждой свой заголовок) с флагами, звёздами, резкостью главной цели
-относительно лучших кадров серии и предварительной оценкой: лучший кадр серии, брак,
+относительно лучших кадров серии и предварительной оценкой: лучший кадр серии (одиночный
+кадр без брака — тоже «оставить»; в серии, где брак у всех, — «лучший из брака»), брак,
 находки (фокус мимо, шевелёнка, смаз, закрытые глаза, срезанное лицо, пересвет,
 недодержка). Фильтры «Лучшие»,
 «Брак», порядок «по оценке», «Отобрать лучшие» одним шагом с отменой; в просмотре —
@@ -75,6 +76,10 @@ python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
 .venv/bin/photoranker labels template s01_wedding --annotator anna
 .venv/bin/photoranker labels check data/labels/s01_wedding/anna.csv
 .venv/bin/photoranker labels agree data/labels/s01_wedding/anna.csv data/labels/s01_wedding/boris.csv
+
+# система против сведённой разметки: Pairwise F1, Macro-F1, попарные предпочтения —
+# те же метрики и тем же кодом, что и согласие разметчиков
+.venv/bin/photoranker eval s01_wedding data/labels/s01_wedding/final.csv --details
 ```
 
 Каталог хранится в `~/.local/share/photoranker/library.db`; другой путь задаётся через

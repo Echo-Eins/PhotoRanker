@@ -33,6 +33,7 @@ WEIGHTS: tuple[tuple[str, float], ...] = (
     (FindingCode.CAMERA_SHAKE.value, -0.9),
     (FindingCode.FOCUS_MISSED.value, -0.8),
     (FindingCode.EYES_CLOSED.value, -0.8),
+    (FindingCode.EYES_HALF_CLOSED.value, -0.8),  # тяжесть вдвое меньше: 0,5 у главного
     (FindingCode.SUBJECT_MOTION.value, -0.7),
     (FindingCode.SOFT_OVERALL.value, -0.6),
     (FindingCode.SUBJECT_OVEREXPOSED.value, -0.6),

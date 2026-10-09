@@ -44,6 +44,11 @@ def test_grades_and_levels_of_system() -> None:
         (found(FindingCode.SOFT_OVERALL, 1.0), found(FindingCode.CAMERA_SHAKE, 0.4))
     )
     assert levels == {Defect.FOCUS_SOFT: Level.VISIBLE, Defect.SHAKE: Level.MINOR}
+    # глаза — степень, а не видимость: полузакрыты у главного (тяжесть 0,5) — уровень 1
+    half = (found(FindingCode.EYES_HALF_CLOSED, 0.5),)
+    assert defect_levels(half) == {Defect.EYES: Level.MINOR}
+    both = (*half, found(FindingCode.EYES_CLOSED, 0.7))
+    assert defect_levels(both) == {Defect.EYES: Level.VISIBLE}
 
 
 def test_metrics_against_labels() -> None:

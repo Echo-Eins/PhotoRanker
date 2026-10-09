@@ -187,7 +187,7 @@ def keypoints_json(kp: Keypoints) -> dict[str, Any]:
     }
 
 
-def eye_json(side: str, e: EyeObservation, closed: bool | None) -> dict[str, Any]:
+def eye_json(side: str, e: EyeObservation, state: findings.EyeState | None) -> dict[str, Any]:
     return {
         "side": side,
         "x": round(e.center.x, 2),
@@ -196,7 +196,7 @@ def eye_json(side: str, e: EyeObservation, closed: bool | None) -> dict[str, Any
         "openness": _num(e.openness),
         "aperture": _num(e.aperture),
         "confidence": round(e.confidence, 3),
-        "closed": closed,
+        "state": state,  # open, half, closed; None — не оценить
     }
 
 

@@ -48,6 +48,15 @@ class FindingParams:
     # Закрыт глаз, у которого низки обе меры.
     eye_closed_openness: float = 0.6
     eye_closed_aperture: float = 0.15
+    # Глаз с обеими мерами ниже порогов выше — сомкнут хотя бы наполовину; закрыт, если
+    # просвет век совсем мал или модель видит моргание больше чем наполовину, иначе
+    # полузакрыт (LABELING: 1 — полузакрыты, 2 — закрыты; брак — только закрытые).
+    # Замер 2026-10-09 (оригиналы NRW, сверено при 100 %): закрытые по виду — моргание
+    # 0,60–0,76 при просвете 0,05–0,13, подмигивание — 0,51 и 0,06, тестовые закрытые —
+    # просвет 0,03–0,09; открытые и опущенные взглядом вниз, попавшие в зону, — моргание
+    # 0,37–0,44 при просвете 0,13–0,16.
+    eye_shut_aperture: float = 0.10
+    eye_shut_openness: float = 0.5
     # Прищур от улыбки — норма (LABELING v1.1). Замер 2026-10-08 (Open Images, метки Smile и
     # Laugh, 39 лиц; Apolda-15 на 3840 px): у улыбающихся (улыбка ≥ 0,5) с опущенными веками
     # и взглядом вниз моргание до 0,66 при просвете 0,03–0,09 — по двум мерам «закрыты»;
@@ -109,6 +118,10 @@ class FindingParams:
     track_iou: float = 0.3
     joint_margin: float = 0.03  # сустав ближе к краю (доли высоты) — край режет по суставу
     joint_confidence: float = 0.5
+    # Край режет по суставу — дефект среднего и более крупного плана: человек занимает не
+    # меньше этой доли высоты кадра. Замер 2026-10-09 (оригиналы NRW): верные срабатывания —
+    # 0,73–0,95 высоты, ложные — общие планы студии и столов сверху, 0,31 и 0,50.
+    joint_min_height: float = 0.6
     # Экспозиция — по главному объекту (кожа лица, без лица — маска). Замер 2026-10-08:
     # 16 портретов, сдвинутых на −3…+2 EV в линейном свете, и 196 снимков-исключений Open
     # Images (силуэты, контровой свет, концерты, сцена, ночь, темнота, снег, закаты).
@@ -143,13 +156,20 @@ def smiling(face: Face, p: FindingParams) -> bool:
     return face.smile is not None and face.smile >= p.smile_min
 
 
-def eye_closed(face: Face, e: EyeObservation, p: FindingParams) -> bool | None:
-    """Глаз лица закрыт, если низки и оценка модели, и просвет век; у улыбающегося — только
-    при явном моргании. None — не мерился или лицо слишком мелкое, чтобы судить."""
+type EyeState = Literal["open", "half", "closed"]
+
+
+def eye_state(face: Face, e: EyeObservation, p: FindingParams) -> EyeState | None:
+    """Глаз лица сомкнут, если низки и оценка модели, и просвет век (у улыбающегося —
+    только при явном моргании): закрыт — при малом просвете или моргании больше чем
+    наполовину, иначе полузакрыт. None — не мерился или лицо слишком мелкое, чтобы судить."""
     if e.openness is None or e.aperture is None or face.box.height < p.eye_min_face:
         return None
     limit = 1.0 - p.smile_blink if smiling(face, p) else p.eye_closed_openness
-    return e.openness < limit and e.aperture < p.eye_closed_aperture
+    if not (e.openness < limit and e.aperture < p.eye_closed_aperture):
+        return "open"
+    shut = e.aperture < p.eye_shut_aperture or e.openness <= p.eye_shut_openness
+    return "closed" if shut else "half"
 
 
 def near_side(face: Face, p: FindingParams) -> Literal["right", "left"] | None:
@@ -161,26 +181,27 @@ def near_side(face: Face, p: FindingParams) -> Literal["right", "left"] | None:
     return "right" if pose.yaw > 0 else "left"
 
 
-def eye_states(face: Face, p: FindingParams) -> tuple[bool | None, bool | None]:
-    """Закрыт ли (правый, левый) глаз самого человека; None — не мерился, не оценить или
-    дальний глаз в профиль."""
+def eye_states(face: Face, p: FindingParams) -> tuple[EyeState | None, EyeState | None]:
+    """Состояние (правого, левого) глаза самого человека; None — не мерился, не оценить
+    или дальний глаз в профиль."""
     near = near_side(face, p)
 
-    def one(e: EyeObservation | None, side: str) -> bool | None:
-        return None if e is None or near not in (None, side) else eye_closed(face, e, p)
+    def one(e: EyeObservation | None, side: str) -> EyeState | None:
+        return None if e is None or near not in (None, side) else eye_state(face, e, p)
 
     return one(face.eye_right, "right"), one(face.eye_left, "left")
 
 
-type EyesState = Literal["open", "closed", "unknown"]
+type EyesState = Literal["open", "half", "closed", "unknown"]
 
 
 def face_eyes_state(face: Face, p: FindingParams) -> EyesState:
-    """open / closed (подмигивание тоже) / unknown. Открыты — если оценены оба глаза, а в
-    профиль — ближний."""
+    """closed (подмигивание тоже) / half / open / unknown — по худшему глазу. Открыты —
+    если оценены оба глаза, а в профиль — ближний."""
     states = eye_states(face, p)
-    if any(s is True for s in states):
-        return "closed"
+    for worst in ("closed", "half"):
+        if worst in states:
+            return worst
     judged = [s for s in states if s is not None]
     if len(judged) == (2 if near_side(face, p) is None else 1):
         return "open"
@@ -282,6 +303,7 @@ class FrameFacts:
     frame_motion: Motion | None
     main_motion: Motion | None  # смаз главного объекта (у людей — только лицо и голова)
     closed_eyes: tuple[tuple[int, bool], ...]  # (Subject.index, главный ли) с закрытыми глазами
+    half_eyes: tuple[tuple[int, bool], ...]  # …с полузакрытыми
     face_cut: bool  # лицо главного человека срезано краем (не макушка)
     joint_cut: bool  # край кадра режет главного человека по суставу
     main_tones: Tones | None = None  # тона главного объекта: кожа лица, без лица — маска
@@ -315,11 +337,15 @@ def frame_facts(
         motion = None  # динамика по замыслу: руки, ноги, волосы при резком лице (v1.1)
     persons = [s for s in subjects.items if s.category is SubjectCategory.PERSON]
     members = [persons[i] for i in group(frame_people(subjects, size, people), people)]
-    closed = tuple(
-        (s.index, subject is not None and s.index == subject.index)
-        for s in members
-        if s.face is not None and face_eyes_state(s.face, p) == "closed"
-    )
+    states = [(s, face_eyes_state(s.face, p)) for s in members if s.face is not None]
+
+    def eyes(state: str) -> tuple[tuple[int, bool], ...]:
+        return tuple(
+            (s.index, subject is not None and s.index == subject.index)
+            for s, st in states
+            if st == state
+        )
+
     return FrameFacts(
         size=size,
         main=targets[0] if targets else None,
@@ -329,7 +355,8 @@ def frame_facts(
         else None,
         frame_motion=motion_blur(report.frame, p),
         main_motion=motion,
-        closed_eyes=closed,
+        closed_eyes=eyes("closed"),
+        half_eyes=eyes("half"),
         face_cut=subject is not None
         and subject.face is not None
         and _face_cut(subject.face.box, size, p),
@@ -358,8 +385,9 @@ def _face_cut(face: Box, size: Size, p: FindingParams) -> bool:
 
 
 def _joint_cut(s: Subject, size: Size, p: FindingParams) -> bool:
-    """Сустав (колено, щиколотка, запястье, локоть) у самого края кадра — край режет по нему."""
-    if s.keypoints is None:
+    """Сустав (колено, щиколотка, запястье, локоть) у самого края кадра — край режет по нему;
+    только у человека среднего плана и крупнее (общий план — не кадрирование человека)."""
+    if s.keypoints is None or s.box.height < p.joint_min_height * size.height:
         return False
     m = p.joint_margin * size.height
     for role in JOINTS:
@@ -576,6 +604,10 @@ def findings(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> tuple[Findi
         out += _focus_findings(f, ctx, p, subject, region)
     for index, is_main in f.closed_eyes:
         out.append(Finding(FindingCode.EYES_CLOSED, 1.0 if is_main else 0.7, 0.6, index, None, {}))
+    for index, is_main in f.half_eyes:  # полузакрыты — дефект, но не брак (LABELING, уровень 1)
+        out.append(
+            Finding(FindingCode.EYES_HALF_CLOSED, 0.5 if is_main else 0.35, 0.5, index, None, {})
+        )
     if f.face_cut:
         out.append(Finding(FindingCode.SUBJECT_CUT, 1.0, 0.7, subject, None, {}))
     elif f.joint_cut:

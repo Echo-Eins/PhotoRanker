@@ -8,7 +8,8 @@
   остальные → 2;
 - уровень дефекта колонки — по находкам (labels.model.DEFECT_FINDINGS): тяжесть ≥ 0,5 —
   2 (виден на экране), меньше — 1 (только при 100 %). Видимость система пока не меряет,
-  тяжесть её заменяет до калибровки по разметке.
+  тяжесть её заменяет до калибровки по разметке. Глаза — по степени: полузакрыты — 1,
+  закрыты — 2.
 
 Попарные предпочтения — по месту кадра в серии системы (непрерывный порядок), а не по
 грубой оценке 1–4: иначе равные «2» у кадров ниже второго места выглядели бы отказом
@@ -18,7 +19,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from photoranker.domain.findings import Finding
+from photoranker.domain.findings import Finding, FindingCode
 from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.domain.ranking import ShootRanking
 from photoranker.eval.metrics import preference_scores
@@ -37,6 +38,11 @@ from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import decode
 
 VISIBLE_SEVERITY = 0.5  # тяжесть находки, с которой дефект считается видимым на экране
+# Колонка «глаза» — степень, а не видимость (LABELING: 1 — полузакрыты, 2 — закрыты).
+CODE_LEVEL: Mapping[FindingCode, Level] = {
+    FindingCode.EYES_HALF_CLOSED: Level.MINOR,
+    FindingCode.EYES_CLOSED: Level.VISIBLE,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,12 +63,19 @@ def grade(out: SystemOutput) -> Grade:
     return Grade.SPARE if out.rank == 2 else Grade.WEAK
 
 
+def finding_level(f: Finding) -> Level:
+    fixed = CODE_LEVEL.get(f.code)
+    if fixed is not None:
+        return fixed
+    return Level.VISIBLE if f.severity >= VISIBLE_SEVERITY else Level.MINOR
+
+
 def defect_levels(found: tuple[Finding, ...]) -> dict[Defect, Level]:
     out: dict[Defect, Level] = {}
     for defect, codes in DEFECT_FINDINGS.items():
-        severities = [f.severity for f in found if f.code in codes]
-        if severities:
-            out[defect] = Level.VISIBLE if max(severities) >= VISIBLE_SEVERITY else Level.MINOR
+        levels = [finding_level(f) for f in found if f.code in codes]
+        if levels:
+            out[defect] = max(levels)
     return out
 
 

@@ -13,7 +13,7 @@ from photoranker.analysis.findings import (
     Motion,
     at_level,
     common_level,
-    eye_closed,
+    eye_state,
     eye_states,
     face_eyes_state,
     findings,
@@ -104,10 +104,16 @@ def test_eye_state_rules() -> None:
         return Face(Box(0, 0, size, size), 0.9, None, eye_left=left, eye_right=r, smile=smile)
 
     big = f(eye(0.9, 0.3), eye(0.9, 0.3))
-    assert eye_closed(big, eye(0.4, 0.05), P) is True
-    assert eye_closed(big, eye(0.4, 0.25), P) is False  # просвет большой — не закрыт
-    assert eye_closed(big, eye(0.9, 0.05), P) is False  # модель уверена, что открыт
-    assert eye_closed(big, eye(None, None), P) is None
+    assert eye_state(big, eye(0.4, 0.05), P) == "closed"
+    assert eye_state(big, eye(0.4, 0.25), P) == "open"  # просвет большой — не сомкнут
+    assert eye_state(big, eye(0.9, 0.05), P) == "open"  # модель уверена, что открыт
+    assert eye_state(big, eye(None, None), P) is None
+    # сомкнут: закрыт при малом просвете или моргании больше половины, иначе — полузакрыт
+    assert eye_state(big, eye(0.55, 0.13), P) == "half"  # взгляд вниз, NRW-238: 0,60 / 0,13
+    assert eye_state(big, eye(0.45, 0.13), P) == "closed"
+    assert eye_state(big, eye(0.55, 0.08), P) == "closed"
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.55, 0.13)), P) == "half"
+    assert face_eyes_state(f(eye(0.55, 0.13), eye(0.4, 0.05)), P) == "closed"  # по худшему
     assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05)), P) == "closed"  # подмигивание
     assert face_eyes_state(f(eye(0.9, 0.3), eye(0.9, 0.3)), P) == "open"
     assert face_eyes_state(f(eye(0.9, 0.3), eye(None, None)), P) == "unknown"
@@ -142,7 +148,7 @@ def test_profile_judged_by_near_eye() -> None:
     assert face_eyes_state(f(69.0, shut, wild), P) == "closed"  # поцелуй в профиль
     assert face_eyes_state(f(-69.0, wild, shut), P) == "closed"  # зеркально
     assert face_eyes_state(f(69.0, eye(0.9, 0.3), shut), P) == "open"  # дальний не в счёт
-    assert eye_states(f(69.0, eye(0.9, 0.3), shut), P) == (False, None)
+    assert eye_states(f(69.0, eye(0.9, 0.3), shut), P) == ("open", None)
     assert face_eyes_state(f(30.0, eye(0.9, 0.3), shut), P) == "closed"  # не профиль — оба
     assert face_eyes_state(f(P.eye_profile_yaw, eye(0.9, 0.3), shut), P) == "open"
 
@@ -244,6 +250,18 @@ def test_closed_eyes_of_group_members() -> None:
     assert closed == [(0, 1.0), (1, 0.7)]
 
 
+def test_half_closed_eyes_are_a_defect_not_a_reject() -> None:
+    """Полузакрыты (LABELING, уровень 1): находка 0,5 у главного и 0,35 у члена группы —
+    кадр хуже, но не брак; закрыты — брак."""
+    half = Face(FACE_BOX, 0.9, None, eye_left=eye(0.55, 0.13), eye_right=eye(0.55, 0.13))
+    friend = person(1, 0.4, face(Box(1000, 150, 1140, 320)), box=Box(950, 100, 1250, 1000))
+    f = facts(SHARP, person(0, 0.5, half), friend)
+    found = [(x.code, x.subject, x.severity) for x in findings(f, series_context([f]), P)]
+    assert found == [(FindingCode.EYES_HALF_CLOSED, 0, 0.5)]
+    ranked = rank_series(0, IDS[:1], [f])
+    assert not ranked.verdicts[0].rejected
+
+
 def test_cut_face_and_joint() -> None:
     """Лицо срезано боковым или нижним краем — дефект; срезана макушка при крупном плане —
     нет (портретное кадрирование); колено у самого нижнего края — край режет по суставу."""
@@ -263,6 +281,9 @@ def test_cut_face_and_joint() -> None:
     xy[i], conf[i] = (700, 995), 0.9
     knee = person(0, 0.5, face(), Keypoints(COCO17, xy, conf))
     assert codes(facts(SHARP, knee)) == [FindingCode.CUT_AT_JOINT]
+    # общий план: человек ниже 0,6 высоты кадра — край у его колена не кадрирование человека
+    small = person(0, 0.5, face(), Keypoints(COCO17, xy, conf), box=Box(600, 450, 800, 1000))
+    assert codes(facts(SHARP, small)) == []
 
 
 def test_scene_without_main_subject() -> None:

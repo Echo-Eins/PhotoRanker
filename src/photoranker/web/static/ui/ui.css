@@ -316,6 +316,7 @@ table.targets tr.main td:first-child::before { content: "● "; color: var(--acc
 table.targets td.num, table.targets th.num { text-align: right; }
 .face-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .face-row .state.closed { color: var(--warn); }
+.face-row .state.half { color: var(--ok); }
 .face-row .state.open { color: var(--pick); }
 .errors { color: #ffb1b4; font-size: 12px; white-space: pre-wrap; }
 
@@ -409,9 +410,11 @@ table.targets td.num, table.targets th.num { text-align: right; }
 .ov-joint { stroke: #fff; stroke-width: 6; stroke-linecap: round; }
 .ov-face { fill: none; stroke: rgba(255, 255, 255, .7); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .ov-face.closed { stroke: var(--warn); }
+.ov-face.half { stroke: var(--ok); }
 .ov-eye { fill: none; stroke-width: 2; }
 .ov-eye.open { stroke: var(--pick); }
 .ov-eye.closed { stroke: var(--warn); }
+.ov-eye.half { stroke: var(--ok); }
 .ov-eye.unknown { stroke: rgba(255, 255, 255, .6); }
 .ov-target { fill: none; stroke: #ffe08a; stroke-width: 1.5; stroke-dasharray: 6 4; }
 .ov-target.main { stroke: #fff; stroke-width: 2.5; stroke-dasharray: none; filter: drop-shadow(0 0 2px rgba(0, 0, 0, .9)); }

@@ -3,23 +3,28 @@
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from photoranker.analysis import findings, people
+from photoranker.analysis import ranking as rules
 from photoranker.analysis.findings import FrameInput, series_facts
 from photoranker.analysis.ranking import MODEL, RankingParams, rank_series
 from photoranker.domain.ranking import ShootRanking
 from photoranker.pipeline.roles import EXPOSURE, FOCUS, RANKING, SERIES, SUBJECTS, Role
-from photoranker.pipeline.stage import ShootContext, ShootStage
+from photoranker.pipeline.stage import ShootContext, ShootStage, source_digest
 
 
 @dataclass(frozen=True)
 class RankingStage(ShootStage[ShootRanking]):
     implementation: ClassVar[str] = "ranking.rules"
     # 2: экспозиция; 3: главный объект и уровень цели — по серии; 4: смаз и экспозиция — у
-    # живых. Отпечаток не видит правок кода находок: правила изменились — версия растёт.
+    # живых. Правки правил меняют отпечаток и без версии: в параметрах хэш их исходников.
     version: ClassVar[int] = 4
     provides: ClassVar[Role[Any]] = RANKING
     requires: ClassVar[tuple[Role[Any], ...]] = (SERIES, FOCUS, SUBJECTS, EXPOSURE)
 
     settings: RankingParams = RankingParams()
+
+    def params(self) -> dict[str, object]:
+        return {**super().params(), "rules": source_digest(findings, people, rules)}
 
     def run(self, ctx: ShootContext) -> ShootRanking:
         records = {rec.id: rec for rec in ctx.photos}

@@ -273,3 +273,31 @@ def test_shoot_result_follows_the_shoot_contents(
     total = catalog.artifact(shoot_scope(shoot.id), "t_total", pipeline.fingerprint(TOTAL))
     assert total is not None and total.payload is not None
     assert decode(Total, total.payload).photos == 4
+
+
+def test_shoot_stages_fingerprint_follows_rules_source(tmp_path: Path) -> None:
+    """Стадии съёмки кладут в параметры хэш исходников правил: правка правил меняет их
+    отпечаток без ручной версии. Хэш — от содержимого файлов модулей."""
+    import importlib.util
+
+    from photoranker.analysis import findings, people, series
+    from photoranker.analysis import ranking as rules
+    from photoranker.pipeline.stage import source_digest
+    from photoranker.stages.ranking import RankingStage
+    from photoranker.stages.series import SeriesStage
+
+    assert RankingStage().params()["rules"] == source_digest(findings, people, rules)
+    assert SeriesStage().params()["rules"] == source_digest(series, people)
+
+    def module(name: str, text: str):  # type: ignore[no-untyped-def]
+        path = tmp_path / f"{name}.py"
+        path.write_text(text)
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None and spec.loader is not None
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    a, b = module("rules_a", "LIMIT = 0.5\n"), module("rules_b", "LIMIT = 0.6\n")
+    assert source_digest(a) != source_digest(b)
+    assert len(source_digest(a)) == 16

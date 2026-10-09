@@ -4,11 +4,12 @@
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
+from photoranker.analysis import people, series
 from photoranker.analysis.people import frame_people
 from photoranker.analysis.series import Frame, SeriesParams, find_series
 from photoranker.domain.series import Series, SeriesSet
 from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS, Role
-from photoranker.pipeline.stage import ShootContext, ShootStage
+from photoranker.pipeline.stage import ShootContext, ShootStage, source_digest
 from photoranker.storage.catalog import capture_sort_key
 
 
@@ -22,6 +23,10 @@ class SeriesStage(ShootStage[SeriesSet]):
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
 
     settings: SeriesParams = SeriesParams()
+
+    def params(self) -> dict[str, object]:
+        """Правки правил серий меняют отпечаток сами: в параметрах хэш их исходников."""
+        return {**super().params(), "rules": source_digest(series, people)}
 
     def run(self, ctx: ShootContext) -> SeriesSet:
         frames, alone = [], []

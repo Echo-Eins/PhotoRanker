@@ -10,10 +10,14 @@
 стадий она получает из контекста.
 """
 
+import hashlib
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from enum import StrEnum
+from functools import cache
+from pathlib import Path
+from types import ModuleType
 from typing import Any, ClassVar, Protocol
 
 from photoranker.domain.geometry import Rescale
@@ -80,6 +84,21 @@ class _StageBase:
 
     def params(self) -> dict[str, object]:
         return {f.name: getattr(self, f.name) for f in fields(self)}  # type: ignore[arg-type]
+
+
+@cache
+def source_digest(*modules: ModuleType) -> str:
+    """Хэш исходников модулей. Стадии съёмки (серии, оценка) кладут его в параметры: их
+    правила живут в analysis/*, и правка правил без новой версии стадии оставляла бы в
+    кэше старые результаты (так и вышло 2026-10-09). Пересчёт таких стадий дешёвый —
+    150 кадров за доли секунды, — поэтому лишний пересчёт после правки комментария не
+    страшен. Покадровые стадии дорогие: у них версия по-прежнему поднимается вручную."""
+    h = hashlib.sha256()
+    for module in modules:
+        if module.__file__ is None:
+            raise ValueError(f"у модуля {module.__name__} нет файла исходника")
+        h.update(Path(module.__file__).read_bytes())
+    return h.hexdigest()[:16]
 
 
 class PhotoStage[T](_StageBase, ABC):

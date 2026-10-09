@@ -236,6 +236,22 @@ def test_dynamics_of_limbs_is_not_a_defect() -> None:
     assert run.main_motion is not None and run.main_motion.level is TargetLevel.BODY
 
 
+def test_objects_get_no_motion_or_exposure_findings() -> None:
+    """Предмет сам не движется, а белое у него — по замыслу: главный — плетёный стул с
+    «направленными» краями (Apolda-23) или белая буква (Apolda-40) — без смаза и пересвета.
+    Резкость предмета по-прежнему сравнивается."""
+    chair = Subject(0, SubjectCategory.OBJECT, "chair", Box(400, 300, 900, 900), 0.9, None, None,
+                    None, (), 0.4)  # fmt: skip
+    wicker = report(ts(TargetLevel.OBJECT, 2.5, motion=(3.0, 0.8, 2.6)))
+    white = Tones(9000, 0.2, 0.98, 0.99, 0.65, 0.0)
+    rep = ExposureReport(white, None, (SubjectTones(0, None, white),), 1.0)
+    f = frame_facts(wicker, Subjects((chair,)), SIZE, P, exposure=rep)
+    assert f.main_motion is None and f.main_tones is None
+    assert f.main is not None and f.main.target.level is TargetLevel.OBJECT
+    sharp = frame_facts(report(ts(TargetLevel.OBJECT, 1.0)), Subjects((chair,)), SIZE, P)
+    assert codes(f, sharp) == [FindingCode.FOCUS_MISSED]  # стул мягче соседа, фон резкий
+
+
 def test_closed_eyes_of_group_members() -> None:
     """Глаза закрыты у главного — тяжесть 1, у другого члена группы — 0,7; у прохожего
     позади с мелким лицом — не в счёт (он не в группе)."""

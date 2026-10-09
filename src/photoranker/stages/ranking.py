@@ -13,7 +13,9 @@ from photoranker.pipeline.stage import ShootContext, ShootStage
 @dataclass(frozen=True)
 class RankingStage(ShootStage[ShootRanking]):
     implementation: ClassVar[str] = "ranking.rules"
-    version: ClassVar[int] = 3  # 2: экспозиция; 3: главный объект и уровень цели — по серии
+    # 2: экспозиция; 3: главный объект и уровень цели — по серии; 4: смаз и экспозиция — у
+    # живых. Отпечаток не видит правок кода находок: правила изменились — версия растёт.
+    version: ClassVar[int] = 4
     provides: ClassVar[Role[Any]] = RANKING
     requires: ClassVar[tuple[Role[Any], ...]] = (SERIES, FOCUS, SUBJECTS, EXPOSURE)
 

@@ -327,7 +327,14 @@ def frame_facts(
     index = main if main is not None else main_subject(report, p, subjects)
     subject = None if index is None else {s.index: s for s in subjects.items}.get(index)
     targets = subject_targets(report, None if subject is None else subject.index, p)
-    motion = subject_motion(report, subject.index, p) if subject is not None else None
+    living = subject is not None and subject.category is not SubjectCategory.OBJECT
+    # Предмет сам не движется (смаз движения в LABELING — руки, лицо, ноги, мяч), а плетёная
+    # или полосатая фактура даёт ориентированные края: Apolda-23 — плетёный стул на заднем
+    # плане вышел «смазанным» (3,7). Белое или чёрное у предмета — по замыслу (белая
+    # буква-скульптура, Apolda-40, — «пересвет»), пороги экспозиции мерились по коже.
+    # Поэтому смаз и экспозиция — только у живого главного объекта; резкость предметов
+    # сравнивается как прежде.
+    motion = subject_motion(report, subject.index, p) if subject is not None and living else None
     if (
         subject is not None
         and subject.category is SubjectCategory.PERSON
@@ -361,7 +368,9 @@ def frame_facts(
         and subject.face is not None
         and _face_cut(subject.face.box, size, p),
         joint_cut=subject is not None and _joint_cut(subject, size, p),
-        main_tones=None if subject is None or exposure is None else _main_tones(exposure, subject),
+        main_tones=None
+        if subject is None or not living or exposure is None
+        else _main_tones(exposure, subject),
         frame_tones=None if exposure is None else exposure.frame,
         targets=targets,
     )

@@ -18,6 +18,7 @@ init пишет заготовку с "series": null у каждого кадр�
 """
 
 import argparse
+import http.client
 import itertools
 import json
 import math
@@ -82,7 +83,9 @@ def get(url: str, *, attempts: int = 8) -> bytes:
             if e.code not in (429, 503):
                 raise
             wait = min(120, int(e.headers.get("Retry-After") or 10) + 1)
-        except (urllib.error.URLError, TimeoutError, ConnectionError):
+        except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException):
+            # HTTPException — и обрыв посреди передачи (IncompleteRead): загрузка оригиналов
+            # 2026-10-09 падала на нём целиком
             wait = min(60, 5 * 2**attempt)
         print(f"  повтор через {wait} с", file=sys.stderr)
         time.sleep(wait)

@@ -72,3 +72,27 @@ def test_shoot_file_round_trip(tmp_path: Path) -> None:
     tool.write_shoot(path, data)
     assert json.loads(path.read_text(encoding="utf-8")) == data
     assert path.read_text(encoding="utf-8").count("\n") == 9  # кадр и спорное место — по строке
+
+
+def test_get_retries_broken_transfer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Обрыв посреди передачи (IncompleteRead) — повтор, а не падение загрузки."""
+    import http.client
+
+    calls = []
+
+    class Body:
+        def __enter__(self) -> Body:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            calls.append(1)
+            if len(calls) == 1:
+                raise http.client.IncompleteRead(b"part", 10)
+            return b"ok"
+
+    monkeypatch.setattr(tool.urllib.request, "urlopen", lambda *a, **k: Body())
+    monkeypatch.setattr(tool.time, "sleep", lambda s: None)
+    assert tool.get("https://example.invalid/x") == b"ok" and len(calls) == 2

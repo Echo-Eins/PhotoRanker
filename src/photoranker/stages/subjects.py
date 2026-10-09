@@ -12,7 +12,7 @@ from photoranker.pipeline.stage import PhotoContext, PhotoStage
 @dataclass(frozen=True)
 class SubjectsStage(PhotoStage[Subjects]):
     implementation: ClassVar[str] = "subjects.match"
-    version: ClassVar[int] = 1
+    version: ClassVar[int] = 2  # 2: лицо без пары на животном или предмете — не человек
     provides: ClassVar[Role[Any]] = SUBJECTS
     requires: ClassVar[tuple[Role[Any], ...]] = (DETECTIONS, POSES, FACES)
 

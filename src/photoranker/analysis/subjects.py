@@ -9,7 +9,10 @@
 - лицо ↔ человек — по близости к голове из позы (среднее уверенных носа и глаз),
   в размерах лица; у человека без уверенной головы — лицо должно лежать внутри его маски
   (или рамки), и из нескольких таких берётся меньший: лицо ребёнка перед взрослым лежит
-  и в рамке взрослого. Лицо без пары — отдельный человек (в толпе видны только лица);
+  и в рамке взрослого. Лицо без пары — отдельный человек (в толпе видны только лица),
+  если только оно не лежит на маске животного или предмета: тогда это морда, узор или
+  портрет в газете, а не человек (детектор лиц находит лица на кошачьей морде, ступице
+  колеса, газетных фото) — кроме уверенного лица (водитель за стеклом машины);
 - животные и предметы — как есть: позы животных пока нет.
 
 Глаза объекта — из лица (точки сетки), иначе из позы (только уверенные, без оценки
@@ -53,6 +56,12 @@ class MatchParams:
     face_distance: float = 1.0  # лицо дальше от головы позы (в размерах лица) — не её
     keypoint_confidence: float = 0.3  # уверенность точек головы позы
     eye_confidence: float = 0.5  # глаз из позы — только такой уверенности
+    # Лицо без пары на маске животного или предмета — не человек, если детектор уверен в нём
+    # меньше. Замер 2026-10-09 (Open Images: животные на природе, читающие газеты): 38 таких
+    # лиц — морды кошки и птиц, ступица колеса трактора, портреты в газетах и журналах — с
+    # уверенностью 0,60–0,86; среди лиц людей на NRW, Apolda и демо таких нет ни одного.
+    # 0,9 — тот же порог, с которым стадия лиц оставляет лицо без подтверждения сеткой.
+    object_face_score: float = 0.9
 
 
 def greedy(pairs: Iterable[tuple[float, int, int]]) -> dict[int, int]:
@@ -182,6 +191,18 @@ def _face_owner(
     return greedy(pairs)
 
 
+def _on_any(face: Face, detections: Sequence[Detection]) -> bool:
+    """Центр лица лежит на маске (без маски — в рамке) одной из детекций."""
+    c = face.box.center
+    for d in detections:
+        if d.mask is not None:
+            if bool(d.mask.contains_xy(np.array([c.x]), np.array([c.y]))[0]):
+                return True
+        elif d.box.contains(c):
+            return True
+    return False
+
+
 def assemble(
     detections: Detections, poses: Poses, faces: Faces, frame: Size, params: MatchParams
 ) -> Subjects:
@@ -219,7 +240,7 @@ def assemble(
     found += [
         subject(SubjectCategory.PERSON, "face", f.box, f.score, None, f, None, face_eyes(f))
         for i, f in enumerate(faces.items)
-        if i not in owner
+        if i not in owner and not (f.score < params.object_face_score and _on_any(f, others))
     ]
     found += [subject(d.category, d.label, d.box, d.score, d.mask, None, None, ()) for d in others]
     found.sort(key=lambda s: (-s.prominence, -s.score, s.box.x0, s.box.y0))

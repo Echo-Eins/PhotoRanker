@@ -138,6 +138,23 @@ def test_face_far_from_pose_head_and_lone_face() -> None:
     assert owner.face is None
 
 
+def test_lone_face_on_animal_or_object_is_not_a_person() -> None:
+    """Лицо без пары на маске животного или предмета — морда, узор, портрет в газете, а не
+    человек (кошачья морда — 0,83, ступица колеса — 0,79, газетные фото — 0,60–0,86); уверенное
+    лицо (≥ 0,9: водитель за стеклом) остаётся человеком; лицо вне объектов — тоже."""
+    cat_box = Box(1000, 500, 3000, 2500)
+    cat = Detection(SubjectCategory.ANIMAL, "cat", cat_box, 0.9, full_mask(cat_box))
+    paper = Detection(SubjectCategory.OBJECT, "book", Box(3200, 0, 4000, 800), 0.8)  # без маски
+    muzzle = face((2000, 1200), 600, score=0.83)
+    printed = face((3500, 300), 60, score=0.7)
+    driver = face((1500, 800), 300, score=0.95)
+    lone = face((400, 2800), 200, score=0.8)
+    out = run([cat, paper], [], [muzzle, printed, driver, lone])
+    faces_left = sorted((s.face.box.center.x, s.face.score) for s in out if s.face is not None)
+    assert faces_left == [(400, 0.8), (1500, 0.95)]
+    assert sorted(s.label for s in out) == ["book", "cat", "face", "face"]
+
+
 def test_eyes_from_face_or_pose() -> None:
     body, other = Box(500, 400, 1700, 2900), Box(2500, 400, 3500, 2900)
     f = face((1000, 610), 200)

@@ -212,7 +212,7 @@ def detector_face(det: FaceDetection) -> Face:
 @dataclass(frozen=True)
 class FaceStage(PhotoStage[Faces]):
     implementation: ClassVar[str] = "faces.yunet-facemesh"
-    version: ClassVar[int] = 3  # 2: улыбка (Blendshape); 3: поза головы
+    version: ClassVar[int] = 4  # 2: улыбка (Blendshape); 3: поза головы; 4: поза мелких лиц
     provides: ClassVar[Role[Any]] = FACES
 
     scales: tuple[int, ...] = (640, 1280)

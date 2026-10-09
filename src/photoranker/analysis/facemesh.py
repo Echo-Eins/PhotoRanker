@@ -185,9 +185,15 @@ def eye_aperture(xy: npt.ArrayLike, eye: EyeIndices) -> float:
     return 0.0 if width == 0 else sum(gaps) / (2 * width)
 
 
-def head_pose(xy: npt.ArrayLike, frame: Size) -> HeadPose:
+def head_pose(xy: npt.ArrayLike, frame: Size) -> HeadPose | None:
     """Поворот головы по точкам сетки: solvePnP канонической модели, фокусное расстояние —
-    длинная сторона кадра (угол зрения ~53°; на углы поворота он влияет слабо).
+    длинная сторона кадра (угол зрения ~53°; на углы поворота он влияет слабо). None —
+    решатель не справился: тогда о повороте ничего не известно, но кадр не падает.
+
+    Решатель — SQPnP (глобальный оптимум), а у мелкого лица — итеративный: SQPnP требует
+    заметного разброса точек в долях поля зрения и у лица ~23 px на кадре 18 Мп падает
+    (оригиналы NRW: из-за одного мелкого лица кадр оставался без анализа); итеративный на
+    тех же точках даёт тот же ответ (синтетика: лица 7–1200 px, рыскание 30,0°).
 
     Углы — относительно луча из камеры на голову, а не оси камеры: у человека у края кадра,
     который смотрит в камеру, рыскание и тангаж ≈ 0, а видимость дальнего глаза зависит
@@ -202,7 +208,10 @@ def head_pose(xy: npt.ArrayLike, frame: Size) -> HeadPose:
     model = np.array([POSE_MODEL[i] for i in ids]) * (1.0, -1.0, -1.0)  # оси камеры OpenCV
     f = float(max(frame.width, frame.height))
     camera = np.array([[f, 0.0, frame.width / 2], [0.0, f, frame.height / 2], [0.0, 0.0, 1.0]])
-    _, rvec, tvec = cv2.solvePnP(model, image, camera, None, flags=cv2.SOLVEPNP_SQPNP)
+    solved = _solve_pnp(model, image, camera)
+    if solved is None:
+        return None
+    rvec, tvec = solved
     r, _ = cv2.Rodrigues(rvec)
     # оси луча: z — из камеры на голову, x — горизонталь кадра (без крена)
     z = np.asarray(tvec, np.float64).reshape(3) / float(np.linalg.norm(tvec))
@@ -213,3 +222,21 @@ def head_pose(xy: npt.ArrayLike, frame: Size) -> HeadPose:
     yaw = math.degrees(math.asin(float(np.clip(-r[2, 0], -1.0, 1.0))))
     roll = math.degrees(math.atan2(r[1, 0], r[0, 0]))
     return HeadPose(yaw=-yaw, pitch=-pitch, roll=roll)
+
+
+def _solve_pnp(
+    model: npt.NDArray[np.float64], image: npt.NDArray[np.float64], camera: npt.NDArray[np.float64]
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]] | None:
+    for flag in (cv2.SOLVEPNP_SQPNP, cv2.SOLVEPNP_ITERATIVE):
+        try:
+            ok, rvec, tvec = cv2.solvePnP(model, image, camera, None, flags=flag)
+        except cv2.error:
+            continue
+        if (
+            ok
+            and np.all(np.isfinite(rvec))
+            and np.all(np.isfinite(tvec))
+            and float(np.linalg.norm(tvec)) > 0
+        ):
+            return np.asarray(rvec, np.float64), np.asarray(tvec, np.float64)
+    return None

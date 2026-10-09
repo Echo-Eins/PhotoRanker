@@ -134,6 +134,18 @@ def test_head_pose_recovers_rotation(yaw: float, pitch: float, roll: float) -> N
     assert (pose.roll - roll + 180) % 360 - 180 == pytest.approx(0, abs=0.5)
 
 
+def test_head_pose_of_tiny_face() -> None:
+    """У мелкого лица (~10 px на кадре 18 Мп) SQPnP падает на проверке разброса точек;
+    поза всё равно находится (итеративным решателем), а не роняет кадр."""
+    frame = Size(5184, 3456)
+    xy = posed_face(30, -10, 0, frame, (0, 0, 8000))
+    span = np.ptp(xy[list(POSE_MODEL)][:, 0])
+    assert span < 15
+    pose = head_pose(xy, frame)
+    assert pose is not None
+    assert (pose.yaw, pose.pitch) == (pytest.approx(30, abs=1), pytest.approx(-10, abs=1))
+
+
 def test_head_pose_relative_to_line_of_sight() -> None:
     """Человек у края кадра смотрит в камеру: относительно оси камеры голова повёрнута на
     угол луча (~22°), относительно луча — нет. Видимость дальнего глаза зависит от второго."""

@@ -242,6 +242,7 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .verdict { border-radius: 4px; padding: 0 5px; font-size: 11px; font-weight: 700; letter-spacing: .2px; }
 .verdict.best { background: var(--pick); color: #06210f; }
 .verdict.bad { background: var(--reject); color: #2a0608; }
+.verdict.least { background: var(--warn); color: #2a1a00; }
 .cell .name {
   position: absolute; top: 6px; right: 6px; max-width: 70%;
   font-size: 11px; color: rgba(255, 255, 255, .7);

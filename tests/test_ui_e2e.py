@@ -153,10 +153,15 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
         "брак",
     )
     assert all(badges[p] != "лучший" for p in ("wink.jpg", "upside.jpg", "coffee.jpg"))
-    assert report["bestShown"] == ["astro_1.jpg"] and report["rejectedShown"] == ["closed.jpg"]
-    assert "в 1 серии" in report["pickBestDialog"]
+    # «Лучшие» — лучший в серии и одиночные кадры без брака (по LABELING у одиночного —
+    # оставить или брак); кадр с закрытыми глазами — брак, его отбор не трогает
+    singles = ["wink.jpg", "upside.jpg", "coffee.jpg"]
+    assert report["bestShown"] == ["astro_1.jpg", *singles]
+    assert report["rejectedShown"] == ["closed.jpg"]
+    assert "лучший кадр в 1 серии и 3 одиночных кадра без брака" in report["pickBestDialog"]
     untouched = {p: ["none", 0] for p in expected}
-    assert report["afterPickBest"] == {**untouched, "astro_1.jpg": ["pick", 0]}
+    picked = {p: ["pick", 0] for p in ["astro_1.jpg", *singles]}
+    assert report["afterPickBest"] == {**untouched, **picked}
     assert report["afterPickBestUndo"] == untouched  # Ctrl+Z снимает весь отбор одним шагом
     assert report["verdictSection"].startswith("ОЦЕНКА В СЕРИИ\nместо 1 из 2\nлучший в серии")
     assert report["afterKeys"] == expected

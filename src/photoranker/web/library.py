@@ -264,8 +264,18 @@ class Placed:
 
     @property
     def best(self) -> bool:
-        """Лучший в серии из нескольких кадров (у одиночного «лучший» ничего не значит)."""
-        return self.verdict.rank == 1 and not self.verdict.rejected and self.size > 1
+        """Лучший кадр серии — его оставляют. Одиночный кадр без брака тоже: по LABELING у
+        одиночного только два исхода — оставить или брак."""
+        v = self.verdict
+        return v.rank == 1 and v.analyzed and not v.rejected
+
+    @property
+    def least_bad(self) -> bool:
+        """Серия, где брак у всех кадров (большая группа — в каждом кто-то моргнул): кадр с
+        наименьшим браком. Его предлагают, но не отбирают сами: оставить лучший из брака —
+        решение фотографа, когда момент неповторим (LABELING, раздел 5)."""
+        v = self.verdict
+        return v.rank == 1 and v.analyzed and v.rejected and self.size > 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,8 +306,9 @@ def verdict_summary(p: Placed | None) -> dict[str, Any] | None:
         "rank": v.rank,
         "of": p.size,
         "best": p.best,
+        "leastBad": p.least_bad,
         "rejected": v.rejected,
-        "analyzed": bool(v.contributions),
+        "analyzed": v.analyzed,
         "score": round(v.score, 3),
         "disputed": p.disputed,
         "findings": [[f.code.value, round(f.severity, 2)] for f in v.findings],

@@ -9,7 +9,10 @@ import pytest
 from photoranker.analysis.findings import (
     FindingParams,
     FrameFacts,
+    FrameInput,
     Motion,
+    at_level,
+    common_level,
     eye_closed,
     eye_states,
     face_eyes_state,
@@ -18,10 +21,14 @@ from photoranker.analysis.findings import (
     main_subject,
     main_target,
     series_context,
+    series_facts,
+    series_main,
 )
+from photoranker.analysis.ranking import rank_series
 from photoranker.domain.exposure import ExposureReport, SubjectTones, Tones
 from photoranker.domain.findings import FindingCode
 from photoranker.domain.geometry import Box, Disk, Point, Size
+from photoranker.domain.photo import PhotoId
 from photoranker.domain.sharpness import (
     DirectionalBlur,
     FocusReport,
@@ -43,6 +50,7 @@ from photoranker.domain.subjects import (
 )
 
 P = FindingParams()
+IDS = [PhotoId(c) for c in "abcd"]
 SIZE = Size(1500, 1000)
 
 
@@ -337,3 +345,79 @@ def test_main_subject_does_not_depend_on_measurability() -> None:
     assert f.main is None and f.main_subject is not None and f.main_subject.index == 0
     sharp = frame_facts(report(weak, other, frame_sigma=1.0), people, SIZE, P)
     assert codes(f, sharp) == []  # кадр втрое мягче соседа, но главного не измерить
+
+
+def test_series_compares_on_common_level() -> None:
+    """Расфокус уменьшает число краёв: у мягкого кадра глаз ушёл ниже порога опоры, и кадр
+    мерится «по лицу». Серия сравнивает всех на общем уровне — лице, и мягкий кадр вдвое
+    хуже соседей, а не «резче всех» среди одного себя."""
+    sharp = report(ts(TargetLevel.EYE, 1.0, 300), ts(TargetLevel.FACE, 1.0), frame_sigma=1.0)
+    soft = report(ts(TargetLevel.EYE, 2.0, P.min_support - 1), ts(TargetLevel.FACE, 2.0),
+                  frame_sigma=1.9)  # fmt: skip
+    series = [facts(sharp, MAN), facts(sharp, MAN), facts(soft, MAN)]
+    assert series[2].main is not None and series[2].main.target.level is TargetLevel.FACE
+    assert common_level(series) is TargetLevel.FACE
+    ranked = rank_series(0, IDS[:3], series)
+    worst = next(v for v in ranked.verdicts if v.photo == IDS[2])
+    assert [f.code for f in worst.findings] == [FindingCode.SOFT_OVERALL]
+    # общего уровня нет: берётся измеримый в большинстве, у остальных главной цели нет
+    body = report(ts(TargetLevel.BODY, 1.0))
+    mixed = [facts(sharp, MAN), facts(sharp, MAN), facts(body, MAN)]
+    assert common_level(mixed) is TargetLevel.EYE
+    assert at_level(mixed[2], TargetLevel.EYE).main is None
+
+
+def test_main_subject_is_chosen_by_series() -> None:
+    """Прохожий в одном кадре крупнее группы: главным кадра стал бы он, но главный серии —
+    тот, кто главный в большинстве кадров; в кадре с прохожим он же (сопоставлен по лицу)."""
+
+    def man(index: int, prominence: float, x: float, height: float = 180) -> Subject:
+        f = face(Box(x, 150, x + 0.8 * height, 150 + height))
+        return person(index, prominence, f, box=Box(x - 100, 100, x + 250, 1000))
+
+    def inp(*people: Subject) -> FrameInput:
+        targets = [ts(TargetLevel.FACE, 1.0, subject=x.index) for x in people]
+        return FrameInput(report(*targets), Subjects(people), SIZE)
+
+    alone = inp(man(0, 0.4, 300))
+    passer = inp(man(0, 0.6, 900, 300), man(1, 0.4, 310))
+    frames = [alone, passer, alone]
+    assert series_main(frames, P) == [0, 1, 0]
+    built = series_facts(frames, P)
+    assert [f.main_subject.index for f in built if f is not None and f.main_subject] == [0, 1, 0]
+    # главного серии в кадре нет (остался второй из пары): свой главный остаётся — по нему
+    # глаза, срез, экспозиция, — но резкость с остальными не сравнивается. Одно лицо в
+    # каждом кадре сопоставилось бы всегда (предел analysis.people), поэтому их двое.
+    pair = inp(man(0, 0.5, 300), man(1, 0.3, 800, 150))
+    second = inp(man(0, 0.3, 800, 150))
+    assert series_main([pair, pair, second], P) == [0, 0, None]
+    last = series_facts([pair, pair, second], P)[2]
+    assert last is not None and last.main_subject is not None and last.main is None
+    assert last.targets == ()
+
+
+def test_series_track_of_animal_by_box() -> None:
+    """Не люди сопоставляются по метке и перекрытию рамок: собака — главная в двух кадрах
+    из трёх, в третьем рядом крупнее предмет — главной остаётся собака."""
+
+    def thing(
+        index: int, label: str, category: SubjectCategory, box: Box, prominence: float
+    ) -> Subject:
+        return Subject(index, category, label, box, 0.9, None, None, None, (), prominence)
+
+    dog = thing(0, "dog", SubjectCategory.ANIMAL, Box(400, 300, 900, 900), 0.4)
+    moved = thing(1, "dog", SubjectCategory.ANIMAL, Box(430, 310, 930, 900), 0.4)
+    table = thing(0, "dining table", SubjectCategory.OBJECT, Box(0, 500, 1500, 1000), 0.7)
+
+    def inp(*things: Subject) -> FrameInput:
+        level = {
+            SubjectCategory.ANIMAL: TargetLevel.BODY,
+            SubjectCategory.OBJECT: TargetLevel.OBJECT,
+        }
+        targets = [ts(level[x.category], 1.0, subject=x.index) for x in things]
+        return FrameInput(report(*targets), Subjects(things), SIZE)
+
+    # живой важнее предмета и так; проверяем трек: во втором кадре собака — номер 1
+    assert series_main([inp(dog), inp(table, moved), inp(dog)], P) == [0, 1, 0]
+    far = thing(1, "dog", SubjectCategory.ANIMAL, Box(1200, 0, 1450, 200), 0.1)
+    assert series_main([inp(dog), inp(table, far)], P) == [0, None]  # не перекрывается — другая

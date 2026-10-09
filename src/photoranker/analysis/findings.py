@@ -7,19 +7,22 @@
 (в комментариях); решающие пороги калибруются по разметке.
 
 Резкость сравнивается внутри серии: абсолютные σ разнятся по камерам и объективам, а в
-серии одна камера и один сюжет. Поэтому «мягко» — относительно лучшего кадра серии с целью
-того же уровня (глаз с глазом); у серии из одного кадра таких выводов нет.
+серии одна камера и один сюжет. Поэтому «мягко» — относительно лучшего кадра серии, у
+одного и того же главного объекта и на одном уровне цели для всей серии (глаз с глазом,
+лицо с лицом); у серии из одного кадра таких выводов нет.
 """
 
 import math
+from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
-from photoranker.analysis.people import PeopleParams, frame_people, group
+from photoranker.analysis.people import PeopleParams, align, frame_people, group
+from photoranker.analysis.subjects import greedy
 from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.findings import Finding, FindingCode
-from photoranker.domain.geometry import Box, Size
+from photoranker.domain.geometry import Box, Point, Size
 from photoranker.domain.sharpness import FocusReport, RegionSharpness, TargetSharpness
 from photoranker.domain.subjects import (
     EyeObservation,
@@ -101,6 +104,9 @@ class FindingParams:
     # Лицо выше этой доли кадра — крупный план, край режет его по замыслу (оригиналы NRW:
     # лицо во всю высоту кадра, у края подбородок или нос — портретное кадрирование).
     close_up: float = 0.5
+    # Один и тот же объект в соседних кадрах серии (кроме людей с лицами — их сопоставляют
+    # по лицам): та же метка и рамки, перенесённые сдвигом камеры, перекрываются не меньше.
+    track_iou: float = 0.3
     joint_margin: float = 0.03  # сустав ближе к краю (доли высоты) — край режет по суставу
     joint_confidence: float = 0.5
     # Экспозиция — по главному объекту (кожа лица, без лица — маска). Замер 2026-10-08:
@@ -206,19 +212,28 @@ def main_subject(
     return candidates[0] if candidates else None
 
 
+def subject_targets(
+    report: FocusReport, subject: int | None, p: FindingParams
+) -> tuple[TargetSharpness, ...]:
+    """Измеримые цели объекта, по одной на уровень, от самой важной; из двух глаз — более
+    резкий (фокусируют на ближний)."""
+    best: dict[TargetLevel, TargetSharpness] = {}
+    for t in report.targets:
+        if subject is None or t.target.subject != subject or not usable(t, p):
+            continue
+        old = best.get(t.target.level)
+        if old is None or (t.edge_sigma_frame or math.inf) < (old.edge_sigma_frame or math.inf):
+            best[t.target.level] = t
+    return tuple(best[level] for level in sorted(best))
+
+
 def main_target(
     report: FocusReport, p: FindingParams, subjects: Subjects | None = None
 ) -> TargetSharpness | None:
-    """Главная цель — у главного объекта самая важная цель, которую можно измерить, а из
-    двух глаз — более резкий (фокусируют на ближний). None — главное кадр или цели главного
-    объекта не измерить."""
-    subject = main_subject(report, p, subjects)
-    own = [t for t in report.targets if t.target.subject == subject and usable(t, p)]
-    if subject is None or not own:
-        return None
-    level = min(t.target.level for t in own)
-    same = [t for t in own if t.target.level == level]
-    return min(same, key=lambda t: t.edge_sigma_frame or math.inf)
+    """Главная цель кадра — у главного объекта самая важная цель, которую можно измерить.
+    None — главное кадр или цели главного объекта не измерить."""
+    targets = subject_targets(report, main_subject(report, p, subjects), p)
+    return targets[0] if targets else None
 
 
 def motion_blur(sh: RegionSharpness, p: FindingParams) -> Motion | None:
@@ -271,6 +286,9 @@ class FrameFacts:
     joint_cut: bool  # край кадра режет главного человека по суставу
     main_tones: Tones | None = None  # тона главного объекта: кожа лица, без лица — маска
     frame_tones: Tones | None = None  # None — экспозиция не мерилась
+    # Измеримые цели главного объекта по уровням (subject_targets): из них серия выбирает
+    # общий уровень сравнения (common_level). Пусто — сравнивать нечего.
+    targets: tuple[TargetSharpness, ...] = ()
 
 
 def frame_facts(
@@ -280,10 +298,13 @@ def frame_facts(
     p: FindingParams,
     people: PeopleParams = PeopleParams(),
     exposure: ExposureReport | None = None,
+    main: int | None = None,
 ) -> FrameFacts:
-    main = main_target(report, p, subjects)
-    index = main_subject(report, p, subjects)
+    """Факты кадра. main — номер главного объекта, выбранного по серии (series_main); без
+    него — самый заметный в кадре (main_subject)."""
+    index = main if main is not None else main_subject(report, p, subjects)
     subject = None if index is None else {s.index: s for s in subjects.items}.get(index)
+    targets = subject_targets(report, None if subject is None else subject.index, p)
     motion = subject_motion(report, subject.index, p) if subject is not None else None
     if (
         subject is not None
@@ -301,7 +322,7 @@ def frame_facts(
     )
     return FrameFacts(
         size=size,
-        main=main,
+        main=targets[0] if targets else None,
         main_subject=subject,
         frame_sigma=report.frame_sigma_frame
         if report.frame.edge_support >= p.min_frame_support
@@ -315,6 +336,7 @@ def frame_facts(
         joint_cut=subject is not None and _joint_cut(subject, size, p),
         main_tones=None if subject is None or exposure is None else _main_tones(exposure, subject),
         frame_tones=None if exposure is None else exposure.frame,
+        targets=targets,
     )
 
 
@@ -348,6 +370,133 @@ def _joint_cut(s: Subject, size: Size, p: FindingParams) -> bool:
 
 
 # ---- кадр в серии --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class FrameInput:
+    """Измерения кадра, из которых собираются его факты."""
+
+    report: FocusReport
+    subjects: Subjects
+    size: Size
+    exposure: ExposureReport | None = None
+
+
+def _links(a: FrameInput, b: FrameInput, p: FindingParams, people: PeopleParams) -> dict[int, int]:
+    """Объекты кадра a ↦ те же объекты в соседнем кадре b (номера Subject.index). Люди с
+    лицами — по выравниванию лиц (analysis.people), остальные — та же метка и перекрытие
+    рамок (в долях высоты кадра, с поправкой на сдвиг и приближение камеры по лицам)."""
+    fa, fb = frame_people(a.subjects, a.size, people), frame_people(b.subjects, b.size, people)
+    pa = [x for x in a.subjects.items if x.category is SubjectCategory.PERSON]
+    pb = [x for x in b.subjects.items if x.category is SubjectCategory.PERSON]
+    alignment = align(fa, fb, people)
+    out = {} if alignment is None else {pa[i].index: pb[j].index for i, j in alignment.pairs}
+
+    def norm(box: Box, size: Size) -> Box:
+        k = 1.0 / size.height
+        return Box(box.x0 * k, box.y0 * k, box.x1 * k, box.y1 * k)
+
+    def moved(box: Box) -> Box:
+        if alignment is None:
+            return box
+        p0, p1 = alignment.forward(Point(box.x0, box.y0)), alignment.forward(Point(box.x1, box.y1))
+        return Box(p0.x, p0.y, p1.x, p1.y)
+
+    taken = set(out.values())
+    candidates = []
+    for x in a.subjects.items:
+        if x.index in out:
+            continue
+        bx = moved(norm(x.box, a.size))
+        for y in b.subjects.items:
+            if y.index in taken or y.label != x.label:
+                continue
+            iou = bx.iou(norm(y.box, b.size))
+            if iou >= p.track_iou:
+                candidates.append((1.0 - iou, x.index, y.index))
+    return out | greedy(candidates)
+
+
+def series_main(
+    frames: Sequence[FrameInput], p: FindingParams, people: PeopleParams = PeopleParams()
+) -> list[int | None]:
+    """Главный объект серии в каждом кадре (Subject.index; None — в кадре его нет).
+
+    Объект один и тот же в соседних кадрах, если их связывает сопоставление (_links); так
+    складываются «треки». Главный объект серии — трек, который главный (main_subject) в
+    большинстве кадров, при равенстве — с большей суммой заметности. Иначе прохожий,
+    оказавшийся крупнее в одном кадре, стал бы в нём главным, и резкость сравнивалась бы
+    у разных людей."""
+    parent: dict[tuple[int, int], tuple[int, int]] = {}
+
+    def find(x: tuple[int, int]) -> tuple[int, int]:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(1, len(frames)):
+        for ia, ib in _links(frames[i - 1], frames[i], p, people).items():
+            parent[find((i, ib))] = find((i - 1, ia))
+    votes: Counter[tuple[int, int]] = Counter()
+    for i, fr in enumerate(frames):
+        own = main_subject(fr.report, p, fr.subjects)
+        if own is not None:
+            votes[find((i, own))] += 1
+    if not votes:
+        return [None] * len(frames)
+    weight: dict[tuple[int, int], float] = {}
+    for i, fr in enumerate(frames):
+        for x in fr.subjects.items:
+            root = find((i, x.index))
+            weight[root] = weight.get(root, 0.0) + x.prominence
+    track = max(votes, key=lambda t: (votes[t], weight.get(t, 0.0)))
+    out: list[int | None] = []
+    for i, fr in enumerate(frames):
+        members = [x.index for x in fr.subjects.items if find((i, x.index)) == track]
+        out.append(min(members) if members else None)
+    return out
+
+
+def series_facts(
+    frames: Sequence[FrameInput | None],
+    p: FindingParams,
+    people: PeopleParams = PeopleParams(),
+) -> list[FrameFacts | None]:
+    """Факты кадров серии (None — кадр не проанализирован) с главным объектом серии. Где
+    его нет, главный — свой (по нему глаза, срез, экспозиция), но резкость такого кадра с
+    остальными не сравнивается: это другой объект."""
+    present = [(i, fr) for i, fr in enumerate(frames) if fr is not None]
+    mains = series_main([fr for _, fr in present], p, people)
+    out: list[FrameFacts | None] = [None] * len(frames)
+    for (i, fr), m in zip(present, mains, strict=True):
+        f = frame_facts(fr.report, fr.subjects, fr.size, p, people, fr.exposure, main=m)
+        if m is None and f.main_subject is not None and any(x is not None for x in mains):
+            f = replace(f, main=None, targets=())
+        out[i] = f
+    return out
+
+
+def common_level(facts: Sequence[FrameFacts | None]) -> TargetLevel | None:
+    """Уровень цели, на котором резкость сравнивается во всей серии: самый важный из
+    измеримых во всех кадрах, где главный объект вообще измерим. Расфокус уменьшает число
+    краёв, и мягкий глаз уходит ниже порога опоры — сравнивать его кадр «по лицу», а
+    резкие соседние «по глазу», значило бы не сравнивать вовсе. Общего уровня нет —
+    уровень, измеримый в большинстве кадров (при равенстве — важнейший)."""
+    levels = [{t.target.level for t in f.targets} for f in facts if f is not None and f.targets]
+    if not levels:
+        return None
+    common = set.intersection(*levels)
+    if common:
+        return min(common)
+    counts = Counter(level for each in levels for level in each)
+    return min(counts, key=lambda level: (-counts[level], level))
+
+
+def at_level(f: FrameFacts, level: TargetLevel | None) -> FrameFacts:
+    """Факты кадра с главной целью на уровне серии; у кадра его нет — главной цели нет."""
+    main = next((t for t in f.targets if t.target.level == level), None)
+    return replace(f, main=main)
 
 
 @dataclass(frozen=True, slots=True)

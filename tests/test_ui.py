@@ -444,7 +444,8 @@ def test_ranking_in_summary_and_details(env: Env) -> None:
     pair = [v["a/1.jpg"], v["a/2.jpg"]]
     assert sorted(x["rank"] for x in pair) == [1, 2] and all(x["of"] == 2 for x in pair)
     assert [x["best"] for x in pair].count(True) == 1 and all(x["disputed"] for x in pair)
-    assert v["b/3.jpg"]["of"] == 1 and not v["b/3.jpg"]["best"]  # одиночный — не «лучший»
+    # одиночный без брака — «лучший» (оставить): по LABELING у него два исхода
+    assert v["b/3.jpg"]["of"] == 1 and v["b/3.jpg"]["best"] and not v["b/3.jpg"]["leastBad"]
     best = next(p for p in ("a/1.jpg", "a/2.jpg") if v[p]["best"])
     shown = library.photo(env.shoot_id, best)
     assert shown["exposure"]["frame"]["p50"] > 0 and shown["exposure"]["subjects"] == []
@@ -453,3 +454,21 @@ def test_ranking_in_summary_and_details(env: Env) -> None:
     # объектов нет (подделка) — главная цель не выбрана, оценка по резкости кадра
     assert {c["feature"] for c in details["contributions"]} == {"focus.frame_rel"}
     library.close()
+
+
+def test_best_and_least_bad_places() -> None:
+    """Лучший — первый кадр серии без брака, и одиночный тоже; в серии, где брак у всех,
+    первый — «лучший из брака» (только предложение); непроанализированный — ни то ни другое."""
+    from photoranker.domain.photo import PhotoId
+    from photoranker.domain.ranking import PhotoVerdict
+    from photoranker.web.library import Placed
+
+    def placed(rank: int, size: int, *, rejected: bool = False, analyzed: bool = True) -> Placed:
+        v = PhotoVerdict(PhotoId("a"), rank, 0.5, rejected, (), (), None, None, analyzed)
+        return Placed(v, 0, size, False)
+
+    assert placed(1, 1).best and not placed(1, 1).least_bad
+    assert not placed(1, 1, rejected=True).best and not placed(1, 1, rejected=True).least_bad
+    assert placed(1, 3).best and not placed(2, 3).best
+    assert placed(1, 3, rejected=True).least_bad and not placed(2, 3, rejected=True).least_bad
+    assert not placed(1, 1, analyzed=False).best

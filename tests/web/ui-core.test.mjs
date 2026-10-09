@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   History, arrange, centerOn, relativeSync, viewCenter, clampView, decide, fitView, formatNumber, gradeSharpness,
-  featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, plural,
+  featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
   rangeSelect, sortPhotos, syncView,
   visibleRows, zoomAround,
 } from '../../src/photoranker/web/static/ui/core.js';
@@ -207,4 +207,18 @@ test('оценки ранжирования: фильтры по находка�
   assert.equal(findingText('blur.camera_shake'), 'шевелёнка');
   assert.equal(featureText('focus.target_rel'), 'резкость главного (от лучшего в серии)');
   assert.equal(findingText('new.code'), 'new.code');
+});
+
+test('отбор лучших: лучшие серий и одиночные без брака, лучший из брака — отдельно, решения не трогаются', () => {
+  const v = (extra) => ({ rank: 1, of: 2, best: false, leastBad: false, rejected: false, findings: [], ...extra });
+  const ps = [
+    photo('series', 0, { verdict: v({ best: true }) }),
+    photo('single', 1, { verdict: v({ of: 1, best: true }) }),
+    photo('blinks', 2, { verdict: v({ rejected: true, leastBad: true }) }),
+    photo('decided', 3, { verdict: v({ best: true }), flag: 'reject' }),
+    photo('plain', 4, {}),
+  ];
+  const { best, least } = pickCandidates(ps);
+  assert.deepEqual(best.map((p) => p.path), ['series', 'single']);
+  assert.deepEqual(least.map((p) => p.path), ['blinks']);
 });

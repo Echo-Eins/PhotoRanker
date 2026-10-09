@@ -14,7 +14,7 @@ from photoranker.domain.findings import FindingCode
 from photoranker.domain.geometry import Box
 from photoranker.domain.photo import PhotoId
 from photoranker.domain.ranking import ShootRanking
-from photoranker.domain.sharpness import FocusReport
+from photoranker.domain.sharpness import FocusReport, RegionSharpness
 from photoranker.domain.subjects import TargetLevel
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.pipeline import Pipeline
@@ -27,7 +27,7 @@ from photoranker.stages.series import SeriesStage
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import decode
 from tests.conftest import write_jpeg
-from tests.test_findings import MAN, SHARP, face, facts, person, report, ts
+from tests.test_findings import MAN, SHARP, P, face, facts, person, report, ts
 from tests.test_series_stage import ConstEmbedding, SquareFace
 
 IDS = [PhotoId(c) for c in "abcd"]
@@ -145,3 +145,14 @@ def test_missing_sharpness_is_neutral() -> None:
     assert [v.photo for v in r.verdicts] == [IDS[0], IDS[2], IDS[1]]  # c — посередине, как медиана
     middle = r.verdicts[1]
     assert {x.feature for x in middle.contributions} == {"focus.target_rel", "focus.frame_rel"}
+
+
+def test_analyzed_without_measurements_is_still_analyzed() -> None:
+    """Кадр проанализирован, но мерить нечего (цели мельче порога опоры, находок нет):
+    вкладов нет, а кадр — проанализирован; не проанализирован — только без фактов."""
+    sparse = RegionSharpness(80, 80, 1.0, 2.0, None)  # карта кадра без опоры (превью)
+    bare = facts(FocusReport(sparse, (ts(TargetLevel.FACE, 1.0, P.min_support - 1),), 1.0), MAN)
+    r = rank_series(0, IDS[:2], [bare, None])
+    first, second = r.verdicts
+    assert first.analyzed and first.contributions == () and first.rank == 1
+    assert not second.analyzed

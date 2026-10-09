@@ -38,6 +38,7 @@ class PhotoVerdict:
     contributions: tuple[Contribution, ...]
     main_subject: int | None  # Subject.index главного объекта серии в этом кадре
     note: str | None  # причина словами от VLM: только у спорных серий
+    analyzed: bool = True  # False — кадр не проанализирован: места в конце, выводов нет
 
 
 @dataclass(frozen=True, slots=True)

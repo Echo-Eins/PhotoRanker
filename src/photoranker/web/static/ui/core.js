@@ -128,6 +128,14 @@ export function hasFinding(p, prefix) {
   return Boolean(p.verdict?.findings.some(([code]) => code.startsWith(prefix)));
 }
 
+/** Кого «Отобрать лучшие» отметит «оставить»: best — лучшие кадры серий и одиночные кадры
+ *  без брака; least — лучший из брака в сериях, где брак у всех (только по выбору
+ *  фотографа). Кадры, по которым уже есть решение, не трогаются. */
+export function pickCandidates(photos) {
+  const free = photos.filter((p) => p.flag === 'none');
+  return { best: free.filter((p) => p.verdict?.best), least: free.filter((p) => p.verdict?.leastBad) };
+}
+
 /** filter: {flag, closedEyes, soft, best, rejected, unanalyzed}. С оценками ранжирования
  *  «глаза» и «нерезкие» — по находкам; без них — по предварительным пометкам. */
 export function matches(p, filter, grades) {

@@ -13,6 +13,8 @@ from dataclasses import dataclass, replace
 from photoranker.analysis.findings import (
     FindingParams,
     FrameFacts,
+    at_level,
+    common_level,
     findings,
     frame_ratio,
     series_context,
@@ -103,8 +105,11 @@ def rank_series(
     p: RankingParams = RankingParams(),
 ) -> SeriesRanking:
     """Кадры серии (в порядке съёмки) и их факты (None — кадр не проанализирован) → места.
-    Порядок: проанализированные без брака по баллу, затем отсеянные, затем без анализа —
-    о них выводов нет, и браком они не помечаются; при равном балле — порядок съёмки."""
+    Резкость сравнивается на общем для серии уровне цели (common_level). Порядок:
+    проанализированные без брака по баллу, затем отсеянные, затем без анализа — о них
+    выводов нет, и браком они не помечаются; при равном балле — порядок съёмки."""
+    level = common_level(facts)
+    facts = [None if f is None else at_level(f, level) for f in facts]
     ctx = series_context([f for f in facts if f is not None])
     found_all = [None if f is None else findings(f, ctx, p.findings) for f in facts]
     vectors = _neutral_fill(
@@ -119,7 +124,8 @@ def rank_series(
         zip(photos, facts, found_all, vectors, strict=True)
     ):
         if f is None or found is None or vec is None:
-            rows.append(((2, 0.0, order), PhotoVerdict(photo, 0, 0.0, False, (), (), None, None)))
+            empty = PhotoVerdict(photo, 0, 0.0, False, (), (), None, None, analyzed=False)
+            rows.append(((2, 0.0, order), empty))
             continue
         contrib = contributions(vec, p)
         score = sum(c.amount for c in contrib)

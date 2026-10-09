@@ -330,7 +330,9 @@ export function exposureHtml(ex, mainSubject) {
 export function verdictHtml(v) {
   if (!v.analyzed) return '<section><h3>Оценка в серии</h3><div class="muted">кадр не проанализирован — оценки нет</div></section>';
   const place = v.of > 1 ? `место ${v.rank} из ${v.of}` : 'одиночный кадр';
-  const status = v.rejected ? '<span class="verdict bad">брак</span>' : v.best ? '<span class="verdict best">лучший в серии</span>' : '';
+  const status = v.leastBad ? '<span class="verdict least">лучший из брака</span>'
+    : v.rejected ? '<span class="verdict bad">брак</span>'
+      : v.best ? `<span class="verdict best">${v.of > 1 ? 'лучший в серии' : 'оставить'}</span>` : '';
   const findings = v.findings.length
     ? `<ul class="findings">${v.findings.map((f) => `<li><b>${findingText(f.code)}</b>
         <span class="sev" title="тяжесть ${formatNumber(f.severity)}"><i style="width:${Math.round(f.severity * 100)}%"></i></span>
@@ -339,7 +341,8 @@ export function verdictHtml(v) {
   const why = v.contributions.length
     ? `<table class="why"><tbody>${v.contributions.map((c) => `<tr><td class="num ${c.amount >= 0 ? 'plus' : 'minus'}">${c.amount >= 0 ? '+' : '−'}${formatNumber(Math.abs(c.amount))}</td><td>${featureText(c.feature)}</td></tr>`).join('')}</tbody></table>`
     : '';
-  const disputed = v.disputed ? '<div class="warn">два лучших кадра серии почти равны — выбор за вами</div>' : '';
+  const disputed = v.leastBad ? '<div class="warn">в серии брак у всех кадров, у этого — наименьший; оставить ли его, решать вам</div>'
+    : v.disputed ? '<div class="warn">два лучших кадра серии почти равны — выбор за вами</div>' : '';
   return `<section><h3>Оценка в серии</h3>
     <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}
     ${findings}${why ? `<h4>Почему такая оценка</h4>${why}<div class="sub">балл ${formatNumber(v.score)}</div>` : ''}

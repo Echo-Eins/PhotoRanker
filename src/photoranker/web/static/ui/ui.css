@@ -317,6 +317,7 @@ table.targets td.num, table.targets th.num { text-align: right; }
 .face-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .face-row .state.closed { color: var(--warn); }
 .face-row .state.half { color: var(--ok); }
+.face-row .state.wink { color: var(--accent); }
 .face-row .state.open { color: var(--pick); }
 .errors { color: #ffb1b4; font-size: 12px; white-space: pre-wrap; }
 
@@ -411,6 +412,7 @@ table.targets td.num, table.targets th.num { text-align: right; }
 .ov-face { fill: none; stroke: rgba(255, 255, 255, .7); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .ov-face.closed { stroke: var(--warn); }
 .ov-face.half { stroke: var(--ok); }
+.ov-face.wink { stroke: var(--accent); }
 .ov-eye { fill: none; stroke-width: 2; }
 .ov-eye.open { stroke: var(--pick); }
 .ov-eye.closed { stroke: var(--warn); }

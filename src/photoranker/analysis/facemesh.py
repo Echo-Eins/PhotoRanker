@@ -25,7 +25,7 @@ import numpy.typing as npt
 
 from photoranker.domain.geometry import Point, Size
 from photoranker.domain.subjects import HeadPose
-from photoranker.imaging.decode import RGB8, resize_area
+from photoranker.imaging.decode import RGB8, luminance, resize_area
 
 MESH_POINTS = 478
 MESH_INPUT = 256
@@ -68,10 +68,24 @@ class EyeIndices:
     corners: tuple[int, int]
     lids: tuple[tuple[int, int], tuple[int, int]]  # пары «верхнее веко — нижнее»
     iris: int
+    upper: tuple[int, ...]  # край верхнего века от наружного уголка к внутреннему
+    lower: tuple[int, ...]  # край нижнего века, так же
 
 
-EYE_RIGHT = EyeIndices(corners=(33, 133), lids=((160, 144), (158, 153)), iris=IRIS_RIGHT)
-EYE_LEFT = EyeIndices(corners=(263, 362), lids=((385, 380), (387, 373)), iris=IRIS_LEFT)
+EYE_RIGHT = EyeIndices(
+    corners=(33, 133),
+    lids=((160, 144), (158, 153)),
+    iris=IRIS_RIGHT,
+    upper=(246, 161, 160, 159, 158, 157, 173),
+    lower=(7, 163, 144, 145, 153, 154, 155),
+)
+EYE_LEFT = EyeIndices(
+    corners=(263, 362),
+    lids=((385, 380), (387, 373)),
+    iris=IRIS_LEFT,
+    upper=(466, 388, 387, 386, 385, 384, 398),
+    lower=(249, 390, 373, 374, 380, 381, 382),
+)
 
 BLENDSHAPE_SUBSET = (
     0, 1, 4, 5, 6, 7, 8, 10, 13, 14, 17, 21, 33, 37, 39, 40, 46, 52, 53, 54, 55, 58, 61, 63,
@@ -240,3 +254,64 @@ def _solve_pnp(
         ):
             return np.asarray(rvec, np.float64), np.asarray(tvec, np.float64)
     return None
+
+
+# Видна ли радужка: глаз выпрямляется по уголкам, ширина глаза — IRIS_SCALE пикселей.
+IRIS_SCALE = 100
+IRIS_MIN_EYE = 20.0  # px кадра: у глаза уже не по чему судить
+IRIS_MARGIN = 3  # px: отступ внутрь от края век — там лежат ресницы
+IRIS_DARK = 0.6  # темнее этой доли кожи под глазом — зрачок и радужка (и ресницы)
+
+
+def iris_height(rgb: RGB8, xy: npt.ArrayLike, eye: EyeIndices) -> float | None:
+    """Высота видимой тёмной части глаза в ширинах глаза: самый длинный вертикальный отрезок
+    пикселей темнее кожи под глазом внутри просвета век, отступив от края век. При взгляде
+    вниз веко опускается вслед за глазом, и просвет век с «морганием» модели — как у
+    закрытого, но между веками остаётся тёмная полоска радужки; у закрытого глаза тёмное —
+    только линия ресниц. None — глаз слишком мелкий или кожу под ним не измерить.
+
+    Замер 2026-10-09 (оригиналы NRW и тестовые лица, сверено при 100 %): закрытые — 0–0,05
+    (ресницы), взгляд вниз и прищур с видимой радужкой — 0,07–0,11, открытые — 0,15–0,30."""
+    pts = np.asarray(xy, np.float64).reshape(-1, 2)
+    a, b = pts[eye.corners[0]], pts[eye.corners[1]]
+    width = float(np.linalg.norm(b - a))
+    if width < IRIS_MIN_EYE:
+        return None
+    size = int(1.6 * IRIS_SCALE)
+    center = (a + b) / 2
+    roi = Roi(
+        Point(float(center[0]), float(center[1])), 1.6 * width, math.atan2(b[1] - a[1], b[0] - a[0])
+    )
+    crop, affine = crop_roi(rgb, roi, size)
+    inverse = np.linalg.inv(affine[:, :2])
+
+    def to_crop(p: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        uv: npt.NDArray[np.float64] = (p - affine[:, 2]) @ inverse.T - 0.5  # центры пикселей
+        return uv
+
+    lum = luminance(crop)
+    contour = to_crop(pts[[*eye.upper, *reversed(eye.lower)]])
+    if to_crop(pts[NOSE_TIP])[1] < size / 2:  # низ кропа — к носу: под глазом щека, не бровь
+        lum = lum[::-1]
+        contour[:, 1] = size - 1 - contour[:, 1]
+    half = size // 2
+    s = IRIS_SCALE
+    skin = float(
+        np.median(lum[half + s // 4 : half + s * 45 // 100, half - s // 4 : half + s // 4])
+    )
+    if skin <= 0:
+        return None
+    mask = np.zeros((size, size), np.uint8)
+    cv2.fillPoly(mask, [np.round(contour).astype(np.int32)], 1)
+    interior = cv2.erode(mask, np.ones((3, 3), np.uint8), iterations=IRIS_MARGIN).astype(bool)
+    dark = interior & (lum < IRIS_DARK * skin)
+    return _longest_vertical_run(dark) / IRIS_SCALE
+
+
+def _longest_vertical_run(mask: npt.NDArray[np.bool_]) -> int:
+    best = 0
+    for column in mask.T:
+        edges = np.flatnonzero(np.diff(np.r_[0, column.astype(np.int8), 0]))
+        if edges.size:
+            best = max(best, int((edges[1::2] - edges[::2]).max()))
+    return best

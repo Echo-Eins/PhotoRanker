@@ -77,8 +77,10 @@ def report(*targets: TargetSharpness, frame_sigma: float = 1.0, frame_motion=Non
     return FocusReport(RegionSharpness(9000, 9000, 1.0, frame_sigma, d), targets, 1.0)
 
 
-def eye(openness: float | None, aperture: float | None) -> EyeObservation:
-    return EyeObservation(Point(0, 0), 5, openness, 1.0, aperture)
+def eye(
+    openness: float | None, aperture: float | None, iris: float | None = None
+) -> EyeObservation:
+    return EyeObservation(Point(0, 0), 5, openness, 1.0, aperture, iris)
 
 
 FACE_BOX = Box(650, 150, 800, 330)
@@ -98,10 +100,10 @@ def person(index: int, prominence: float, f: Face | None = None, keypoints: Keyp
 
 
 def test_eye_state_rules() -> None:
-    def f(
-        r: EyeObservation, left: EyeObservation, *, size: float = 200, smile: float | None = None
-    ) -> Face:
-        return Face(Box(0, 0, size, size), 0.9, None, eye_left=left, eye_right=r, smile=smile)
+    def f(r: EyeObservation, left: EyeObservation, *, size: float = 200, smile: float | None = None,
+          pose: HeadPose | None = None) -> Face:  # fmt: skip
+        return Face(Box(0, 0, size, size), 0.9, None, eye_left=left, eye_right=r, head_pose=pose,
+                    smile=smile)  # fmt: skip
 
     big = f(eye(0.9, 0.3), eye(0.9, 0.3))
     assert eye_state(big, eye(0.4, 0.05), P) == "closed"
@@ -114,7 +116,15 @@ def test_eye_state_rules() -> None:
     assert eye_state(big, eye(0.55, 0.08), P) == "closed"
     assert face_eyes_state(f(eye(0.9, 0.3), eye(0.55, 0.13)), P) == "half"
     assert face_eyes_state(f(eye(0.55, 0.13), eye(0.4, 0.05)), P) == "closed"  # по худшему
-    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05)), P) == "closed"  # подмигивание
+    # один закрыт, другой открыт у лица анфас — подмигивание (моргают оба глаза разом);
+    # второй полузакрыт или не оценён, лицо вполоборота или поза неизвестна — скорее моргание
+    frontal = HeadPose(-5.0, 0.0, 0.0)
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05), pose=frontal), P) == "wink"
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05)), P) == "closed"  # поза неизвестна
+    turned = HeadPose(41.0, 0.0, 0.0)  # NRW-151: дальний глаз мерится «открытым»
+    assert face_eyes_state(f(eye(0.9, 0.3), eye(0.4, 0.05), pose=turned), P) == "closed"
+    assert face_eyes_state(f(eye(0.55, 0.13), eye(0.4, 0.05)), P) == "closed"
+    assert face_eyes_state(f(eye(None, None), eye(0.4, 0.05)), P) == "closed"
     assert face_eyes_state(f(eye(0.9, 0.3), eye(0.9, 0.3)), P) == "open"
     assert face_eyes_state(f(eye(0.9, 0.3), eye(None, None)), P) == "unknown"
 
@@ -149,7 +159,9 @@ def test_profile_judged_by_near_eye() -> None:
     assert face_eyes_state(f(-69.0, wild, shut), P) == "closed"  # зеркально
     assert face_eyes_state(f(69.0, eye(0.9, 0.3), shut), P) == "open"  # дальний не в счёт
     assert eye_states(f(69.0, eye(0.9, 0.3), shut), P) == ("open", None)
-    assert face_eyes_state(f(30.0, eye(0.9, 0.3), shut), P) == "closed"  # не профиль — оба
+    assert face_eyes_state(f(30.0, eye(0.9, 0.3), shut), P) == "wink"  # анфас: видны оба
+    assert face_eyes_state(f(40.0, eye(0.9, 0.3), shut), P) == "closed"  # вполоборота
+    assert face_eyes_state(f(30.0, shut, shut), P) == "closed"
     assert face_eyes_state(f(P.eye_profile_yaw, eye(0.9, 0.3), shut), P) == "open"
 
 
@@ -264,6 +276,33 @@ def test_closed_eyes_of_group_members() -> None:
     out = findings(f, series_context([f]), P)
     closed = [(x.subject, x.severity) for x in out if x.code is FindingCode.EYES_CLOSED]
     assert closed == [(0, 1.0), (1, 0.7)]
+
+
+def test_iris_decides_between_closed_and_looking_down() -> None:
+    """Веки сомкнуты по мерам — решает радужка: видна тёмная полоска (взгляд вниз,
+    NRW-153: 0,08) — полузакрыт; одни ресницы (NRW-130: 0) — закрыт, даже если по мерам
+    вышло бы «полузакрыт». Открытый по мерам глаз радужкой не перепроверяется."""
+    big = Face(Box(0, 0, 200, 200), 0.9, None, eye_left=eye(0.9, 0.3), eye_right=eye(0.9, 0.3))
+    assert eye_state(big, eye(0.4, 0.05, iris=0.08), P) == "half"
+    assert eye_state(big, eye(0.4, 0.05, iris=0.0), P) == "closed"
+    assert eye_state(big, eye(0.55, 0.13, iris=0.02), P) == "closed"
+    assert eye_state(big, eye(0.55, 0.13, iris=P.eye_iris_visible), P) == "half"
+    assert eye_state(big, eye(0.9, 0.3, iris=0.0), P) == "open"
+
+
+def test_wink_is_not_a_defect() -> None:
+    """Подмигивание — выражение, не брак: ни у главного, ни у члена группы."""
+    wink = Face(
+        FACE_BOX,
+        0.9,
+        None,
+        eye_left=eye(0.4, 0.05),
+        eye_right=eye(0.9, 0.3),
+        head_pose=HeadPose(-5.0, 0.0, 0.0),
+    )
+    f = facts(SHARP, person(0, 0.5, wink))
+    assert f.closed_eyes == () and f.half_eyes == ()
+    assert codes(f) == []
 
 
 def test_half_closed_eyes_are_a_defect_not_a_reject() -> None:

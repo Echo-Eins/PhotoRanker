@@ -57,6 +57,12 @@ class FindingParams:
     # 0,37–0,44 при просвете 0,13–0,16.
     eye_shut_aperture: float = 0.10
     eye_shut_openness: float = 0.5
+    # Важнее этих двух — видна ли радужка (EyeObservation.iris): при взгляде вниз веко
+    # опускается вслед за глазом, и меры — как у закрытого, но между веками тёмная полоска.
+    # Сомкнутый глаз с видимой радужкой — полузакрыт, без неё — закрыт; правило по мерам
+    # выше — только когда радужку не измерить (мелкий глаз). Замер 2026-10-09 (сверено при
+    # 100 %): закрытые — 0–0,05 (ресницы), взгляд вниз и прищур — 0,06–0,11.
+    eye_iris_visible: float = 0.06
     # Прищур от улыбки — норма (LABELING v1.1). Замер 2026-10-08 (Open Images, метки Smile и
     # Laugh, 39 лиц; Apolda-15 на 3840 px): у улыбающихся (улыбка ≥ 0,5) с опущенными веками
     # и взглядом вниз моргание до 0,66 при просвете 0,03–0,09 — по двум мерам «закрыты»;
@@ -73,6 +79,11 @@ class FindingParams:
     # невозможные 0,47–0,73. Судим по ближнему. Наклон головы читающих не выделяет: у них
     # тангаж −8…−10°, у смотрящих в камеру с открытыми глазами бывает −11…−19°.
     eye_profile_yaw: float = 45.0
+    # Подмигивание — только у лица близко к анфасу, когда оба глаза видны уверенно: у лиц
+    # вполоборота (NRW-151, −245: рыскание 41° и −44°) дальний глаз за переносицей и очками
+    # мерился «открытым» при закрытом ближнем, и моргание выходило «подмигиванием».
+    # Настоящее подмигивание (тестовый снимок) — рыскание −5°.
+    wink_max_yaw: float = 30.0
     # Опора — краевых точек в области цели; σ по меньшему числу между кадрами не
     # сравнивается. Замер 2026-10-08 на оригиналах NRW (18 Мп, высокий ISO): внутри серии,
     # где лицо по пробе стабильно (±10 %), глаз с опорой 50–100 даёт 0,34–0,50 медианы
@@ -168,6 +179,8 @@ def eye_state(face: Face, e: EyeObservation, p: FindingParams) -> EyeState | Non
     limit = 1.0 - p.smile_blink if smiling(face, p) else p.eye_closed_openness
     if not (e.openness < limit and e.aperture < p.eye_closed_aperture):
         return "open"
+    if e.iris is not None:
+        return "half" if e.iris >= p.eye_iris_visible else "closed"
     shut = e.aperture < p.eye_shut_aperture or e.openness <= p.eye_shut_openness
     return "closed" if shut else "half"
 
@@ -192,13 +205,23 @@ def eye_states(face: Face, p: FindingParams) -> tuple[EyeState | None, EyeState 
     return one(face.eye_right, "right"), one(face.eye_left, "left")
 
 
-type EyesState = Literal["open", "half", "closed", "unknown"]
+type EyesState = Literal["open", "half", "closed", "wink", "unknown"]
 
 
 def face_eyes_state(face: Face, p: FindingParams) -> EyesState:
-    """closed (подмигивание тоже) / half / open / unknown — по худшему глазу. Открыты —
-    если оценены оба глаза, а в профиль — ближний."""
+    """closed / half / open / unknown — по худшему глазу; wink — подмигивание. Открыты —
+    если оценены оба глаза, а в профиль — ближний.
+
+    Подмигивание: лицо близко к анфасу (оба глаза видны уверенно), один глаз закрыт, другой
+    открыт. Моргают оба глаза разом, поэтому один закрытый глаз при открытом втором — не
+    пойманное камерой моргание, а выражение: подмигивание или прищур одним глазом. Это не
+    дефект, как и прищур от улыбки. Если второй глаз полузакрыт или не оценён, или лицо
+    повёрнуто (поза неизвестна) — это скорее моргание."""
     states = eye_states(face, p)
+    pose = face.head_pose
+    frontal = pose is not None and abs(pose.yaw) <= p.wink_max_yaw
+    if frontal and sorted(map(str, states)) == ["closed", "open"]:
+        return "wink"
     for worst in ("closed", "half"):
         if worst in states:
             return worst

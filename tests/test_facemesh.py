@@ -212,3 +212,79 @@ def test_verify_rejects_other_version(tmp_path: Path) -> None:
     asset.path(models).write_bytes(b"v2")
     with pytest.raises(AssetError, match="другой"):
         verify(asset, models)
+
+
+def synthetic_eye(opening: tuple[float, float], width: float = 120.0, *, kind: str,
+                  left: bool = False, turn: int = 0) -> tuple[np.ndarray, np.ndarray]:  # fmt: skip
+    """Кожа 170, над глазом тёмная бровь. kind: "down" — в просвете век белок 235 и полоска
+    радужки 40; "shut" — в просвете линия ресниц; "lid" — сетка дала просвет шире, чем есть:
+    в нём кожа века 165 и ресницы. opening — (над, под) линией уголков, доли ширины; left —
+    левый глаз (наружный уголок справа); turn — поворот снимка на 90° (±1)."""
+    import cv2
+
+    from photoranker.analysis.facemesh import EYE_LEFT, EYE_RIGHT, NOSE_TIP
+
+    eye = EYE_LEFT if left else EYE_RIGHT
+    img = np.full((400, 600, 3), 170, np.uint8)
+    xy = np.zeros((MESH_POINTS, 2))
+    cx, cy = 300.0, 200.0
+    img[
+        int(cy - 0.45 * width) : int(cy - 0.2 * width),
+        int(cx - 0.5 * width) : int(cx + 0.5 * width),
+    ] = 50
+    sign = -1.0 if left else 1.0  # от наружного уголка к внутреннему
+    xy[eye.corners[0]] = (cx - sign * width / 2, cy)
+    xy[eye.corners[1]] = (cx + sign * width / 2, cy)
+    t = (np.arange(7) + 1) / 8
+    xs = cx - sign * width / 2 + sign * width * t
+    xy[list(eye.upper)] = np.c_[xs, cy - opening[0] * width * np.sin(np.pi * t)]
+    xy[list(eye.lower)] = np.c_[xs, cy + opening[1] * width * np.sin(np.pi * t)]
+    xy[NOSE_TIP] = (cx, cy + 1.2 * width)
+    contour = np.vstack([xy[list(eye.upper)], xy[list(eye.lower)][::-1]])
+    mask = np.zeros((400, 600), np.uint8)
+    cv2.fillPoly(mask, [np.round(contour).astype(np.int32)], 1)
+    img[mask > 0] = 235 if kind == "down" else 165
+    if kind == "down":
+        disk = np.zeros_like(mask)
+        cv2.circle(disk, (int(cx), int(cy + 0.08 * width)), int(0.2 * width), 1, -1)
+        img[(disk > 0) & (mask > 0)] = 40
+    else:  # ресницы по линии смыкания
+        line = np.c_[xs, cy + 0.01 * width + np.zeros(7)]
+        cv2.polylines(img, [np.round(line).astype(np.int32)], False, (30, 30, 30), 3)
+    if kind == "lid":  # и тёмные края век по контуру сетки — ресницы там, где их ищет сетка
+        for lid in (eye.upper, eye.lower):
+            rim = np.round(xy[list(lid)]).astype(np.int32)
+            cv2.polylines(img, [rim], False, (30, 30, 30), 6)
+    if turn == 1:  # снимок повёрнут на 90° по часовой: (x, y) → (H − y, x)
+        img = np.ascontiguousarray(np.rot90(img, k=-1))
+        xy = np.c_[400 - xy[:, 1], xy[:, 0]]
+    elif turn == -1:  # против часовой: (x, y) → (y, W − x)
+        img = np.ascontiguousarray(np.rot90(img, k=1))
+        xy = np.c_[xy[:, 1], 600 - xy[:, 0]]
+    return img, xy
+
+
+def test_iris_height_tells_looking_down_from_closed() -> None:
+    """Взгляд вниз: веки почти сомкнуты, но тёмная полоска радужки видна; закрытый глаз —
+    только линия ресниц, даже если сетка дала просвет шире; ответ не зависит от глаза
+    (у левого кроп перевёрнут: кожа под глазом — со стороны носа, не брови) и поворота
+    снимка; мелкий глаз не меряется."""
+    from photoranker.analysis.facemesh import EYE_LEFT, EYE_RIGHT, iris_height
+    from photoranker.analysis.findings import FindingParams
+
+    down, xy = synthetic_eye((0.05, 0.13), kind="down")
+    seen = iris_height(down, xy, EYE_RIGHT)
+    assert seen is not None and seen >= 0.08
+    for left in (False, True):
+        eye = EYE_LEFT if left else EYE_RIGHT
+        for turn in (0, 1, -1):
+            img, pts = synthetic_eye((0.05, 0.13), kind="down", left=left, turn=turn)
+            assert iris_height(img, pts, eye) == pytest.approx(seen, abs=0.02), (left, turn)
+            img, pts = synthetic_eye((0.03, 0.05), kind="shut", left=left, turn=turn)
+            shut = iris_height(img, pts, eye)  # край ресниц при растеризации — до 0,03
+            assert shut is not None and shut <= 0.04, (left, turn)
+    img, pts = synthetic_eye((0.05, 0.10), kind="lid")  # просвет по сетке шире, в нём веко
+    lid = iris_height(img, pts, EYE_RIGHT)  # ресницы у уголков сходятся — 0,05, но не 0,06
+    assert lid is not None and lid < FindingParams().eye_iris_visible
+    tiny, xy_tiny = synthetic_eye((0.05, 0.13), width=15, kind="down")
+    assert iris_height(tiny, xy_tiny, EYE_RIGHT) is None

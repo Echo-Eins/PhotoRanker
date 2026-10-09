@@ -58,6 +58,7 @@ from photoranker.analysis.facemesh import (
     eye_aperture,
     eye_width,
     head_pose,
+    iris_height,
     roi_from_landmarks,
 )
 from photoranker.analysis.multiscale import Candidate, merge_multiscale, model_size
@@ -181,7 +182,7 @@ def to_detection(
 
 
 def mesh_eye(
-    xy: npt.NDArray[np.float64], eye: EyeIndices, blink: float, presence: float
+    xy: npt.NDArray[np.float64], eye: EyeIndices, blink: float, presence: float, rgb: RGB8
 ) -> EyeObservation:
     center = xy[eye.iris]
     return EyeObservation(
@@ -190,6 +191,7 @@ def mesh_eye(
         openness=1.0 - blink,
         confidence=presence,
         aperture=eye_aperture(xy, eye),
+        iris=iris_height(rgb, xy, eye),
     )
 
 
@@ -212,7 +214,8 @@ def detector_face(det: FaceDetection) -> Face:
 @dataclass(frozen=True)
 class FaceStage(PhotoStage[Faces]):
     implementation: ClassVar[str] = "faces.yunet-facemesh"
-    version: ClassVar[int] = 4  # 2: улыбка (Blendshape); 3: поза головы; 4: поза мелких лиц
+    # 2: улыбка (Blendshape); 3: поза головы; 4: поза мелких лиц; 5: видна ли радужка
+    version: ClassVar[int] = 5
     provides: ClassVar[Role[Any]] = FACES
 
     scales: tuple[int, ...] = (640, 1280)
@@ -321,8 +324,8 @@ class FaceStage(PhotoStage[Faces]):
             det.box,
             det.score,
             landmarks,
-            eye_left=mesh_eye(xy, EYE_LEFT, ex.blink_left, mesh.presence),
-            eye_right=mesh_eye(xy, EYE_RIGHT, ex.blink_right, mesh.presence),
+            eye_left=mesh_eye(xy, EYE_LEFT, ex.blink_left, mesh.presence, rgb),
+            eye_right=mesh_eye(xy, EYE_RIGHT, ex.blink_right, mesh.presence, rgb),
             head_pose=head_pose(xy, Size(rgb.shape[1], rgb.shape[0])),
             smile=ex.smile,
         )

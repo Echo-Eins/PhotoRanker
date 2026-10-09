@@ -257,6 +257,9 @@ class EyeObservation:
     openness: float | None  # оценка модели: 0 — закрыт, 1 — открыт; None — не оценивалось
     confidence: float
     aperture: float | None = None  # просвет век / ширина глаза (≈0,3 открыт, <0,15 закрыт)
+    # высота видимой тёмной части (зрачок, радужка) в ширинах глаза: при взгляде вниз веки
+    # опущены, но радужка видна (≥ 0,07), у закрытого — только ресницы (≤ 0,05)
+    iris: float | None = None
 
     def __post_init__(self) -> None:
         if self.radius <= 0:

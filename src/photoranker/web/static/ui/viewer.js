@@ -268,7 +268,7 @@ export function drawLayers(svg, details, layers) {
         const state = e.state ?? 'unknown';
         svg.append(el('circle', { cx: e.x, cy: e.y, r: e.r, class: `ov-eye ${state}` }));
       }
-      const text = { open: 'глаза открыты', half: 'глаза полузакрыты?', closed: 'глаза закрыты?', unknown: 'глаза: не оценить' }[f.state];
+      const text = { open: 'глаза открыты', half: 'глаза полузакрыты?', closed: 'глаза закрыты?', wink: 'подмигивает', unknown: 'глаза: не оценить' }[f.state];
       svg.append(label(x0, y1, text, f.state, 'below'));
     }
   }
@@ -386,11 +386,11 @@ function panelHtml(p, d, st) {
       ${d.frame.motion ? `<div class="warn">похоже на смаз всего кадра (${formatNumber(d.frame.motion.angle, 0)}°)</div>` : ''}</section>`);
   }
   if (d.faces.length) {
-    const states = { open: 'открыты', half: 'полузакрыты?', closed: 'закрыты?', unknown: 'не оценить' };
+    const states = { open: 'открыты', half: 'полузакрыты?', closed: 'закрыты?', wink: 'подмигивает', unknown: 'не оценить' };
     parts.push(`<section><h3>Глаза <span class="faint">· предварительно</span></h3>${d.faces.map((f, i) => `
       <div class="face-row"><span>лицо ${i + 1}</span><span class="state ${f.state}">${states[f.state]}</span>
       <span class="muted">${f.eyes.map((e) => `${e.side === 'right' ? 'пр.' : 'лев.'} ${e.openness === null ? '—' : formatNumber(e.openness)}/${e.aperture === null ? '—' : formatNumber(e.aperture)}`).join(' · ')}${f.smile === null ? '' : ` · улыбка ${formatNumber(f.smile)}`}${f.yaw !== null && Math.abs(f.yaw) >= st.thresholds.eyeProfileYaw ? ` · в профиль (${formatNumber(Math.abs(f.yaw), 0)}°) — по ближнему глазу` : ''}</span></div>`).join('')}
-      <p class="note">открытость (модель) / просвет век; сомкнут глаз, у которого низки обе меры (при улыбке — только явное моргание: прищур от улыбки — норма); закрыт — если просвет совсем мал или моргание больше половины, иначе полузакрыт (не брак). У лиц мельче ${st.thresholds.eyeMinFace} px глаза не оцениваются.</p></section>`);
+      <p class="note">открытость (модель) / просвет век; сомкнут глаз, у которого низки обе меры (при улыбке — только явное моргание: прищур от улыбки — норма); закрыт — если просвет совсем мал или моргание больше половины, иначе полузакрыт (не брак); если между веками видна радужка (взгляд вниз) — полузакрыт. Один глаз закрыт при открытом втором — подмигивание, не дефект. У лиц мельче ${st.thresholds.eyeMinFace} px глаза не оцениваются.</p></section>`);
   }
   if (d.targets.length) {
     const main = d.main ? JSON.stringify(d.main.region) : null;

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from photoranker.analysis.findings import FindingParams, face_eyes_state
 from photoranker.assets import FACE_ASSETS, missing
 from photoranker.domain.subjects import EyeObservation, Face, Faces, KeypointRole
 from photoranker.ingest import ingest_directory
@@ -115,6 +116,8 @@ def test_closed_eyes(results: dict[str, tuple[Faces, int, int]]) -> None:
     for e in eyes(only_face(results, "closed_eyes.jpg")):
         openness, aperture = measured(e)
         assert openness < 0.35 and aperture < 0.08  # (0,14–0,16; 0,03–0,04)
+        assert e.iris is not None and e.iris <= 0.03  # между веками — только ресницы (0,00)
+    assert face_eyes_state(only_face(results, "closed_eyes.jpg"), FindingParams()) == "closed"
 
 
 def test_upside_down_face(results: dict[str, tuple[Faces, int, int]]) -> None:
@@ -138,4 +141,6 @@ def test_wink(results: dict[str, tuple[Faces, int, int]]) -> None:
     right, left = eyes(only_face(results, "wink.jpg"))
     (open_r, ap_r), (open_l, ap_l) = measured(right), measured(left)
     assert open_l < open_r - 0.25  # (0,49 против 0,91)
+    # один глаз закрыт, второй открыт, оба видны — подмигивание, а не пойманное моргание
+    assert face_eyes_state(only_face(results, "wink.jpg"), FindingParams()) == "wink"
     assert ap_l < 0.5 * ap_r  # (0,055 против 0,205)

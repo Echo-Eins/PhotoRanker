@@ -241,8 +241,10 @@ tls/                       самоподписанный сертификат �
      "evidence": {"openness": 0.21, "aperture": 0.04}}
   ],
   "contributions": [
-    {"code": "main_sharpness", "value": 1.0, "weight": 1.0, "amount": 1.0,
-     "text": "резкость главного (от лучшего в серии)"}
+    {"code": "focus.target_rel", "value": 1.0, "weight": 1.0, "amount": 1.0,
+     "text": "резкость главного (от лучшего в серии)"},
+    {"code": "focus.frame_rel", "value": 1.0, "weight": 0.3, "amount": 0.3,
+     "text": "резкость кадра (от лучшего в серии)"}
   ],
   "people": {"count": 3, "persons": ["per_a1…", "per_c9…"], "eyes_closed": 1, "smiling": 2},
   "animals": {"count": 0, "labels": []},
@@ -273,9 +275,9 @@ tls/                       самоподписанный сертификат �
 | `series` | серия, позиция кадра в ней по времени, размер, id лучшего кадра |
 | `main` | главный объект серии в этом кадре: вид (`person` / `animal` / `object` / `scene`), метка детектора, номер объекта, уровень цели (`eye` / `face` / `head` / `body` / `object` / `frame`), резкость: σ краёв и отношение к лучшему кадру серии |
 | `findings[].code` | коды `FindingCode`: `focus.missed`, `focus.soft_overall`, `blur.camera_shake`, `blur.subject_motion`, `eyes.closed`, `eyes.half_closed`, `exposure.highlights_clipped`, `exposure.shadows_crushed`, `exposure.subject_under`, `exposure.subject_over`, `framing.subject_cut`, `framing.cut_at_joint` |
-| `findings[].effect` | `reject` — из-за неё кадр в браке; `warn` — снижает балл; `info` — пометка (например, полузакрытые глаза). Порог — дело сервера, клиенту его знать не нужно |
+| `findings[].effect` | `reject` — из-за неё кадр в браке; `warn` — снижает балл (например, полузакрытые глаза); `info` — только пометка, на балл не влияет. Правило — дело сервера, клиенту его знать не нужно |
 | `findings[]` прочее | сила и уверенность 0…1, номер объекта, область для подсветки `[x0, y0, x1, y1]`, текст, измерения-доказательства |
-| `contributions` | вклады в балл: признак, значение, вес, вклад = значение × вес, текст |
+| `contributions` | вклады в балл: признак (`focus.target_rel`, `focus.frame_rel` или код находки), значение, вес, вклад = значение × вес, текст; сумма вкладов — `score` |
 | `people` | число людей; `persons` — id групп-людей (пусто, если узнавание выключено); сколько с закрытыми глазами и улыбаются |
 | `animals` | число и метки животных |
 | `exposure` | медиана яркости главного объекта, доли выбитого и провала кадра |

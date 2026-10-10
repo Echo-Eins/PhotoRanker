@@ -1,0 +1,13 @@
+[package]
+name = "f0-files"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Ф0 (в): хэши BLAKE2b-128, жёсткие ссылки и копии, превью RAW — замер для приложения Tauri"
+license = "AGPL-3.0-or-later"
+
+[dependencies]
+blake2b_simd = "1.0.5"
+rawler = "0.8.0"
+rayon = "1.12.0"
+walkdir = "2.5.0"

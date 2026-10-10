@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Атлас — замер Ф0</title>
+<!--
+  Ф0 (а): прототип сцены Атласа — замер, не продукт (PLATFORM.md, раздел 6).
+  20 000 кадров миниатюрами-«карточками», рёбра k ближайших, свечение, выбор через буфер id.
+  Параметры адреса: n, edges (k рёбер на кадр, 0 — без), bloom (0/1), pick (gpu, cpu, 0),
+  auto (облёт с замером), seconds (длительность замера), bench (цена кадра: 120 кадров подряд,
+  каждый дожидается видеокарты чтением пикселя — время работы, а не потолок частоты кадров;
+  gl.finish в Chrome не ждёт).
+  Данные — atlas_data.py и layout_bench.py; three.js 0.170.0 — в vendor/.
+-->
+<style>
+  :root { --bg: #07090f; --fg: #cfd6e4; --muted: #7d879c; --accent: #7aa2ff; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg);
+    font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas { display: block; }
+  #hud { position: fixed; left: 12px; top: 10px; white-space: pre; color: var(--muted);
+    pointer-events: none; text-shadow: 0 1px 2px #000; }
+  #hud b { color: var(--fg); font-weight: 600; }
+</style>
+<script type="importmap">
+  { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<div id="hud">загрузка…</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const q = new URLSearchParams(location.search);
+const opt = {
+  n: +(q.get('n') ?? 20000), edges: +(q.get('edges') ?? 4), bloom: q.get('bloom') !== '0',
+  pick: q.get('pick') ?? 'cpu', auto: q.get('auto') === '1', bench: q.get('bench') === '1', seconds: +(q.get('seconds') ?? 15),
+};
+const PAGE_CELLS = 64, PER_PAGE = PAGE_CELLS * PAGE_CELLS, SPREAD = 60;
+const hud = document.getElementById('hud');
+const t0 = performance.now();
+
+const [pos, knn] = await Promise.all([
+  fetch('positions.bin').then(r => r.arrayBuffer()).then(b => new Float32Array(b)),
+  fetch('knn.bin').then(r => r.arrayBuffer()).then(b => new Int32Array(b)),
+]);
+const N = Math.min(opt.n, pos.length / 3);
+const pages = Math.ceil(N / PER_PAGE);
+const loader = new THREE.TextureLoader();
+const textures = await Promise.all([...Array(pages).keys()].map(p => loader.loadAsync(`page-${p}.jpg`)));
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+for (const t of textures) {
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+}
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x07090f);
+scene.fog = new THREE.FogExp2(0x07090f, 0.006);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 2000);
+camera.position.set(0, 0, 140);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+
+// Карточки: по мешу на страницу атласа (одна текстура — один вызов отрисовки).
+const uniforms = { uHover: { value: -1 }, uSize: { value: 1.0 } };
+const cardVertex = `
+  attribute vec3 aOffset; attribute vec2 aCell; attribute float aIndex;
+  uniform float uHover; uniform float uSize;
+  varying vec2 vUv; varying vec2 vLocal; varying float vHover; varying float vDepth;
+  #ifdef PICK
+  flat varying float vId;
+  #endif
+  void main() {
+    float hover = abs(aIndex - uHover) < 0.5 ? 1.0 : 0.0;
+    vec4 mv = modelViewMatrix * vec4(aOffset, 1.0);
+    mv.xy += position.xy * uSize * (1.0 + 0.8 * hover);   // карточка всегда лицом к камере
+    gl_Position = projectionMatrix * mv;
+    vLocal = position.xy * 2.0;
+    vUv = vec2((aCell.x + uv.x) / ${PAGE_CELLS}.0, 1.0 - (aCell.y + 1.0 - uv.y) / ${PAGE_CELLS}.0);
+    vHover = hover; vDepth = -mv.z;
+    #ifdef PICK
+    vId = aIndex + 1.0;
+    #endif
+  }`;
+const cardFragment = `
+  uniform sampler2D uPage; uniform vec3 fogColor; uniform float fogDensity;
+  varying vec2 vUv; varying vec2 vLocal; varying float vHover; varying float vDepth;
+  void main() {
+    vec2 d = max(abs(vLocal) - 0.82, 0.0);
+    float r = length(d) / 0.18;                       // скруглённые углы
+    if (r > 1.0) discard;
+    vec3 c = texture2D(uPage, vUv).rgb;
+    float rim = smoothstep(0.86, 1.0, max(abs(vLocal.x), abs(vLocal.y)));
+    c = mix(c, vec3(0.48, 0.64, 1.0) * 1.6, rim * (0.25 + 0.75 * vHover));
+    float fog = 1.0 - exp(-fogDensity * fogDensity * vDepth * vDepth);
+    gl_FragColor = vec4(mix(c, fogColor, fog), 1.0);
+    #include <colorspace_fragment>
+  }`;
+const pickFragment = `
+  flat varying float vId; varying vec2 vLocal;
+  void main() {
+    if (length(max(abs(vLocal) - 0.82, 0.0)) / 0.18 > 1.0) discard;
+    float id = vId;
+    gl_FragColor = vec4(mod(id, 256.0), mod(floor(id / 256.0), 256.0), floor(id / 65536.0), 255.0) / 255.0;
+  }`;
+
+const quad = new THREE.PlaneGeometry(1, 1);
+const cards = [], pickScene = new THREE.Scene();
+for (let p = 0; p < pages; p++) {
+  const from = p * PER_PAGE, count = Math.min(PER_PAGE, N - from);
+  const g = new THREE.InstancedBufferGeometry();
+  g.index = quad.index;
+  g.setAttribute('position', quad.getAttribute('position'));
+  g.setAttribute('uv', quad.getAttribute('uv'));
+  const offset = new Float32Array(count * 3), cell = new Float32Array(count * 2), index = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const k = from + i;
+    offset.set([pos[3 * k] * SPREAD, pos[3 * k + 1] * SPREAD, pos[3 * k + 2] * SPREAD], 3 * i);
+    cell.set([i % PAGE_CELLS, Math.floor(i / PAGE_CELLS)], 2 * i);
+    index[i] = k;
+  }
+  g.setAttribute('aOffset', new THREE.InstancedBufferAttribute(offset, 3));
+  g.setAttribute('aCell', new THREE.InstancedBufferAttribute(cell, 2));
+  g.setAttribute('aIndex', new THREE.InstancedBufferAttribute(index, 1));
+  g.instanceCount = count;
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), SPREAD * 2);
+  const m = new THREE.ShaderMaterial({
+    uniforms: { ...uniforms, uPage: { value: textures[p] }, fogColor: { value: scene.fog.color },
+      fogDensity: { value: scene.fog.density } },
+    vertexShader: cardVertex, fragmentShader: cardFragment,
+  });
+  const mesh = new THREE.Mesh(g, m);
+  scene.add(mesh); cards.push(mesh);
+  const pm = new THREE.ShaderMaterial({ uniforms, vertexShader: cardVertex, fragmentShader: pickFragment,
+    defines: { PICK: 1 } });
+  pickScene.add(new THREE.Mesh(g, pm));
+}
+
+// Рёбра «похож»: k ближайших по DINOv2, без повторов пары.
+let edgeCount = 0;
+if (opt.edges > 0) {
+  const seen = new Set(), pts = [];
+  for (let i = 0; i < N; i++) for (let j = 0; j < opt.edges; j++) {
+    const k = knn[8 * i + j];
+    if (k >= N) continue;
+    const key = i < k ? i * N + k : k * N + i;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pts.push(pos[3 * i] * SPREAD, pos[3 * i + 1] * SPREAD, pos[3 * i + 2] * SPREAD,
+             pos[3 * k] * SPREAD, pos[3 * k + 1] * SPREAD, pos[3 * k + 2] * SPREAD);
+  }
+  edgeCount = pts.length / 6;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  scene.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({
+    color: 0x5b7cff, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false })));
+}
+
+let composer = null;
+if (opt.bloom) {
+  composer = new EffectComposer(renderer);
+  composer.addPass(new RenderPass(scene, camera));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.55, 0.4, 0.82));
+  composer.addPass(new OutputPass());
+}
+
+// Выбор: сцена id рисуется в один пиксель под курсором (setViewOffset), чтение — асинхронно.
+const pickTarget = new THREE.WebGLRenderTarget(1, 1);
+const pickBuf = new Uint8Array(4);
+const pointer = { x: innerWidth / 2, y: innerHeight / 2 };
+let pickBusy = false, picks = 0, pickFails = 0;
+const pickMs = [];
+addEventListener('pointermove', e => { pointer.x = e.clientX; pointer.y = e.clientY; });
+function pick() {
+  if (pickBusy) return;
+  const dpr = renderer.getPixelRatio();
+  camera.setViewOffset(innerWidth * dpr, innerHeight * dpr, pointer.x * dpr | 0, pointer.y * dpr | 0, 1, 1);
+  renderer.setRenderTarget(pickTarget);
+  renderer.setClearColor(0x000000, 1);
+  renderer.render(pickScene, camera);
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(0x07090f, 1);
+  camera.clearViewOffset();
+  pickBusy = true;
+  renderer.readRenderTargetPixelsAsync(pickTarget, 0, 0, 1, 1, pickBuf).then(() => {
+    const id = pickBuf[0] + pickBuf[1] * 256 + pickBuf[2] * 65536;
+    uniforms.uHover.value = id - 1;
+    pickBusy = false; picks++;
+  }).catch(() => { pickFails++; pickBusy = false; });
+}
+
+// Выбор на процессоре: центры карточек проецируются на экран, берётся ближайшая к камере
+// карточка, накрывающая курсор. Без чтения с видеокарты — отклик в том же кадре.
+const viewProj = new THREE.Matrix4();
+function pickCpu() {
+  const t = performance.now();
+  viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const e = viewProj.elements, w = innerWidth, h = innerHeight;
+  const focal = h / 2 / Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  let best = -1, bestDepth = Infinity;
+  for (let i = 0; i < N; i++) {
+    const x = pos[3 * i] * SPREAD, y = pos[3 * i + 1] * SPREAD, z = pos[3 * i + 2] * SPREAD;
+    const cw = e[3] * x + e[7] * y + e[11] * z + e[15];
+    if (cw <= 0.1) continue;
+    const sx = ((e[0] * x + e[4] * y + e[8] * z + e[12]) / cw * 0.5 + 0.5) * w;
+    const sy = (0.5 - (e[1] * x + e[5] * y + e[9] * z + e[13]) / cw * 0.5) * h;
+    const half = 0.5 * uniforms.uSize.value * focal / cw;
+    if (Math.abs(sx - pointer.x) < half && Math.abs(sy - pointer.y) < half && cw < bestDepth) {
+      best = i; bestDepth = cw;
+    }
+  }
+  uniforms.uHover.value = best;
+  picks++;
+  pickMs.push(performance.now() - t);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer?.setSize(innerWidth, innerHeight);
+});
+
+const gl = renderer.getContext();
+const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+const frames = [];
+let start = null, last = null, firstFrame = null, done = false;
+
+function flyTo(t) {
+  const r = 30 + 110 * (0.5 + 0.5 * Math.cos(t * 0.5));          // от общего вида к близкому
+  camera.position.set(r * Math.sin(t * 0.3), 20 * Math.sin(t * 0.2), r * Math.cos(t * 0.3));
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld();
+}
+
+function bench() {
+  const cost = [], px = new Uint8Array(4);
+  for (let i = 0; i < 140; i++) {
+    flyTo(i * 0.09);
+    const t = performance.now();
+    if (opt.pick === 'cpu') pickCpu();
+    composer ? composer.render() : renderer.render(scene, camera);
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);   // ждёт конца отрисовки
+    if (i >= 20) cost.push(performance.now() - t);               // 20 кадров прогрева
+  }
+  window.__f0 = { gpu, n: N, edges: edgeCount, bloom: opt.bloom, pick: opt.pick,
+    costMs50: +pct(cost, 0.5).toFixed(2), costMs95: +pct(cost, 0.95).toFixed(2),
+    costMsMax: +Math.max(...cost).toFixed(2), firstFrameMs: Math.round(performance.now() - t0),
+    viewport: `${innerWidth}×${innerHeight}@${devicePixelRatio}` };
+  hud.textContent = JSON.stringify(window.__f0, null, 1);
+}
+
+function frame(now) {
+  if (opt.auto) {
+    const t = (now - (start ?? now)) / 1000;
+    const r = 30 + 110 * (0.5 + 0.5 * Math.cos(t * 0.5));        // от общего вида к близкому
+    camera.position.set(r * Math.sin(t * 0.3), 20 * Math.sin(t * 0.2), r * Math.cos(t * 0.3));
+    camera.lookAt(0, 0, 0);
+    pointer.x = innerWidth * (0.5 + 0.35 * Math.sin(t * 1.7));
+    pointer.y = innerHeight * (0.5 + 0.35 * Math.cos(t * 1.3));
+  } else controls.update();
+  camera.updateMatrixWorld();
+  if (opt.pick === 'gpu') pick(); else if (opt.pick === 'cpu') pickCpu();
+  composer ? composer.render() : renderer.render(scene, camera);
+  if (firstFrame === null) firstFrame = performance.now() - t0;
+  if (last !== null && start !== null && !done) frames.push(now - last);
+  last = now;
+  if (start === null && now - t0 > 2000) start = now;              // 2 с прогрева
+  if (opt.auto && start !== null && !done && now - start > opt.seconds * 1000) finish();
+  requestAnimationFrame(frame);
+}
+
+function pct(a, p) { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; }
+function finish() {
+  done = true;
+  const mean = frames.reduce((a, b) => a + b, 0) / frames.length;
+  window.__f0 = {
+    gpu, n: N, edges: edgeCount, bloom: opt.bloom, pick: opt.pick, frames: frames.length,
+    fps: +(1000 / mean).toFixed(1), p50: +pct(frames, 0.5).toFixed(2), p95: +pct(frames, 0.95).toFixed(2),
+    p99: +pct(frames, 0.99).toFixed(2), firstFrameMs: Math.round(firstFrame), picks, pickFails,
+    pickMs: pickMs.length ? +pct(pickMs, 0.5).toFixed(2) : null, pickMs95: pickMs.length ? +pct(pickMs, 0.95).toFixed(2) : null,
+    viewport: `${innerWidth}×${innerHeight}@${devicePixelRatio}`,
+  };
+  hud.textContent = JSON.stringify(window.__f0, null, 1);
+}
+
+hud.innerHTML = `<b>${N}</b> кадров · рёбер ${edgeCount} · свечение ${opt.bloom ? 'да' : 'нет'} · ${gpu}`;
+if (opt.bench) bench(); else requestAnimationFrame(frame);
+</script>
+</body>
+</html>

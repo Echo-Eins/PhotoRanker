@@ -20,6 +20,8 @@ import shutil
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -409,6 +411,7 @@ class Library:
                     for role in STATUS_ROLES
                 }
             times = [t for i in items if (t := i.record.capture.captured_at) is not None]
+            camera_clock = partial(datetime.replace, tzinfo=None)  # пояс есть не у всех кадров
             out.append(
                 {
                     "id": shoot.id,
@@ -416,8 +419,8 @@ class Library:
                     "root": str(shoot.root),
                     "rootExists": shoot.root.is_dir(),
                     "photos": len(items),
-                    "first": min(times).isoformat() if times else None,
-                    "last": max(times).isoformat() if times else None,
+                    "first": min(times, key=camera_clock).isoformat() if times else None,
+                    "last": max(times, key=camera_clock).isoformat() if times else None,
                     "analyzed": {
                         role: sum(a.status == "ok" for a in arts.values())
                         for role, arts in done.items()

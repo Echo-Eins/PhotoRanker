@@ -113,6 +113,24 @@ def test_shoots_and_photos_summary(env: Env) -> None:
     assert photos[1]["ts"] - photos[0]["ts"] == 1
 
 
+def test_shoot_span_mixes_times_with_and_without_offset(
+    tmp_path: Path, photo_factory: Callable[..., Path]
+) -> None:
+    """Пояс в EXIF есть не у всех кадров (снимки с разных камер, Commons) — первый и
+    последний кадр по часам камеры, как при сортировке, а не ошибка сравнения."""
+    photo_factory("1.jpg", taken=datetime(2026, 10, 7, 12, 0, 5), offset="+03:00")
+    photo_factory("2.jpg", taken=datetime(2026, 10, 7, 12, 0, 0))
+    path = tmp_path / "lib.db"
+    with Catalog(path) as catalog:
+        ingest_directory(catalog, tmp_path / "shoot", "Съёмка")
+    library = Library(path, default_pipeline())
+    try:
+        (s,) = library.shoots()
+    finally:
+        library.close()
+    assert s["first"] == "2026-10-07T12:00:00" and s["last"] == "2026-10-07T12:00:05+03:00"
+
+
 def test_photo_details_and_heatmap(env: Env) -> None:
     d = env.client.get(f"/api/shoots/{env.shoot_id}/photo", params={"path": "b/3.jpg"}).json()
     assert d["roles"]["sharpness_map"]["status"] == "ok" and d["roles"]["focus"] is None

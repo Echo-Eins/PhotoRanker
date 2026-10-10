@@ -183,104 +183,151 @@ tls/                       самоподписанный сертификат �
   "schema": "photoranker.manifest/1",
   "generated_at": "2026-10-11T12:00:00+03:00",
   "revision": 57,
+  "base_revision": null,
   "server": {"name": "Дом-ПК", "version": "0.5.0", "code": "5ec72fd", "pipeline": "a3f1…"},
   "shoot": {"id": "8826dd8d…", "name": "Свадьба Ани и Пети",
             "first": "2026-10-07T09:12:03+03:00", "last": "2026-10-07T23:40:51+03:00"},
   "device": {"id": "dev_k3…", "name": "Ноутбук"},
   "preset": {"name": "wedding", "version": 1},
-  "summary": {"photos": 3000, "series": 412, "best": 389, "keep": 640,
+  "summary": {"photos": 3000, "analyzed": 3000, "series": 412, "best": 389, "keep": 640,
               "review": 37, "reject": 512, "duplicates": 14, "errors": 0},
   "groups": [ … ],
   "photos": [ … ],
+  "removed": {"photos": [], "groups": []},
   "errors": [ {"photo_id": "…", "stage": "faces", "message": "…"} ]
 }
 ```
 
-`device` — устройство, для которого собран манифест: пути `client.path` — его.
+| Поле | Смысл |
+|---|---|
+| `revision` | ревизия съёмки, по которой собран манифест |
+| `base_revision` | `null` — манифест целиком; число — только изменения после этой ревизии (`?since=`): в `photos` и `groups` — изменённые записи целиком, в `removed` — id убранного |
+| `server.code`, `server.pipeline` | версия кода и отпечаток конвейера: по ним видно, чем посчитано |
+| `device` | устройство, для которого собран манифест: `client.path` у кадров — его пути |
+| `preset` | профиль съёмки (веса и исключения), с которым считалась оценка |
+| `summary` | счётчики по итоговым решениям (`decision.value`) |
 
 ### 4.2. Кадр
 
 ```json
 {
   "photo_id": "b2c4…",
+  "revision": 55,
   "client": {"path": "DCIM/100CANON/IMG_0412.JPG", "size": 8123456,
              "mtime": "2026-10-07T14:03:12+03:00"},
   "image": {"format": "jpeg", "width": 6000, "height": 4000},
-  "capture": {"time": "2026-10-07T14:03:11.250+03:00", "time_source": "exif",
-              "camera": "Canon EOS R6", "lens": "RF 50mm F1.8 STM",
+  "capture": {"time": "2026-10-07T14:03:11.250+03:00", "time_zone": "+03:00",
+              "time_source": "exif", "camera": "Canon EOS R6", "lens": "RF 50mm F1.8 STM",
               "focal_mm": 50, "f_number": 1.8, "exposure_s": 0.004, "iso": 400,
               "gps": {"lat": 55.7963, "lon": 49.1088, "source": "exif"}},
-  "status": "done",
+  "analysis": {"status": "done", "missing": []},
   "decision": {
-    "value": "best",
-    "source": "system",
-    "rating": 4,
+    "value": "keep",
+    "rating": 5,
     "color": "green",
-    "rank": 1, "of": 6, "score": 1.30,
-    "contested": false,
-    "reason": "Лучший в серии: глаз резче остальных, все глаза открыты"
+    "source": "user",
+    "system": {"value": "best", "rating": 4, "color": "green", "rank": 1, "of": 6,
+               "score": 1.30, "contested": false,
+               "reason": "Лучший в серии: глаз резче остальных, все глаза открыты"},
+    "user": {"value": "keep", "rating": 5, "color": null, "at": "2026-10-11T11:02:40+03:00"}
   },
   "series": {"id": "ser_7k2m…", "position": 3, "size": 6, "best": "b2c4…"},
   "main": {"kind": "person", "label": "person", "subject": 0, "target": "eye",
            "sharpness": {"sigma": 1.21, "vs_best": 1.0}},
   "findings": [
-    {"code": "eyes.closed", "severity": 0.7, "subject": 2,
-     "text": "закрыты глаза у человека #2"}
+    {"code": "eyes.closed", "effect": "reject", "severity": 0.7, "confidence": 0.9,
+     "subject": 2, "region": [3120, 980, 3380, 1240],
+     "text": "закрыты глаза у человека #2",
+     "evidence": {"openness": 0.21, "aperture": 0.04}}
   ],
   "contributions": [
-    {"code": "main_sharpness", "value": 1.0, "text": "резкость главного (от лучшего в серии)"}
+    {"code": "main_sharpness", "value": 1.0, "weight": 1.0, "amount": 1.0,
+     "text": "резкость главного (от лучшего в серии)"}
   ],
   "people": {"count": 3, "persons": ["per_a1…", "per_c9…"], "eyes_closed": 1, "smiling": 2},
   "animals": {"count": 0, "labels": []},
   "exposure": {"subject_median": 0.48, "clipped_high": 0.0, "clipped_low": 0.01},
+  "keywords": ["первый танец"],
   "groups": ["evt_…", "scn_…", "ser_7k2m…", "vis_…", "plc_…"],
   "duplicate_of": null,
-  "place": {"id": "plc_…", "name": "Казань, Кремль"}
+  "place": {"id": "plc_…", "name": "Казань, Кремль"},
+  "ui_path": "/s/8826dd8d…/p/b2c4…"
 }
 ```
 
-| Поле | Значения | Откуда |
-|---|---|---|
-| `decision.value` | `best` — лучший в серии; `keep` — оставить; `review` — спорный, нужен взгляд; `reject` — брак; `duplicate` — точная копия другого | оценка в серии (`RankingStage`), решения пользователя |
-| `decision.source` | `system` / `user` | решение пользователя всегда главнее |
-| `decision.rating` | 0–5, у брака −1 (так XMP понимают Lightroom и darktable) | предложение системы или звёзды пользователя |
-| `decision.color` | цветная метка XMP: по умолчанию лучший — зелёная, спорный — жёлтая | настройка |
-| `status` | `done` / `partial` (не все стадии — например, без GPU) / `error` | каталог |
-| `findings[].code` | нынешние коды `analysis.findings` (`motion.subject`, `focus.missed`, `eyes.closed`, `exposure.over` …) | находки |
-| `groups` | id всех групп кадра (раздел 4.3) | группы |
+| Поле | Значения и смысл |
+|---|---|
+| `photo_id` | BLAKE2b-128 содержимого файла, 32 шестнадцатеричных знака — ключ всего; тот же, что `content_id` при импорте |
+| `revision` | ревизия, в которой запись кадра менялась последний раз |
+| `client` | файл на устройстве из `device`: путь относительно выбранной папки или карты, размер, время изменения; `null`, если кадр пришёл с другого устройства |
+| `image` | формат и размер канонического кадра (после поворота EXIF) |
+| `capture.time_zone` | смещение пояса из EXIF; `null` — не записано, тогда `time` без смещения |
+| `capture.time_source` | `exif` / `exif_digitized` / `file_mtime` / `corrected` (поправка часов) |
+| `capture.gps.source` | `exif` / `phone` (по времени с телефона) / `user` |
+| `analysis.status` | `done` / `partial` (часть стадий не считалась, `missing` — какие, например `["faces"]`) / `error` |
+| `decision.value` | **итог**: решение пользователя, если есть, иначе системы. `best` — лучший в серии; `keep` — оставить; `review` — спорный, нужен взгляд; `reject` — брак; `duplicate` — точная копия другого кадра |
+| `decision.rating`, `.color` | итоговые рейтинг (0–5; −1 у брака — так XMP понимают Lightroom и darktable) и цветная метка |
+| `decision.source` | `user` / `system` — чьё решение в итоге |
+| `decision.system` | вывод системы целиком: решение, предложенный рейтинг, место в серии `rank` из `of`, балл, `contested` — серия спорная (два лучших почти равны), причина словами |
+| `decision.user` | решение пользователя: `keep` / `reject` / `null` (только звёзды), рейтинг, метка, время; `null` — не трогал |
+| `series` | серия, позиция кадра в ней по времени, размер, id лучшего кадра |
+| `main` | главный объект серии в этом кадре: вид (`person` / `animal` / `object` / `scene`), метка детектора, номер объекта, уровень цели (`eye` / `face` / `head` / `body` / `object` / `frame`), резкость: σ краёв и отношение к лучшему кадру серии |
+| `findings[].code` | коды `FindingCode`: `focus.missed`, `focus.soft_overall`, `blur.camera_shake`, `blur.subject_motion`, `eyes.closed`, `eyes.half_closed`, `exposure.highlights_clipped`, `exposure.shadows_crushed`, `exposure.subject_under`, `exposure.subject_over`, `framing.subject_cut`, `framing.cut_at_joint` |
+| `findings[].effect` | `reject` — из-за неё кадр в браке; `warn` — снижает балл; `info` — пометка (например, полузакрытые глаза). Порог — дело сервера, клиенту его знать не нужно |
+| `findings[]` прочее | сила и уверенность 0…1, номер объекта, область для подсветки `[x0, y0, x1, y1]`, текст, измерения-доказательства |
+| `contributions` | вклады в балл: признак, значение, вес, вклад = значение × вес, текст |
+| `people` | число людей; `persons` — id групп-людей (пусто, если узнавание выключено); сколько с закрытыми глазами и улыбаются |
+| `animals` | число и метки животных |
+| `exposure` | медиана яркости главного объекта, доли выбитого и провала кадра |
+| `keywords` | ключевые слова пользователя |
+| `groups` | id всех групп кадра (раздел 4.3) |
+| `duplicate_of` | id кадра-оригинала, если этот — точная копия |
+| `ui_path` | путь в веб-интерфейсе сервера: открыть кадр одной ссылкой |
 
 ### 4.3. Группа
 
 ```json
 {
   "id": "ser_7k2m…",
+  "revision": 54,
   "kind": "series",
   "name": "14:03 · Первый танец · 6 кадров",
   "name_source": "auto",
   "parent": "evt_…",
   "size": 6,
   "cover": "b2c4…",
-  "time": {"first": "…", "last": "…"},
+  "time": {"first": "2026-10-07T14:03:09+03:00", "last": "2026-10-07T14:03:14+03:00"},
   "stats": {"best": 1, "keep": 2, "review": 0, "reject": 3},
-  "rule": null
+  "geo": null,
+  "rule": null,
+  "ui_path": "/s/8826dd8d…/g/ser_7k2m…"
 }
 ```
 
-`kind`: `event` (событие), `scene` (сцена), `series` (серия), `visual` (тематический сгусток
-по виду), `person` (человек), `animal` (вид животного), `place` (место), `finding` (находка:
-«Смаз», «Закрытые глаза»…), `decision` («Лучшие», «Брак»…), `album` (умный альбом:
-`rule` — запрос), `manual` (ручная коллекция).
+| Поле | Значения и смысл |
+|---|---|
+| `id` | префикс вида + постоянная часть: `evt_`, `scn_`, `ser_`, `vis_`, `per_`, `ani_`, `plc_`, `fnd_`, `dec_`, `alb_`, `man_` |
+| `kind` | `event` (событие), `scene` (сцена), `series` (серия), `visual` (тематический сгусток по виду), `person` (человек), `animal` (вид животного), `place` (место), `finding` («Смаз», «Закрытые глаза»…), `decision` («Лучшие», «Брак»…), `album` (умный альбом), `manual` (ручная коллекция) |
+| `name`, `name_source` | имя и откуда оно: `auto` / `user`; имя пользователя не перезаписывается никогда |
+| `parent` | группа выше (серия → событие); `null` у верхних |
+| `size`, `cover`, `time`, `stats` | число кадров, обложка (лучший кадр), время первого и последнего, итоговые решения внутри |
+| `geo` | у мест: `{"lat", "lon", "radius_m"}` |
+| `rule` | у умных альбомов: запрос, например `человек:Анна и рейтинг>=4 и событие:Банкет` |
+
+Состав группы — в `photos[].groups`: отдельного списка членов нет, чтобы одно и то же не
+хранилось дважды.
 
 **Стабильные id.** id группы не меняется при пересчёте: новая группа наследует id и имя
 прежней, если их состав совпадает не меньше чем наполовину (индекс Жаккара ≥ 0,5). Иначе
-папки на диске «прыгали» бы при каждом обновлении. Имя, заданное пользователем
-(`name_source: "user"`), не перезаписывается никогда.
+папки на диске «прыгали» бы при каждом обновлении.
 
 ### 4.4. CSV
 
-Одна строка — один кадр: `photo_id, client_path, time, camera, lens, decision, source,
-rating, rank, of, score, contested, series, event, scene, place, persons, findings, reason,
-duplicate_of`. Списки — через `; `. Для фильтров в таблице и для тех, кто не хочет JSON.
+Одна строка — один кадр. Столбцы: `photo_id, client_path, time, camera, lens, focal_mm,
+f_number, exposure_s, iso, decision, decision_source, rating, color, system_decision, rank,
+of, score, contested, reason, series, event, scene, place, persons, animals, findings,
+keywords, duplicate_of`. В `findings` — коды, в списках — разделитель `; `, у групп — имена.
+Для фильтров в таблице и для тех, кто не хочет JSON.
 
 ## 5. Группы и связи
 

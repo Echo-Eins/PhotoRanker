@@ -177,6 +177,11 @@ const EDGES = [
   ['shoulder_right', 'elbow_right'], ['elbow_right', 'wrist_right'], ['shoulder_left', 'hip_left'],
   ['shoulder_right', 'hip_right'], ['hip_left', 'hip_right'], ['hip_left', 'knee_left'],
   ['knee_left', 'ankle_left'], ['hip_right', 'knee_right'], ['knee_right', 'ankle_right'],
+  // четвероногие (AP-10K): шея, хвост и по три точки на ногу
+  ['eye_left', 'neck'], ['eye_right', 'neck'], ['neck', 'tail_root'], ['neck', 'shoulder_left'],
+  ['neck', 'shoulder_right'], ['elbow_left', 'paw_front_left'], ['elbow_right', 'paw_front_right'],
+  ['tail_root', 'hip_left'], ['tail_root', 'hip_right'], ['knee_left', 'paw_back_left'],
+  ['knee_right', 'paw_back_right'],
 ];
 const CATEGORY_COLORS = { person: '#5aa9ff', animal: '#c084fc', object: '#a8aab1' };
 const maskCache = new WeakMap();

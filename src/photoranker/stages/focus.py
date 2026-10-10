@@ -3,9 +3,10 @@
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
-from photoranker.analysis.focus import focus_report, probes_by_face
+from photoranker.analysis.focus import box_key, focus_report, probes_by_face
 from photoranker.domain.sharpness import FocusReport
 from photoranker.pipeline.roles import (
+    ANIMALS,
     FACE_PROBES,
     FACES,
     FOCUS,
@@ -19,10 +20,15 @@ from photoranker.pipeline.stage import PhotoContext, PhotoStage
 @dataclass(frozen=True)
 class FocusStage(PhotoStage[FocusReport]):
     implementation: ClassVar[str] = "focus.targets"
-    version: ClassVar[int] = 2  # 2: масштаб карты кадра в отчёте (frame_scale)
+    # 2: масштаб карты кадра в отчёте (frame_scale); 3, 4: глаз и голова животного по
+    # пробе головы (4 — голова только внутри маски тела)
+    version: ClassVar[int] = 4
     provides: ClassVar[Role[Any]] = FOCUS
-    requires: ClassVar[tuple[Role[Any], ...]] = (SUBJECTS, SHARPNESS_MAP, FACES, FACE_PROBES)
+    requires: ClassVar[tuple[Role[Any], ...]] = (
+        SUBJECTS, SHARPNESS_MAP, FACES, FACE_PROBES, ANIMALS,
+    )  # fmt: skip
 
     def run(self, ctx: PhotoContext) -> FocusReport:
         probes = probes_by_face(ctx.require(FACES).items, ctx.require(FACE_PROBES).items)
-        return focus_report(ctx.require(SUBJECTS), ctx.require(SHARPNESS_MAP), probes)
+        heads = {box_key(a.box): a.probe for a in ctx.require(ANIMALS).items if a.probe is not None}
+        return focus_report(ctx.require(SUBJECTS), ctx.require(SHARPNESS_MAP), probes, heads)

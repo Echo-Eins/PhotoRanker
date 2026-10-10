@@ -23,9 +23,10 @@ python3.14 -m venv .venv
 python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
 ```
 
-Модели лиц и глаз (YuNet, MediaPipe FaceMesh — около 4 МБ; приложение исполняет их само,
-на CPU через OpenCV) и эмбеддер серий DINOv2 ViT-B/14 (330 МБ, для процесса моделей)
-скачиваются один раз — закреплённые версии со сверкой хэша:
+Модели лиц и глаз (YuNet, MediaPipe FaceMesh — около 4 МБ), поза животных RTMPose-m на
+AP-10K (архив 51 МБ; обе приложение исполняет само, на CPU через OpenCV) и эмбеддер серий
+DINOv2 ViT-B/14 (330 МБ, для процесса моделей) скачиваются один раз — закреплённые версии
+со сверкой хэша:
 
 ```bash
 .venv/bin/photoranker fetch-models

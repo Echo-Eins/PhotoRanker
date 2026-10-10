@@ -13,7 +13,8 @@
   если только оно не лежит на маске животного или предмета: тогда это морда, узор или
   портрет в газете, а не человек (детектор лиц находит лица на кошачьей морде, ступице
   колеса, газетных фото) — кроме уверенного лица (водитель за стеклом машины);
-- животные и предметы — как есть: позы животных пока нет.
+- животные и предметы — как есть; животному достаются точки его позы (stages.animals: поза
+  считается по рамке детектора, поэтому сопоставление — по совпадению рамок).
 
 Глаза объекта — из лица (точки сетки), иначе из позы (только уверенные, без оценки
 открытости). Заметность — сторона объекта в долях кадра (корень доли площади маски или
@@ -28,6 +29,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from photoranker.domain.animals import AnimalPoses
 from photoranker.domain.geometry import Box, BoxMask, Point, Size
 from photoranker.domain.subjects import (
     Detection,
@@ -203,8 +205,20 @@ def _on_any(face: Face, detections: Sequence[Detection]) -> bool:
     return False
 
 
+def _animal_keypoints(d: Detection, animals: AnimalPoses | None) -> Keypoints | None:
+    """Точки позы животного: поза считалась по рамке этой детекции."""
+    if animals is None or d.category is not SubjectCategory.ANIMAL:
+        return None
+    return next((a.keypoints for a in animals.items if a.box == d.box), None)
+
+
 def assemble(
-    detections: Detections, poses: Poses, faces: Faces, frame: Size, params: MatchParams
+    detections: Detections,
+    poses: Poses,
+    faces: Faces,
+    frame: Size,
+    params: MatchParams,
+    animals: AnimalPoses | None = None,
 ) -> Subjects:
     people = [d for d in detections.items if d.category is SubjectCategory.PERSON]
     others = [d for d in detections.items if d.category is not SubjectCategory.PERSON]
@@ -242,6 +256,11 @@ def assemble(
         for i, f in enumerate(faces.items)
         if i not in owner and not (f.score < params.object_face_score and _on_any(f, others))
     ]
-    found += [subject(d.category, d.label, d.box, d.score, d.mask, None, None, ()) for d in others]
+    found += [
+        subject(
+            d.category, d.label, d.box, d.score, d.mask, None, _animal_keypoints(d, animals), ()
+        )
+        for d in others
+    ]
     found.sort(key=lambda s: (-s.prominence, -s.score, s.box.x0, s.box.y0))
     return Subjects(tuple(dataclasses.replace(s, index=i) for i, s in enumerate(found)))

@@ -62,6 +62,7 @@ extend-immutable-calls = [
     "photoranker.analysis.people.PeopleParams",
     "photoranker.analysis.findings.FindingParams",
     "photoranker.analysis.ranking.RankingParams",
+    "photoranker.analysis.animals.AnimalParams",
 ]
 
 [tool.mypy]

@@ -9,6 +9,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
+from photoranker.domain.animals import AnimalPoses
 from photoranker.domain.exposure import ExposureReport
 from photoranker.domain.ranking import ShootRanking
 from photoranker.domain.series import Embedding, SeriesSet
@@ -34,6 +35,7 @@ DETECTIONS = Role("detections", Scope.PHOTO, Detections)
 FACES = Role("faces", Scope.PHOTO, Faces)
 POSES = Role("poses", Scope.PHOTO, Poses)
 FACE_PROBES = Role("face_probes", Scope.PHOTO, FaceProbes)
+ANIMALS = Role("animals", Scope.PHOTO, AnimalPoses)  # позы животных и пробы их голов
 SUBJECTS = Role("subjects", Scope.PHOTO, Subjects)
 EMBEDDING = Role("embedding", Scope.PHOTO, Embedding)
 FOCUS = Role("focus", Scope.PHOTO, FocusReport)

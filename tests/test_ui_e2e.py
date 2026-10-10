@@ -20,6 +20,7 @@ from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.stages.animals import AnimalStage
 from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
@@ -75,7 +76,7 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
 
     stages = (SharpnessMapStage(), FaceStage(), FaceProbeStage(), FakeDetection(), FakePose())
     ranking = (ExposureStage(), FakeEmbedding(), SeriesStage(), RankingStage())
-    pipeline = Pipeline((*stages, SubjectsStage(), FocusStage(), *ranking))
+    pipeline = Pipeline((*stages, AnimalStage(), SubjectsStage(), FocusStage(), *ranking))
     path = tmp_path / "lib.db"
     with Catalog(path) as catalog:
         shoot, _ = ingest_directory(catalog, shoot_dir, "Портреты")

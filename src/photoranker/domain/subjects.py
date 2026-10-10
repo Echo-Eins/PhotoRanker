@@ -131,6 +131,31 @@ COCO17 = KeypointSchema(
 )
 """Поза человека в формате COCO (YOLO-pose, RTMPose, ViTPose)."""
 
+AP10K = KeypointSchema(
+    "ap10k",
+    (
+        _R.EYE_LEFT,
+        _R.EYE_RIGHT,
+        _R.NOSE,
+        _R.NECK,
+        _R.TAIL_ROOT,
+        _R.SHOULDER_LEFT,
+        _R.ELBOW_LEFT,
+        _R.PAW_FRONT_LEFT,
+        _R.SHOULDER_RIGHT,
+        _R.ELBOW_RIGHT,
+        _R.PAW_FRONT_RIGHT,
+        _R.HIP_LEFT,
+        _R.KNEE_LEFT,
+        _R.PAW_BACK_LEFT,
+        _R.HIP_RIGHT,
+        _R.KNEE_RIGHT,
+        _R.PAW_BACK_RIGHT,
+    ),
+)
+"""Поза четвероногого в формате AP-10K (RTMPose): глаза, нос, шея, корень хвоста, по три
+точки на ногу. Передние «локоть» и задние «колено» — суставы ног (роли — как у человека)."""
+
 FACE5 = KeypointSchema(
     "face5",
     (_R.EYE_RIGHT, _R.EYE_LEFT, _R.NOSE, _R.MOUTH_RIGHT, _R.MOUTH_LEFT),

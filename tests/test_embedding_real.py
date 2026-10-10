@@ -19,6 +19,7 @@ from photoranker.pipeline.models import ModelRuntime, default_model_python, defa
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS
 from photoranker.pipeline.runner import Runner
+from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.faces import FaceStage
@@ -55,7 +56,7 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
     photo_factory("2.jpg", "coffee", taken=datetime(2026, 10, 7, 12, 0, 2))
     photo_factory("3.jpg", "chelsea", taken=datetime(2026, 10, 7, 12, 0, 3), orientation=6)
     assert PYTHON is not None
-    stages = (FaceStage(), YoloDetectionStage(), YoloPoseStage(), SubjectsStage())
+    stages = (FaceStage(), YoloDetectionStage(), YoloPoseStage(), AnimalStage(), SubjectsStage())
     pipeline = Pipeline((*stages, EmbeddingStage(), SeriesStage()))
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")

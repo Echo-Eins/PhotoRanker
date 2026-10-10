@@ -61,6 +61,27 @@ FACE_LANDMARKER = Asset(
 )
 FACE_ASSETS: tuple[Asset, ...] = (YUNET, FACE_LANDMARKER)
 
+# Поза животных: RTMPose-m (MMPose, Apache-2.0), обучена на AP-10K (CC BY 4.0) после
+# предобучения на COCO и AI Challenger (по неофициальному зеркалу AIC — «только для
+# исследований»; лицензии проверены 2026-10-10, docs/ROADMAP.md, п. 7а). ONNX из SDK
+# MMDeploy; вход 256×256 (в pipeline.json архива — 192×256 по шаблону, модель его не
+# принимает), выходы simcc_x и simcc_y (17 × 512).
+_RTMPOSE_DIR = (
+    "20230831/rtmpose_onnx/rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206"
+)
+RTMPOSE_AP10K = Asset(
+    name="rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.zip",
+    url=(
+        "https://download.openmmlab.com/mmpose/v1/projects/rtmposev1/onnx_sdk/"
+        "rtmpose-m_simcc-ap10k_pt-aic-coco_210e-256x256-7a041aa1_20230206.zip"
+    ),
+    sha256="2d75445331cf2f21d6e164430f96ffa765cd874872965ae1736932dda03987f0",
+    license="Apache-2.0 (данные: AP-10K CC BY 4.0; предобучение COCO и AI Challenger)",
+    source="RTMPose-m (OpenMMLab MMPose) на AP-10K: 17 точек четвероногих",
+    members=(f"{_RTMPOSE_DIR}/end2end.onnx",),
+)
+ANIMAL_ASSETS: tuple[Asset, ...] = (RTMPOSE_AP10K,)
+
 # Эмбеддер кадров для серий — DINOv2 ViT-B/14 (Meta, Apache-2.0); исполняется в процессе
 # моделей (transformers), здесь — только закреплённые файлы. Папка — веса EmbeddingStage.
 # Базовая, а не малая (ViT-S/14, 88 МБ): на bench/series среднее Pairwise F1 0,83 против
@@ -156,10 +177,10 @@ def fetch(
                 raise AssetError(f"{asset.name}: скачанный файл не совпал с закреплённым хэшем")
             os.replace(part, path)
         if asset.members:
-            target_dir = path.with_suffix("")
-            target_dir.mkdir(exist_ok=True)
             with zipfile.ZipFile(path) as z:
                 for name in asset.members:
-                    asset.member(models_dir, name).write_bytes(z.read(name))
+                    target = asset.member(models_dir, name)
+                    target.parent.mkdir(parents=True, exist_ok=True)  # в архиве бывают папки
+                    target.write_bytes(z.read(name))
         verify(asset, models_dir)
         log(f"{path}  {path.stat().st_size / 2**20:.1f} МБ  sha256 {asset.sha256[:16]}…")

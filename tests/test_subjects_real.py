@@ -13,6 +13,7 @@ from photoranker.pipeline.models import ModelRuntime, default_model_python, defa
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import SUBJECTS
 from photoranker.pipeline.runner import Runner
+from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.pose import YoloPoseStage
@@ -45,7 +46,9 @@ def test_one_subject_per_person(tmp_path: Path) -> None:
         shutil.copy(Path(__file__).parent / "data" / "faces" / name, shoot / name)
     write_jpeg(shoot / "astronaut.jpg", real_rgb("astronaut"))
     assert PYTHON is not None
-    pipeline = Pipeline((FaceStage(), YoloDetectionStage(), YoloPoseStage(), SubjectsStage()))
+    pipeline = Pipeline(
+        (FaceStage(), YoloDetectionStage(), YoloPoseStage(), AnimalStage(), SubjectsStage())
+    )
     with Catalog(tmp_path / "lib.db") as catalog:
         s, _ = ingest_directory(catalog, shoot, "s")
         report = Runner(catalog, pipeline, workers=2, models=ModelRuntime(python=PYTHON)).run(s)

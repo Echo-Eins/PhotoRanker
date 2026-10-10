@@ -114,8 +114,9 @@ class FindingParams:
     # предела прибора (0,3 px) — шум. Превью 500 px клумбы (колья, стебли): вдоль 0,64,
     # поперёк 0,3 — «шевелёнка» 2,1 без всякого смаза.
     motion_min_sigma: float = 1.0
-    # У животного смаз мерится только по телу (головы и глаз нет, ROADMAP §7а), а шерсть,
-    # усы и блики дают направленные края: неподвижные лошадь (Open Images, 1024 px) и кошка
+    # Животное без измеримой головы (птица, зверь спиной или мелкий): смаз мерится только
+    # по телу, а шерсть, усы и блики дают направленные края: неподвижные лошадь (Open
+    # Images, 1024 px) и кошка
     # с усами при малой ГРИП (Commons, 2304 px) — 2,38 и 2,65 при σ вдоль 1,19 и 1,20. Поэтому
     # у животного σ вдоль — не меньше 2 px карты. Замер 2026-10-10 на 62 неподвижных
     # животных (34 Open Images 1024 px, 28 Commons до 3840 px) и искусственном смазе тех же
@@ -125,6 +126,13 @@ class FindingParams:
     # но терял больше половины смазов. Пропущенный смаз в серии виден как «мягко»: σ тела
     # при смазе 9 px растёт с 1,7–1,9 до 2,8–3,0.
     animal_motion_min_sigma: float = 2.0
+    # Голова животного (поза AP-10K, проба в полном разрешении, только внутри маски тела):
+    # рога, шерсть и усы на голове тоже дают направление — неподвижные олень, коза и котёнок
+    # (Commons) — 3,05, 2,80 и 2,15 при σ вдоль 0,94–1,08 px, зевающая львица (Open Images
+    # «gaze», 1024 px) — 2,03 при 1,6, а у смазанных голов (Commons «Animals with motion
+    # blur»: бегущие собаки, мотнувшая головой кошка) σ вдоль 1,99–4,08. Порог посередине
+    # разрыва (замер 2026-10-10; подобран на всех этих снимках — отложенной проверки нет).
+    animal_head_motion_min_sigma: float = 1.8
     # Шевелёнка: направления смаза кадра и главной цели совпадают с точностью до стольких
     # градусов (замер: направление смаза ℓ ≥ 9 px — ±12°).
     shake_angle: float = 20.0
@@ -387,20 +395,27 @@ def frame_facts(
     # буква-скульптура, Apolda-40, — «пересвет»), пороги экспозиции мерились по коже.
     # Поэтому смаз и экспозиция — только у живого главного объекта; резкость предметов
     # сравнивается как прежде. У животного смаз — только заметный (animal_motion_min_sigma).
+    # У животного с измеримой головой (поза AP-10K) смаз — по голове, как у человека по
+    # лицу; без головы — по телу и только заметный.
     animal = subject is not None and subject.category is SubjectCategory.ANIMAL
-    min_sigma = p.animal_motion_min_sigma if animal else None
+    head = any(t.target.level in (TargetLevel.EYE, TargetLevel.HEAD) for t in targets)
+    min_sigma = (
+        None
+        if not animal
+        else p.animal_head_motion_min_sigma
+        if head
+        else p.animal_motion_min_sigma
+    )
     motion = (
         subject_motion(report, subject.index, p, min_sigma)
         if subject is not None and living
         else None
     )
-    if (
-        subject is not None
-        and subject.category is SubjectCategory.PERSON
-        and motion is not None
-        and motion.level not in (TargetLevel.FACE, TargetLevel.HEAD)
-    ):
-        motion = None  # динамика по замыслу: руки, ноги, волосы при резком лице (v1.1)
+    by_head = subject is not None and (subject.category is SubjectCategory.PERSON or head)
+    if by_head and motion is not None and motion.level not in (TargetLevel.FACE, TargetLevel.HEAD):
+        # динамика по замыслу: руки, ноги, волосы при резком лице (v1.1); лапы, крылья,
+        # хвост при резкой голове зверя
+        motion = None
     persons = [s for s in subjects.items if s.category is SubjectCategory.PERSON]
     members = [persons[i] for i in group(frame_people(subjects, size, people), people)]
     states = [(s, face_eyes_state(s.face, p)) for s in members if s.face is not None]
@@ -455,6 +470,8 @@ def _face_cut(face: Box, size: Size, p: FindingParams) -> bool:
 def _joint_cut(s: Subject, size: Size, p: FindingParams) -> bool:
     """Сустав (колено, щиколотка, запястье, локоть) у самого края кадра — край режет по нему;
     только у человека среднего плана и крупнее (общий план — не кадрирование человека)."""
+    if s.category is not SubjectCategory.PERSON:
+        return False  # правило кадрирования человека; у позы зверя тоже есть «локти» и «колени»
     if s.keypoints is None or s.box.height < p.joint_min_height * size.height:
         return False
     m = p.joint_margin * size.height

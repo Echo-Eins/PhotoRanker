@@ -23,7 +23,9 @@ from typing import Any, ClassVar
 from photoranker.analysis.sharpness import SharpnessParams
 from photoranker.analysis.sharpness.maps import probe_map
 from photoranker.analysis.sharpness.noise import estimate_noise_sigma_rgb
+from photoranker.domain.geometry import Box, Size
 from photoranker.domain.sharpness import FaceProbes, SharpnessMap
+from photoranker.imaging.decode import RGB8
 from photoranker.pipeline.roles import FACE_PROBES, FACES, Role
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
 
@@ -47,25 +49,25 @@ class FaceProbeStage(PhotoStage[FaceProbes]):
         """Плитка для лица face_px пикселей карты пробы."""
         return min(MAX_TILE, max(MIN_TILE, round(face_px / self.tiles_across)))
 
+    def probe(self, rgb: RGB8, box: Box, frame: Size, noise: float) -> SharpnessMap:
+        """Проба рамки box (лица или головы животного): рамка с полями, плитка — под неё."""
+        size = max(box.width, box.height)
+        window = box.expanded(1 + 2 * self.margin).clip(frame)
+        scale = min(1.0, math.sqrt(self.max_megapixels * 1e6 / max(window.area, 1.0)))
+        params = replace(self.settings, tile=self.tile_for(size * scale))
+        return probe_map(rgb, window, params, noise_sigma=noise, max_megapixels=self.max_megapixels)
+
     def run(self, ctx: PhotoContext) -> FaceProbes:
         faces = ctx.require(FACES)
         frame = ctx.record.size
         noise: float | None = None
         items: list[SharpnessMap | None] = []
         for face in faces.items:
-            size = max(face.box.width, face.box.height)
-            if size < self.min_face:
+            if max(face.box.width, face.box.height) < self.min_face:
                 items.append(None)
                 continue
             rgb = ctx.rgb()
             if noise is None:
                 noise = estimate_noise_sigma_rgb(rgb)
-            window = face.box.expanded(1 + 2 * self.margin).clip(frame)
-            scale = min(1.0, math.sqrt(self.max_megapixels * 1e6 / max(window.area, 1.0)))
-            params = replace(self.settings, tile=self.tile_for(size * scale))
-            items.append(
-                probe_map(
-                    rgb, window, params, noise_sigma=noise, max_megapixels=self.max_megapixels
-                )
-            )
+            items.append(self.probe(rgb, face.box, frame, noise))
         return FaceProbes(noise, tuple(items))

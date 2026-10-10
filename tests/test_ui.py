@@ -30,6 +30,7 @@ from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.stages.animals import AnimalStage
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.faces import FaceStage
@@ -351,7 +352,7 @@ def test_full_analysis_in_interface(tmp_path: Path) -> None:
     (shoot_dir / "closed.jpg").write_bytes((data / "closed_eyes.jpg").read_bytes())
     write_jpeg(shoot_dir / "astronaut.jpg", real_rgb("astronaut"), taken=datetime(2026, 10, 7, 12))
     stages = (SharpnessMapStage(), FaceStage(), FaceProbeStage(), FakeDetection(), FakePose())
-    pipeline = Pipeline((*stages, SubjectsStage(), FocusStage()))
+    pipeline = Pipeline((*stages, AnimalStage(), SubjectsStage(), FocusStage()))
     path = tmp_path / "lib.db"
     with Catalog(path) as catalog:
         shoot, _ = ingest_directory(catalog, shoot_dir, "s")

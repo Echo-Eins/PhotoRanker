@@ -38,6 +38,7 @@ from photoranker.domain.sharpness import (
     TargetSharpness,
 )
 from photoranker.domain.subjects import (
+    AP10K,
     COCO17,
     EyeObservation,
     Face,
@@ -267,6 +268,40 @@ def test_animal_motion_needs_wide_blur() -> None:
     assert face_level.main_motion is not None  # у человека порог прежний
 
 
+def test_animal_with_head_moves_by_head() -> None:
+    """У животного с измеримой головой (поза AP-10K) смаз — по голове, порог σ вдоль 1,8 px:
+    смазанные головы (Commons) — 1,99–4,08, неподвижные с рогами, шерстью и усами — до 1,6
+    при отношении до 3,05. Смазанное тело при резкой голове — динамика (лапы, хвост)."""
+    goat = Subject(
+        0,
+        SubjectCategory.ANIMAL,
+        "sheep",
+        Box(300, 100, 1300, 1000),
+        0.9,
+        None,
+        None,
+        None,
+        (),
+        0.8,
+    )
+
+    def at(head_motion: tuple[float, float, float] | None, body_motion=None):  # type: ignore[no-untyped-def]
+        return facts(report(ts(TargetLevel.HEAD, 1.0, motion=head_motion),
+                            ts(TargetLevel.BODY, 1.2, motion=body_motion)), goat)  # fmt: skip
+
+    running = at((2.3, 0.9, 0.2))  # мотнувшая головой кошка: 2,63 при σ вдоль 2,34
+    assert running.main_motion is not None and running.main_motion.level is TargetLevel.HEAD
+    assert codes(running) == [FindingCode.SUBJECT_MOTION]
+    horns = at((0.95, 0.31, 1.0))  # рога и шерсть неподвижного оленя: 3,05 при 0,95
+    kitten = at((1.08, 0.5, 1.0))  # усы котёнка: 2,15 при 1,08
+    assert horns.main_motion is None and kitten.main_motion is None
+    yawn = at((1.6, 0.79, 1.0))  # усы зевающей львицы: 2,03 при 1,6
+    assert yawn.main_motion is None
+    assert at((1.99, 0.3, 0.2)).main_motion is not None  # самая слабая смазанная голова
+    tail = at(None, body_motion=(3.0, 1.0, 0.3))  # хвост и лапы смазаны, голова резкая
+    assert tail.main_motion is None and codes(tail) == []
+
+
 def test_objects_get_no_motion_or_exposure_findings() -> None:
     """Предмет сам не движется, а белое у него — по замыслу: главный — плетёный стул с
     «направленными» краями (Apolda-23) или белая буква (Apolda-40) — без смаза и пересвета.
@@ -378,6 +413,16 @@ def test_cut_face_and_joint() -> None:
     # общий план: человек ниже 0,6 высоты кадра — край у его колена не кадрирование человека
     small = person(0, 0.5, face(), Keypoints(COCO17, xy, conf), box=Box(600, 450, 800, 1000))
     assert codes(facts(SHARP, small)) == []
+    # у зверя точки «колено» и «локоть» тоже есть, но правило — о кадрировании человека
+    # (лапы спящей кошки у края кадра, Open Images: семь таких «срезов» до правила)
+    ak = np.zeros((17, 2), np.float32)
+    ac = np.zeros(17, np.float32)
+    j = AP10K.index(KeypointRole.KNEE_LEFT)
+    assert j is not None
+    ak[j], ac[j] = (700, 995), 0.9
+    cat = Subject(0, SubjectCategory.ANIMAL, "cat", BODY_BOX, 0.9, None, None,
+                  Keypoints(AP10K, ak, ac), (), 0.5)  # fmt: skip
+    assert codes(facts(report(ts(TargetLevel.BODY, 1.0)), cat)) == []
 
 
 def test_scene_without_main_subject() -> None:

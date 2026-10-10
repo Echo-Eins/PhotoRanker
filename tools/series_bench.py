@@ -50,6 +50,7 @@ from photoranker.pipeline.models import ModelRuntime, default_model_python, defa
 from photoranker.pipeline.pipeline import AnyStage, Pipeline
 from photoranker.pipeline.roles import EMBEDDING, SUBJECTS, Role
 from photoranker.pipeline.runner import Runner
+from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.faces import FaceStage
@@ -313,6 +314,7 @@ def bench_pipeline(embedding: EmbeddingStage) -> Pipeline:
         FaceStage(),
         YoloDetectionStage(),
         YoloPoseStage(),
+        AnimalStage(),
         SubjectsStage(),
         embedding,
     )

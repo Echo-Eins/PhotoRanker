@@ -2,6 +2,7 @@
 синтетических измерениях с известным ответом."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -18,13 +19,14 @@ from photoranker.analysis.findings import (
     face_eyes_state,
     findings,
     frame_facts,
+    frame_ratio,
     main_subject,
     main_target,
     series_context,
     series_facts,
     series_main,
 )
-from photoranker.analysis.ranking import rank_series
+from photoranker.analysis.ranking import RankingParams, rank_series
 from photoranker.domain.exposure import ExposureReport, SubjectTones, Tones
 from photoranker.domain.findings import FindingCode
 from photoranker.domain.geometry import Box, Disk, Point, Size
@@ -279,6 +281,26 @@ def test_objects_get_no_motion_or_exposure_findings() -> None:
     assert f.main is not None and f.main.target.level is TargetLevel.OBJECT
     sharp = frame_facts(report(ts(TargetLevel.OBJECT, 1.0)), Subjects((chair,)), SIZE, P)
     assert codes(f, sharp) == [FindingCode.FOCUS_MISSED]  # стул мягче соседа, фон резкий
+
+
+def test_frame_sharpness_needs_the_same_view() -> None:
+    """σ самой резкой части кадра сравнивается только с кадрами того же вида (сходство
+    эмбеддингов ≥ same_view); вид неизвестен — со всеми, как без эмбеддингов."""
+    a, b = np.array([1.0, 0.0], np.float32), np.array([0.8, 0.6], np.float32)  # сходство 0,8
+    near = np.array([0.95, np.sqrt(1 - 0.95**2)], np.float32)  # с a — 0,95
+    sharp = replace(facts(report(frame_sigma=1.0)), view=a)
+    other = replace(facts(report(frame_sigma=2.0)), view=b)
+    again = replace(facts(report(frame_sigma=2.0)), view=near)
+    assert codes(other, sharp) == []  # другой вид — сравнивать не с чем
+    assert codes(again, sharp) == [FindingCode.SOFT_OVERALL]
+    unknown = facts(report(frame_sigma=2.0))
+    assert codes(unknown, sharp) == [FindingCode.SOFT_OVERALL]
+    ctx = series_context([sharp, other, again])
+    assert frame_ratio(other, ctx) == 1.0 and frame_ratio(again, ctx) == 2.0
+    # порог вида — из параметров ранжирования: при 0,7 виды a и b — один вид
+    loose = RankingParams(findings=replace(P, same_view=0.7))
+    ranked = rank_series(0, IDS[:2], [sharp, other], loose).verdicts
+    assert [f.code for v in ranked for f in v.findings] == [FindingCode.SOFT_OVERALL]
 
 
 def test_closed_eyes_of_group_members() -> None:

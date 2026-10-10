@@ -111,7 +111,7 @@ def rank_series(
     выводов нет, и браком они не помечаются; при равном балле — порядок съёмки."""
     level = common_level(facts)
     facts = [None if f is None else at_level(f, level) for f in facts]
-    ctx = series_context([f for f in facts if f is not None])
+    ctx = series_context([f for f in facts if f is not None], p.findings)
     found_all = [None if f is None else findings(f, ctx, p.findings) for f in facts]
     vectors = _neutral_fill(
         [

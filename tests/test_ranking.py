@@ -14,11 +14,12 @@ from photoranker.domain.findings import FindingCode
 from photoranker.domain.geometry import Box
 from photoranker.domain.photo import PhotoId
 from photoranker.domain.ranking import ShootRanking
+from photoranker.domain.series import Embedding
 from photoranker.domain.sharpness import FocusReport, RegionSharpness
-from photoranker.domain.subjects import TargetLevel
+from photoranker.domain.subjects import Subjects, TargetLevel
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.pipeline.roles import FOCUS, RANKING, Role
+from photoranker.pipeline.roles import EMBEDDING, FOCUS, RANKING, SUBJECTS, Role
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
 from photoranker.stages.exposure import ExposureStage
@@ -107,6 +108,69 @@ def test_ranking_stage_in_pipeline(tmp_path: Path) -> None:
         ranking = decode(ShootRanking, a.payload)
     assert ranking.model == "rules-v0" and len(ranking.items) == 1
     assert [names[v.photo] for v in ranking.items[0].verdicts] == ["1.jpg", "0.jpg", "2.jpg"]
+
+
+@dataclass(frozen=True)
+class TwoViews(PhotoStage[Embedding]):
+    """Два вида одного места: белый угол кадра — второй вид. Сходство видов 0,8 — одна
+    серия (порог серий 0,75), но не один вид (same_view 0,9)."""
+
+    implementation: ClassVar[str] = "embed.two-views"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = EMBEDDING
+
+    def run(self, ctx: PhotoContext) -> Embedding:
+        second = float(ctx.rgb()[:20, :20].mean()) > 128
+        return Embedding("views", np.array([0.8, 0.6] if second else [1.0, 0.0], np.float32))
+
+
+@dataclass(frozen=True)
+class NoSubjects(PhotoStage[Subjects]):
+    implementation: ClassVar[str] = "subjects.none"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = SUBJECTS
+
+    def run(self, ctx: PhotoContext) -> Subjects:
+        return Subjects(())
+
+
+@dataclass(frozen=True)
+class GrayFrame(PhotoStage[FocusReport]):
+    """Подделка резкости кадра без целей: чем темнее середина, тем мягче кадр."""
+
+    implementation: ClassVar[str] = "focus.gray-frame"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = FOCUS
+
+    def run(self, ctx: PhotoContext) -> FocusReport:
+        return report(frame_sigma=1.0 + (255.0 - float(ctx.rgb()[100:200].mean())) / 100.0)
+
+
+def test_frame_sharpness_compared_within_one_view(tmp_path: Path) -> None:
+    """Без главного объекта сравнивается самая резкая часть кадра — и только с кадрами того
+    же вида: клумба снизу против общего плана той же клумбы (Apolda-84…87) — не «мягко»,
+    а повтор того же вида вдвое мягче — «мягко». Вид — эмбеддинг из EMBEDDING."""
+    for i, (level, second) in enumerate([(250, False), (150, False), (150, True)]):
+        img = np.full((300, 400, 3), level, np.uint8)
+        img[:20, :20] = 255 if second else 0
+        write_jpeg(tmp_path / "shoot" / f"{i}.jpg", img, taken=datetime(2026, 10, 10, 12, 0, i))
+    pipeline = Pipeline(
+        (TwoViews(), NoSubjects(), GrayFrame(), ExposureStage(), SeriesStage(), RankingStage())
+    )
+    with Catalog(tmp_path / "lib.db") as catalog:
+        shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
+        rep = Runner(catalog, pipeline, workers=0).run(shoot)
+        assert rep.failed == 0, rep.failures
+        names = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
+        a = catalog.artifact(shoot_scope(shoot.id), "ranking", pipeline.fingerprint(RANKING))
+        assert a is not None and a.payload is not None
+        ranking = decode(ShootRanking, a.payload)
+    (series,) = ranking.items  # одна серия: сходство видов 0,8 выше порога серий
+    codes = {names[v.photo]: [f.code for f in v.findings] for v in series.verdicts}
+    assert codes == {"0.jpg": [], "1.jpg": [FindingCode.SOFT_OVERALL], "2.jpg": []}
+    rel = {names[v.photo]: c.value for v in series.verdicts for c in v.contributions
+           if c.feature == "focus.frame_rel"}  # fmt: skip
+    assert rel["2.jpg"] == pytest.approx(1.0) and rel["1.jpg"] < 0.6
 
 
 def test_reject_goes_below_even_with_higher_score() -> None:

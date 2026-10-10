@@ -15,8 +15,11 @@
 import math
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Literal
+
+import numpy as np
+import numpy.typing as npt
 
 from photoranker.analysis.people import PeopleParams, align, frame_people, group
 from photoranker.analysis.subjects import greedy
@@ -128,6 +131,14 @@ class FindingParams:
     # Мягко: σ главной цели больше лучшей в серии (той же цели) во столько раз — граница
     # «мягко» в сетке интерфейса.
     soft_ratio: float = 1.4
+    # σ самой резкой части кадра сравнима только между кадрами одного вида: она зависит от
+    # того, что в кадре и сколько его в зоне резкости. Apolda-84…86 (клумба снизу, малая ГРИП)
+    # выходили «мягкими» против общего плана той же клумбы (87): сходство 0,64–0,80. Тот же
+    # вид — сходство эмбеддингов (как у серий) не ниже same_view. Замер 2026-10-10 по
+    # разметке бенчмарка (оригиналы): соседние кадры серии NRW (люди, повторы) — медиана
+    # 0,96, четверть ниже 0,91; Apolda (один объект с разных точек) — медиана 0,81, повторы
+    # одного вида — 0,91–0,94; клумба 84 и 86 с разных мест — 0,90.
+    same_view: float = 0.9
     # Фокус мимо: при этом главная цель мягче самой резкой части кадра во столько раз —
     # резко что-то другое.
     elsewhere_ratio: float = 1.5
@@ -350,6 +361,9 @@ class FrameFacts:
     # Измеримые цели главного объекта по уровням (subject_targets): из них серия выбирает
     # общий уровень сравнения (common_level). Пусто — сравнивать нечего.
     targets: tuple[TargetSharpness, ...] = ()
+    # Вид кадра — нормированный эмбеддинг (как у серий): σ самой резкой части сравнивается
+    # только с кадрами того же вида. None — вид неизвестен, сравнивается со всеми.
+    view: npt.NDArray[np.float32] | None = field(default=None, compare=False)
 
 
 def frame_facts(
@@ -462,6 +476,7 @@ class FrameInput:
     subjects: Subjects
     size: Size
     exposure: ExposureReport | None = None
+    view: npt.NDArray[np.float32] | None = field(default=None, compare=False)  # эмбеддинг
 
 
 def _links(a: FrameInput, b: FrameInput, p: FindingParams, people: PeopleParams) -> dict[int, int]:
@@ -553,6 +568,7 @@ def series_facts(
     out: list[FrameFacts | None] = [None] * len(frames)
     for (i, fr), m in zip(present, mains, strict=True):
         f = frame_facts(fr.report, fr.subjects, fr.size, p, people, fr.exposure, main=m)
+        f = replace(f, view=fr.view)
         if m is None and f.main_subject is not None and any(x is not None for x in mains):
             f = replace(f, main=None, targets=())
         out[i] = f
@@ -583,20 +599,34 @@ def at_level(f: FrameFacts, level: TargetLevel | None) -> FrameFacts:
 
 @dataclass(frozen=True, slots=True)
 class SeriesContext:
-    """Лучшие показатели серии: σ главной цели по уровню и σ самой резкой части кадра."""
+    """Лучшие показатели серии: σ главной цели по уровню; σ самой резкой части кадров
+    вместе с их видом — она сравнивается только между кадрами одного вида."""
 
     best_target: dict[TargetLevel, float]
-    best_frame: float | None
+    frames: tuple[tuple[float, npt.NDArray[np.float32] | None], ...]
+    same_view: float
+
+    def best_frame(self, view: npt.NDArray[np.float32] | None) -> float | None:
+        """Наименьшая σ самой резкой части среди кадров того же вида (сходство не ниже
+        same_view); вид неизвестен (у кадра или у соседа) — сравнивается со всеми."""
+        sigmas = [
+            sigma
+            for sigma, other in self.frames
+            if view is None or other is None or float(view @ other) >= self.same_view
+        ]
+        return min(sigmas) if sigmas else None
 
 
-def series_context(facts: Sequence[FrameFacts]) -> SeriesContext:
+def series_context(
+    facts: Sequence[FrameFacts], p: FindingParams = FindingParams()
+) -> SeriesContext:
     best: dict[TargetLevel, float] = {}
     for f in facts:
         if f.main is not None and (sigma := f.main.edge_sigma_frame) is not None:
             level = f.main.target.level
             best[level] = min(best.get(level, math.inf), sigma)
-    frames = [f.frame_sigma for f in facts if f.frame_sigma is not None]
-    return SeriesContext(best, min(frames) if frames else None)
+    frames = tuple((f.frame_sigma, f.view) for f in facts if f.frame_sigma is not None)
+    return SeriesContext(best, frames, p.same_view)
 
 
 def target_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
@@ -612,9 +642,13 @@ def target_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
 
 
 def frame_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
-    if f.frame_sigma is None or ctx.best_frame is None or ctx.best_frame <= 0:
+    """σ самой резкой части кадра / лучшая такая σ среди кадров того же вида в серии."""
+    if f.frame_sigma is None:
         return None
-    return f.frame_sigma / ctx.best_frame
+    best = ctx.best_frame(f.view)
+    if best is None or best <= 0:
+        return None
+    return f.frame_sigma / best
 
 
 def is_shake(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> bool:

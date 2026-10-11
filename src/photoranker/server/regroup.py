@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from photoranker.domain.edits import apply_edits
-from photoranker.domain.photo import CaptureInfo, PhotoId, PhotoRecord, ShootId
+from photoranker.domain.photo import CaptureInfo, PhotoId, PhotoRecord, ShootId, TimeSource
 from photoranker.domain.subjects import SubjectCategory, Subjects
 from photoranker.geo import (
     EARTH_RADIUS_M,
@@ -55,8 +55,10 @@ ANIMAL_NAMES = {
 
 def refresh_shoot(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
     """Группы съёмки: события, затем серии (по результату стадии серий, правки в нём уже
-    учтены) с родителем — событием."""
+    учтены) с родителем — событием; рёбра «почти дубликат» и «похож»."""
     changed, parents = events(catalog, shoot)
+    if display.has("embedding"):
+        changed |= shoot_edges(catalog, shoot, display)
     if display.has("series"):
         artifact = catalog.artifact(shoot_scope(shoot), "series", display.fingerprint("series"))
         digest = hashlib.sha256(
@@ -372,3 +374,113 @@ def animals(catalog: Catalog, display: Pipeline) -> bool:
         for label, photos in sorted(by_label.items())
     ]
     return sync(catalog, shoot=None, kind=GroupKind.ANIMAL, planned=planned, marker=marker)
+
+
+# --- рёбра съёмки: почти дубликаты и похожие ----------------------------------------------
+
+DUPLICATE_SIMILARITY = 0.97
+DUPLICATE_NO_EXIF_SIMILARITY = 0.985
+SIMILAR_K = 8
+SIMILAR_MIN = 0.75
+_EXIF_TIMES = frozenset({TimeSource.EXIF_ORIGINAL, TimeSource.EXIF_DIGITIZED})
+
+
+def _quality(rec: PhotoRecord) -> tuple[int, int, int, str]:
+    """Какая версия кадра основная: больше пикселей, затем больше байт, затем с EXIF."""
+    exif = 1 if rec.capture.time_source in _EXIF_TIMES else 0
+    return (rec.size.area, rec.byte_size, exif, rec.id)
+
+
+def same_moment_other_file(a: PhotoRecord, b: PhotoRecord, similarity: float) -> bool:
+    """Другая версия того же снимка, а не соседний кадр серии: серия статичной сцены похожа
+    так же сильно, но у её кадров те же размеры, формат и почти тот же объём."""
+    ta, tb = a.capture.captured_at, b.capture.captured_at
+    exif_a, exif_b = a.capture.time_source in _EXIF_TIMES, b.capture.time_source in _EXIF_TIMES
+    if exif_a and exif_b:
+        if ta is None or tb is None or similarity < DUPLICATE_SIMILARITY:
+            return False
+        if abs((ta.replace(tzinfo=None) - tb.replace(tzinfo=None)).total_seconds()) > 0.001:
+            return False
+        other_file = (
+            a.size != b.size
+            or a.format != b.format
+            or abs(a.byte_size - b.byte_size) > 0.2 * max(a.byte_size, b.byte_size)
+        )
+        return other_file
+    if exif_a != exif_b:  # одна версия без EXIF (пересохранена, отправлена мессенджером)
+        ra, rb = a.size.width / a.size.height, b.size.width / b.size.height
+        return similarity >= DUPLICATE_NO_EXIF_SIMILARITY and abs(ra - rb) <= 0.01 * max(ra, rb)
+    return False
+
+
+def shoot_edges(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
+    """Рёбра съёмки по эмбеддингам DINOv2: «почти дубликат» (другая версия того же снимка →
+    duplicate_of) и «похож» (k ближайших со сходством ≥ порога). Пересчёт — только если
+    изменились эмбеддинги или состав."""
+    from photoranker.domain.series import Embedding
+
+    fp = display.fingerprint("embedding")
+    arts = catalog.shoot_artifacts(shoot, "embedding", fp)
+    records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot)}
+    scope = shoot_scope(shoot)
+    marker = hashlib.sha256(
+        "|".join(
+            sorted(f"{p}@{a.created_at}" for p, a in arts.items() if a.status == "ok")
+            + sorted(records)
+        ).encode()
+    ).hexdigest()
+    key = f"edges:{scope}"
+    if catalog.setting(key) == marker:
+        return False
+    ids = sorted(p for p, a in arts.items() if a.status == "ok" and a.payload and p in records)
+    vectors = (
+        np.stack([decode(Embedding, arts[PhotoId(p)].payload).vector for p in ids])  # type: ignore[arg-type]
+        if ids
+        else np.zeros((0, 1), np.float32)
+    )
+    rows: list[tuple[str, str, str, str, float]] = []
+    for start in range(0, len(ids), 512):
+        sims = vectors[start : start + 512] @ vectors.T
+        for i in range(sims.shape[0]):
+            a = ids[start + i]
+            row = sims[i]
+            row[start + i] = -1.0  # не сам с собой
+            order = np.argsort(-row)[:SIMILAR_K]
+            for j in order:
+                if row[j] < SIMILAR_MIN:
+                    break
+                b = ids[int(j)]
+                lo, hi = (a, b) if a < b else (b, a)  # ребро без направления
+                rows.append((scope, "similar", lo, hi, round(float(row[j]), 4)))
+            for j in np.nonzero(row >= min(DUPLICATE_SIMILARITY, DUPLICATE_NO_EXIF_SIMILARITY))[0]:
+                b = ids[int(j)]
+                if a >= b:
+                    continue
+                sim = float(row[j])
+                ra, rb = records[PhotoId(a)], records[PhotoId(b)]
+                if same_moment_other_file(ra, rb, sim):
+                    dup, main = (a, b) if _quality(ra) < _quality(rb) else (b, a)
+                    rows.append((scope, "duplicate", dup, main, round(sim, 4)))
+    unique = {(r[0], r[1], r[2], r[3]): r for r in rows}
+    with catalog.transaction() as conn:
+        before = {
+            (r[0], r[1], r[2])
+            for r in conn.execute(
+                "SELECT kind, a, b FROM edges WHERE scope = ? AND kind IN ('similar', 'duplicate')",
+                (scope,),
+            )
+        }
+        after = {(r[1], r[2], r[3]) for r in unique.values()}
+        conn.execute(
+            "DELETE FROM edges WHERE scope = ? AND kind IN ('similar', 'duplicate')", (scope,)
+        )
+        conn.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?)", list(unique.values()))
+        dups_changed = {x for k, a, b in before ^ after if k == "duplicate" for x in (a, b)}
+        if dups_changed:  # duplicate_of и итог — в записях кадров
+            catalog.mark_changes(conn, shoot, photos=dups_changed)
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, marker),
+        )
+    return before != after

@@ -49,7 +49,7 @@ from photoranker.storage.codec import decode
 from photoranker.web.library import camera_text
 
 SCHEMA_ID = "photoranker.manifest/1"
-SYSTEM_RATING = {"best": 4, "review": 3, "keep": 2, "reject": -1}
+SYSTEM_RATING = {"best": 4, "review": 3, "keep": 2, "reject": -1, "duplicate": 0}
 DEFAULT_PRESET = {"name": "standard", "version": 1}
 FINDING_RULES = rules.FindingParams()
 RANKING = RankingParams()
@@ -205,6 +205,45 @@ def _no_vote(reason: str) -> SystemVote:
     return SystemVote("review", None, None, None, False, reason, None)
 
 
+def duplicates(catalog: Catalog, shoot: Shoot, present: set[PhotoId]) -> dict[PhotoId, PhotoId]:
+    """Неосновная версия → основная (рёбра «почти дубликат»; цепочки — до основной)."""
+    edges = {
+        PhotoId(r["a"]): PhotoId(r["b"])
+        for r in catalog.fetch(
+            "SELECT a, b FROM edges WHERE scope = ? AND kind = 'duplicate'",
+            (shoot_scope(shoot.id),),
+        )
+        if r["a"] in present and r["b"] in present
+    }
+    out: dict[PhotoId, PhotoId] = {}
+    for dup in edges:
+        main, seen = edges[dup], {dup}
+        while main in edges and main not in seen:
+            seen.add(main)
+            main = edges[main]
+        out[dup] = main
+    return out
+
+
+def with_duplicates(
+    votes: Mapping[PhotoId, SystemVote], duplicate_of: Mapping[PhotoId, PhotoId]
+) -> dict[PhotoId, SystemVote]:
+    """Неосновные версии — duplicate; если лучшим в серии вышла неосновная версия, лучший —
+    её основная (тот же снимок лучшего качества)."""
+    from dataclasses import replace as _replace
+
+    out = dict(votes)
+    for dup, main in duplicate_of.items():
+        if out[dup].value == "best" and out[main].value in ("keep", "review"):
+            out[main] = _replace(out[main], value="best", reason=out[dup].reason)
+        out[dup] = _replace(
+            out[dup],
+            value="duplicate",
+            reason="Другая версия того же снимка: основная — больше пикселей или байт",
+        )
+    return out
+
+
 def final_values(
     votes: Mapping[PhotoId, SystemVote],
     user: Mapping[PhotoId, Decision],
@@ -307,6 +346,8 @@ def build(
         else "Оценки ещё нет: кадр не попал в расчёт серий"
     )
     votes = {p: voted[p][0] if p in voted else _no_vote(no_ranking) for p in records}
+    duplicate_of = duplicates(catalog, shoot, set(records))
+    votes = with_duplicates(votes, duplicate_of)
     series_ranked = {p: voted[p][1].verdicts for p in voted}
     mates = {p: tuple(v.photo for v in vs) for p, vs in series_ranked.items()}
     user = catalog.decisions(shoot.id)
@@ -385,6 +426,7 @@ def build(
             exposure.get(pid),
             keywords.get(pid, ()),
             revisions.get(("photo", pid), 0),
+            duplicate_of.get(pid),
         )
         for pid in selected
     ]
@@ -413,7 +455,7 @@ def build(
             "analyzed": sum(1 for p in order if analysis[p]["status"] == "done"),
             "series": len(series_groups),
             **counts,
-            "duplicates": 0,
+            "duplicates": sum(1 for p in order if final[p] == "duplicate"),
             "errors": len({e["photo_id"] for e in errors}),
         },
         "groups": group_records,
@@ -505,6 +547,7 @@ def _photo(
     exposure: ExposureReport | None,
     keywords: Iterable[str],
     revision: int,
+    duplicate_of: str | None,
 ) -> dict[str, Any]:
     c = rec.capture
     v = vote.verdict
@@ -634,7 +677,7 @@ def _photo(
         "exposure": _exposure(exposure, v),
         "keywords": list(keywords),
         "groups": [g.id for g in member_of],
-        "duplicate_of": None,
+        "duplicate_of": duplicate_of,
         "place": next(
             ({"id": g.id, "name": g.name} for g in member_of if g.kind is GroupKind.PLACE), None
         ),
@@ -730,7 +773,7 @@ def _group(
         },
         "stats": {
             v: sum(1 for m in members if final.get(m) == v)
-            for v in ("best", "keep", "review", "reject")
+            for v in ("best", "keep", "review", "reject", "duplicate")
         },
         "geo": {k: g.extra[k] for k in ("lat", "lon", "radius_m")}
         if g.kind is GroupKind.PLACE and "lat" in g.extra

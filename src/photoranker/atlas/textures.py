@@ -23,6 +23,7 @@ CELL = 64
 PER_ROW = 64
 PAGE = CELL * PER_ROW
 PER_PAGE = PER_ROW * PER_ROW
+SMALL = 16  # клетка уменьшенной страницы (1024², ≈ 300 КБ вместо ≈ 5 МБ)
 BACKGROUND = (7, 9, 15)  # цвет пространства: край миниатюры не светится
 QUALITY = 85
 
@@ -111,8 +112,9 @@ def page_version(root: Path, members: Mapping[int, str]) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
-def page_path(root: Path, page: int, version: str) -> Path:
-    return root / "pages" / f"{page}-{version}.jpg"
+def page_path(root: Path, page: int, version: str, *, small: bool = False) -> Path:
+    """Страница; small — уменьшенная копия (клетка SMALL px): её клиент грузит первой."""
+    return root / "pages" / f"{page}-{version}{'-s' if small else ''}.jpg"
 
 
 def read_index(root: Path) -> dict[int, str]:
@@ -138,7 +140,11 @@ def build_page(root: Path, page: int, members: Mapping[int, str]) -> tuple[Path,
     """Собрать страницу из готовых миниатюр (недостающие — фоном)."""
     version = page_version(root, members)
     out = page_path(root, page, version)
+    small = page_path(root, page, version, small=True)
     if out.is_file():
+        if not small.is_file():  # собрана до уменьшенных копий
+            with Image.open(out) as big:
+                _save_small(big, small)
         return out, version
     canvas = Image.new("RGB", (PAGE, PAGE), BACKGROUND)
     for cell, pid in members.items():
@@ -153,11 +159,22 @@ def build_page(root: Path, page: int, members: Mapping[int, str]) -> tuple[Path,
     tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
     canvas.save(tmp, format="JPEG", quality=QUALITY, optimize=True)
     os.replace(tmp, out)
+    _save_small(canvas, small)
     # прежние версии этой страницы больше не нужны
     for old in out.parent.glob(f"{page}-*.jpg"):
-        if old != out:
+        if old not in (out, small):
             old.unlink(missing_ok=True)
     return out, version
+
+
+def _save_small(page: Image.Image, out: Path) -> None:
+    """Уменьшенная страница: те же клетки по SMALL px (в 16 раз легче) — карточки появляются
+    сразу, полная страница приходит следом."""
+    side = PAGE * SMALL // CELL
+    img = page.convert("RGB").resize((side, side), Image.Resampling.BOX)
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    img.save(tmp, format="JPEG", quality=QUALITY, optimize=True)
+    os.replace(tmp, out)
 
 
 def ensure_thumbs(

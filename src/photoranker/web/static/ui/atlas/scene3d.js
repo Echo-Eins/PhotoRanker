@@ -346,6 +346,7 @@ export class Scene3D {
       const mesh = new THREE.Mesh(g, mat);
       mesh.frustumCulled = false;
       mesh.userData.members = members;
+      mesh.userData.page = p;
       this.cards.push(mesh);
       this.scene.add(mesh);
     }
@@ -423,10 +424,31 @@ export class Scene3D {
     this.invalidate();
   }
 
-  /** Новые позиции; animate — перетекание из нынешних. */
-  setPositions(pos, animate = true) {
+  /** Новые данные модели на месте (снимок с сервера пополнился): прежние кадры перетекают из
+   * текущих позиций, новые встают на свои; камера, выделение и фокус — те же. */
+  update(textures, pos) {
+    const prev = this.current ? this.currentPositions().slice() : null;
+    this.build(textures);
+    const from = new Float32Array(pos.length);
+    from.set(pos);
+    if (prev) from.set(prev.subarray(0, Math.min(prev.length, pos.length)));
+    this.setPositions(pos, true, from);
+  }
+
+  /** Полная страница пришла на место уменьшенной — та же сетка клеток, другая текстура. */
+  setPage(page, texture) {
+    for (const mesh of this.cards) {
+      if (mesh.userData.page === page) mesh.material.uniforms.uMap.value = texture;
+    }
+    this.invalidate();
+  }
+
+  /** Новые позиции; animate — перетекание из нынешних (или из `from`). */
+  setPositions(pos, animate = true, from = null) {
     const n = this.model.n;
-    if (animate && !this.reduceMotion && this.current) {
+    if (animate && !this.reduceMotion && from) {
+      this.from.set(from);
+    } else if (animate && !this.reduceMotion && this.current) {
       this.from.set(this.currentPositions());
     } else {
       this.from.set(pos);
@@ -694,19 +716,10 @@ const GROUP_PALETTE = [
 ];
 function PALETTE_GROUP(k) { return GROUP_PALETTE[k % GROUP_PALETTE.length]; }
 
-/** Страницы миниатюр текстурами (готовые; остальные кадры — точками). */
-export async function loadTextures(model, renderer3d) {
-  const loader = new THREE.TextureLoader();
-  const out = new Map();
-  await Promise.all(model.pages.filter((p) => p.ready).map(async (p) => {
-    try {
-      const tex = await loader.loadAsync(`/api/v1/atlas/page/${p.page}?v=${encodeURIComponent(p.version)}`);
-      tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = renderer3d?.capabilities?.getMaxAnisotropy?.() ?? 1;
-      out.set(p.page, tex);
-    } catch {
-      /* страница не пришла — её кадры точками */
-    }
-  }));
-  return out;
+/** Страница миниатюр — текстурой (для PageStore). */
+export async function loadTexture(url, renderer3d) {
+  const tex = await new THREE.TextureLoader().loadAsync(url);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = renderer3d?.capabilities?.getMaxAnisotropy?.() ?? 1;
+  return tex;
 }

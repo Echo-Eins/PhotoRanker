@@ -73,6 +73,7 @@ export const escapeHtml = (s) =>
 // ---- фоновые задачи ----
 export const jobs = (() => {
   const listeners = new Set();
+  const updates = new Set(); // каждый свежий список заданий (ход анализа на карточках)
   let known = new Map();
   let timer = null;
   let current = [];
@@ -115,6 +116,9 @@ export const jobs = (() => {
       }
       known = new Map(current.map((j) => [j.id, j.state]));
       render();
+      for (const fn of updates) {
+        try { fn(current); } catch (e) { console.warn(e); }
+      }
       for (const j of finished) for (const fn of listeners) fn(j);
     } catch {
       /* сервер перезапускают — попробуем позже */
@@ -128,6 +132,7 @@ export const jobs = (() => {
     poll,
     list: () => current,
     onFinished(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    onUpdate(fn) { updates.add(fn); return () => updates.delete(fn); },
     /** Задача создана — следить чаще и знать её с начала, чтобы поймать завершение. */
     track(job) { known.set(job.id, job.state); return poll(); },
   };
@@ -149,7 +154,7 @@ export const events = (() => {
     start() {
       if (source || typeof EventSource === 'undefined') return;
       source = new EventSource('/api/v1/events');
-      for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset']) {
+      for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset', 'atlas']) {
         source.addEventListener(type, (e) => {
           let data = null;
           try { data = JSON.parse(e.data); } catch { data = null; }

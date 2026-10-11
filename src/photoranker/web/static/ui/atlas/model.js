@@ -96,19 +96,47 @@ export class AtlasModel extends Emitter {
     this.etag = null;
   }
 
+  /** Данные с сервера: первый раз — снимок целиком, дальше — разница с имеющимся (только
+   * изменившиеся и новые строки; номера прежних кадров в пределах базы не меняются).
+   * false — ничего нового. */
   async load() {
+    const q = new URLSearchParams({ scope: this.scope });
+    if (this.raw) {
+      q.set('since', String(this.seq));
+      q.set('base', this.base);
+    }
     const headers = this.etag ? { 'If-None-Match': this.etag } : {};
-    const r = await fetch(`/api/v1/atlas?scope=${encodeURIComponent(this.scope)}`, { headers });
+    const r = await fetch(`/api/v1/atlas?${q}`, { headers });
     if (r.status === 304) return false;
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `Атлас: ошибка ${r.status}`);
+    const d = await r.json();
+    const same = Boolean(this.raw) && d.base === this.base;
+    if (d.delta && same) {
+      // строки по возрастанию: новые (номер ≥ длины) встают в конец по порядку
+      const raw = this.raw;
+      const rows = d.delta.rows;
+      for (const [name, values] of Object.entries(d.photos)) {
+        const col = raw.photos[name] ?? (raw.photos[name] = []);
+        rows.forEach((i, j) => { col[i] = values[j]; });
+      }
+      for (const key of Object.keys(d)) if (key !== 'photos' && key !== 'delta') raw[key] = d[key];
+      this.lastDelta = { rows: rows.length, added: d.n - this.n };
+    } else {
+      this.raw = d;
+      this.lastDelta = null;
+    }
     this.etag = r.headers.get('ETag');
-    this.ingest(await r.json());
+    this.base = d.base;
+    this.seq = d.seq;
+    this.ingest(this.raw, { keep: same });
     return true;
   }
 
-  ingest(d) {
+  /** keep — та же база: выделение, фокус, рёбра и тона прежних кадров сохраняются. */
+  ingest(d, { keep = false } = {}) {
     const p = d.photos;
     const n = p.id.length;
+    const old = keep && this.n ? { n: this.n, selected: this.selected, tone: this.tone } : null;
     this.n = n;
     this.revision = d.revision;
     this.vectors = d.vectors;
@@ -127,15 +155,22 @@ export class AtlasModel extends Emitter {
     this.w = Uint16Array.from(p.w);
     this.h = Uint16Array.from(p.h);
     this.cell = Int32Array.from(p.cell);
-    this.tone = null; // средние цвета миниатюр — по страницам (ingestTones)
-    this.edges = []; // локальные рёбра {a, b, kind, weight} — номера кадров этих данных
-    this.edgeCache = new Map(); // кадр → его рёбра (номера меняются с данными — сброс)
+    // средние цвета миниатюр — по страницам (ingestTones); у новых кадров — пока нет
+    this.tone = null;
+    if (old?.tone) {
+      this.tone = new Float32Array(n * 3).fill(-1);
+      this.tone.set(old.tone.subarray(0, Math.min(old.tone.length, n * 3)));
+    }
+    if (!old) {
+      this.edges = []; // локальные рёбра {a, b, kind, weight} — номера кадров этих данных
+      this.edgeCache = new Map(); // кадр → его рёбра (номера в пределах базы постоянны)
+    }
     this.photoGroups = p.groups;
     this.findings = p.findings;
     this.groups = d.groups.map((g, i) => ({ ...g, index: i, members: [] }));
     for (let i = 0; i < n; i++) for (const g of p.groups[i]) this.groups[g].members.push(i);
     this.byKind = {};
-    for (const g of this.groups) (this.byKind[g.kind] ??= []).push(g);
+    for (const g of this.groups) if (!g.gone) (this.byKind[g.kind] ??= []).push(g);
     // группа кадра по виду — первая (событие, серия, место, сгусток)
     this.of = {};
     for (const kind of ['event', 'series', 'place', 'visual']) {
@@ -148,8 +183,14 @@ export class AtlasModel extends Emitter {
     this.available = new Map(d.layouts.map((l) => [l.name, l]));
     this.exactAll = d.exact;
     this.selected = new Uint8Array(n);
-    this.selectedCount = 0;
+    if (old) this.selected.set(old.selected.subarray(0, Math.min(old.n, n)));
+    this.selectedCount = this.selected.reduce((a, b) => a + b, 0);
     this.visible = new Uint8Array(n).fill(1);
+    if (old) {
+      this.focus = this.focus.filter((g) => g < this.groups.length && !this.groups[g].gone);
+    } else {
+      this.focus = this.focus.filter((g) => g < this.groups.length);
+    }
     this.layouts.clear();
     this.recolor();
     this.emit('data');
@@ -333,6 +374,7 @@ export class AtlasModel extends Emitter {
     const low = query.toLocaleLowerCase('ru');
     const words = (name) => name.toLocaleLowerCase('ru').split(/[\s,·()«»"-]+/).filter(Boolean);
     const groups = this.groups
+      .filter((g) => !g.gone)
       .filter((g) => g.name.toLocaleLowerCase('ru').startsWith(low) || words(g.name).some((w) => w.startsWith(low)))
       .sort((a, b) => (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || b.size - a.size);
     const mask = new Uint8Array(this.n);

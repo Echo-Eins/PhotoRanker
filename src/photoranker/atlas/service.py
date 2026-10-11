@@ -1,13 +1,20 @@
-"""Служба Атласа на сервере (docs/ATLAS.md): данные области, раскладки, страницы миниатюр;
-задание `atlas` считает дорогое (UMAP, миниатюры), остальное — по запросу с кэшем.
+"""Служба Атласа на сервере (docs/ATLAS.md): данные области, раскладки, страницы миниатюр.
+
+Запросы отдают готовый снимок (`snapshots.py`), а фон службы собирает новый, когда ревизии
+изменились, — не чаще, чем позволяет цена сборки, — и обслуживает пространство порциями:
+клетки, миниатюры и страницы новых кадров, `transform` новых векторов в «Сходство». Поэтому
+Атлас пополняется, пока идёт долгий анализ (поток заданий один, и задание Атласа ждало бы
+его конца). Полный пересчёт UMAP — по-прежнему задание `atlas`.
 
 Раскладки и страницы — одни на библиотеку: в области съёмки — те же координаты и клетки
 её кадров. Пространство запоминается: съёмка в Атласе стоит там же, где в библиотеке.
 """
 
+import logging
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,16 +23,27 @@ import numpy as np
 
 from photoranker.atlas import data as atlas_data
 from photoranker.atlas import layouts as L
+from photoranker.atlas import snapshots as S
 from photoranker.atlas import textures as T
-from photoranker.domain.photo import PhotoId
+from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.domain.series import Embedding
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.storage.catalog import Catalog
 from photoranker.storage.codec import decode
 
+log = logging.getLogger(__name__)
 # SigLIP — если посчитан почти у всех кадров; иначе DINOv2 (раскладка не должна
 # перескакивать, пока смысл досчитывается у последних кадров)
 SEMANTIC_SHARE = 0.9
+# фон: пауза между сборками — не меньше MIN_INTERVAL_S и не меньше LOAD_FACTOR цен сборки
+# (сборка держит GIL: остальным запросам сервера — большая часть времени)
+MIN_INTERVAL_S = 3.0
+LOAD_FACTOR = 3.0
+IDLE_S = 30.0  # без событий — проверка раз в столько (миниатюры, страницы)
+WATCHED_S = 600.0  # область обслуживается фоном, пока её открывали за это время
+THUMB_BUDGET = 400  # миниатюр за цикл фона: страница пополняется порциями, сервер не встаёт
+BULK_THUMBS = 3000  # недостающих больше — заданием (пул процессов), а не фоном
+HISTORY = 16  # снимков на область помнится для разниц
 
 
 @dataclass
@@ -54,6 +72,7 @@ class Positions:
     positions: L.F32
     fingerprint: str
     mtime: float
+    space: str = ""  # пространство векторов («роль:отпечаток»); пусто — сохранено до его учёта
 
 
 class _LRU:
@@ -87,6 +106,21 @@ class AtlasService:
         self._fallback = _LRU(2)
         self._positions: Positions | None = None
         self._lock = threading.Lock()
+        # снимки областей, история отпечатков строк для разниц, последнее открытие области
+        self._snaps: dict[str, S.Snapshot] = {}
+        self._history: dict[str, OrderedDict[int, np.ndarray]] = {}
+        self._used: dict[str, float] = {}
+        self._scope_locks: dict[str, threading.Lock] = {}
+        self._seq = 0
+        self._meta = threading.Lock()
+        # обслуживание (клетки, миниатюры, страницы, «Сходство») — фон и задание по очереди
+        self._maint = threading.RLock()
+        self._model: tuple[float, Any, list[str], str] | None = (
+            None  # mtime, UMAP, обучение, пространство
+        )
+        self._dirty = threading.Event()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
 
     # --- векторы ---------------------------------------------------------------------
 
@@ -99,23 +133,24 @@ class AtlasService:
             return found
         shoots = {s["id"] for s in a.shoots}
         meta: dict[str, tuple[str, dict[str, str]]] = {}
-        for role in ("semantic", "embedding"):
-            if not display.has(role):
-                continue
-            fp = display.fingerprint(role)
-            created: dict[str, str] = {}
-            for sid in shoots:
-                arts = catalog.shoot_artifacts(sid, role, fp, payload=False)  # type: ignore[arg-type]
-                for photo, art in arts.items():
-                    if art.status == "ok":
-                        created[str(photo)] = art.created_at or ""
-            meta[role] = (fp, created)
+        roles = [(r, display.fingerprint(r)) for r in ("semantic", "embedding") if display.has(r)]
+        for role, fp in roles:
+            meta[role] = (fp, {})
+        for sid in shoots:
+            statuses = catalog.shoot_statuses(ShootId(sid), roles)
+            for role, _ in roles:
+                created = meta[role][1]
+                for photo, st in statuses[role].items():
+                    if st.status == "ok":
+                        created[str(photo)] = st.created_at
         role = "embedding"
         if "semantic" in meta and len(meta["semantic"][1]) >= SEMANTIC_SHARE * len(a.ids):
             role = "semantic"
         fp, created = meta.get(role, ("", {}))
+        # от порядка кадров не зависит: задание строит область по времени, а снимок держит
+        # устойчивый порядок (новые — в конец)
         stamp = L.fingerprint(
-            role, fp, *(f"{pid}@{created[pid]}" for pid in a.ids if pid in created)
+            role, fp, *sorted(f"{pid}@{created[pid]}" for pid in a.ids if pid in created)
         )
         out = Stamp(role, fp, frozenset(pid for pid in a.ids if pid in created), stamp)
         self._stamps.put(key, out)
@@ -168,6 +203,7 @@ class AtlasService:
                         z["positions"].astype(np.float32),
                         str(z["fingerprint"]),
                         mtime,
+                        str(z["space"]) if "space" in z.files else "",
                     )
             return self._positions
 
@@ -206,21 +242,60 @@ class AtlasService:
                 jitter = np.random.default_rng(i).standard_normal(3).astype(np.float32)
                 pos[i] = pos[k] + np.float32(0.5) * jitter
         # кадр без вектора и не должен быть в раскладке — он не «недостающий»
-        exact = all(a.ids[i] not in st.have for i in missing) and stored.fingerprint == st.stamp
+        exact = (
+            all(a.ids[i] not in st.have for i in missing)
+            and stored.fingerprint == st.stamp
+            and stored.space == space_of(st)
+        )
         return pos, exact
 
     def update_similarity(self, vec: Vectors, say: Callable[[str], None]) -> bool:
         """Задание: досчитать «Сходство» (transform новых или полный пересчёт)."""
+        with self._maint:
+            stored = self.stored_positions()
+            current = stored is not None and stored.space == space_of(vec.stamp)
+            if current and stored is not None and stored.fingerprint == vec.stamp.stamp:
+                return False
+            previous = self._current_similarity()
+            ok = vec.mask
+            ids = [pid for pid, m in zip(vec.ids, ok, strict=True) if m]
+            result = L.similarity(
+                ids, vec.matrix[ok], vec.stamp.stamp, previous, space=space_of(vec.stamp), say=say
+            )
+            L.save_similarity(self.similarity_path, result)
+            L.save_positions(self.positions_path, result)
+            self._model = None
+            self.mark_dirty()
+            return True
+
+    def _current_similarity(self) -> L.Similarity | None:
+        """Сохранённые позиции (npz — с кадрами, добавленными фоном) с моделью UMAP из pickle:
+        transform идёт от того, что видят клиенты."""
+        path = self.similarity_path
+        if not path.is_file():
+            return None
+        mtime = path.stat().st_mtime
+        if self._model is None or self._model[0] != mtime:
+            loaded = L.load_similarity(path)
+            if loaded is None:
+                return None
+            self._model = (mtime, loaded.model, loaded.train_ids, loaded.space)
         stored = self.stored_positions()
-        if stored is not None and stored.fingerprint == vec.stamp.stamp:
-            return False
-        model = L.load_similarity(self.similarity_path)  # с моделью UMAP — для transform
-        ok = vec.mask
-        ids = [pid for pid, m in zip(vec.ids, ok, strict=True) if m]
-        result = L.similarity(ids, vec.matrix[ok], vec.stamp.stamp, model, say=say)
-        L.save_similarity(self.similarity_path, result)
-        L.save_positions(self.positions_path, result)
-        return True
+        if stored is None:
+            return None
+        _, model, train_ids, space = self._model
+        return L.Similarity(
+            list(stored.ids), stored.positions, model, stored.fingerprint, train_ids, space
+        )
+
+    def vectors_for(self, catalog: Catalog, st: Stamp, ids: Sequence[str]) -> dict[str, L.F32]:
+        """Векторы только этих кадров (новых для transform) — без тел остальных."""
+        out: dict[str, L.F32] = {}
+        for pid in ids:
+            art = catalog.artifact(f"photo:{pid}", st.role, st.fingerprint)
+            if art is not None and art.status == "ok" and art.payload is not None:
+                out[pid] = L.semantic_vector(decode(Embedding, art.payload).vector)
+        return out
 
     # --- все раскладки ---------------------------------------------------------------
 
@@ -286,6 +361,268 @@ class AtlasService:
             pages.append({"page": p, "version": version, "ready": ready})
         return cells, pages
 
+    def page_file(self, page: int, version: str, small: bool = False) -> Path | None:
+        p = T.page_path(self.textures, page, version, small=small)
+        return p if p.is_file() else None
+
+    # --- снимки и фон ----------------------------------------------------------------
+
+    def mark_dirty(self) -> None:
+        """Ревизия съёмки изменилась, страницы пересобраны — снимок пора обновить."""
+        self._dirty.set()
+
+    def _scope_lock(self, scope: str) -> threading.Lock:
+        with self._meta:
+            return self._scope_locks.setdefault(scope, threading.Lock())
+
+    def snapshot(self, catalog: Catalog, display: Pipeline, scope: str) -> S.Snapshot:
+        """Готовый снимок области — сразу; первый раз — собирается (дальше обновляет фон)."""
+        atlas_data.scope_shoots(catalog, scope)  # нет такой области — KeyError/ValueError сразу
+        self._used[scope] = time.monotonic()
+        snap = self._snaps.get(scope)
+        if snap is None:
+            snap = self.rebuild(catalog, display, scope)
+            self._dirty.set()  # фон: проверить миниатюры и «Сходство» новой области
+        return snap
+
+    def rebuild(self, catalog: Catalog, display: Pipeline, scope: str) -> S.Snapshot:
+        """Собрать снимок; ничего не изменилось — остаётся прежний (тот же seq)."""
+        with self._scope_lock(scope):
+            prev = self._snaps.get(scope)
+            started = time.perf_counter()
+            fresh = atlas_data.build(catalog, display, scope, self.columns)
+            a, base, gids = S.stabilize(fresh, prev)
+            # раскладки кэшируются по этой строке: порядок в базе определён числом кадров
+            a.revision = f"{base}:{len(a.ids)}:{fresh.revision}"
+            st = self.stamp(catalog, display, a)
+            _, exact = self.similarity_positions(catalog, display, a)
+            cells, pages = self.page_info(a)
+            rows = S.row_hashes(a, cells)
+            extra = {
+                "texture": {"cell": T.CELL, "per_row": T.PER_ROW, "page": T.PAGE, "small": T.SMALL},
+                "vectors": st.role,
+                "exact": exact,
+                "layouts": self.available(a),
+            }
+            if (
+                prev is not None
+                and prev.base == base
+                and len(prev.rows) == len(rows)
+                and bool(np.array_equal(prev.rows, rows))
+                and prev.pages == pages
+                and prev.extra == extra
+                and prev.atlas.groups == a.groups
+                and prev.atlas.shoots == a.shoots
+            ):
+                return prev
+            with self._meta:
+                self._seq += 1
+                seq = self._seq
+            cost = time.perf_counter() - started
+            snap = S.Snapshot(
+                scope, base, seq, fresh.revision, a, gids, rows, cells, pages, extra, cost
+            )
+            history = self._history.setdefault(scope, OrderedDict())
+            if prev is None or prev.base != base:
+                history.clear()
+            history[seq] = rows
+            while len(history) > HISTORY:
+                history.popitem(last=False)
+            self._snaps[scope] = snap
+            log.debug("снимок Атласа %s #%d: %d кадров за %.2f с", scope, seq, len(a.ids), cost)
+            return snap
+
+    def response(
+        self, snap: S.Snapshot, since: int | None, base: str | None, zipped: bool
+    ) -> bytes:
+        """Тело ответа: разница с `since` (тот же base, снимок помнится) или снимок целиком."""
+        import gzip
+        import json
+
+        rows: list[int] | None = None
+        if since is not None and base == snap.base and since != snap.seq:
+            history = self._history.get(snap.scope)
+            old = history.get(since) if history is not None else None
+            if old is not None:
+                rows = S.changed_rows(old, snap.rows)
+        key = (since if rows is not None else None, zipped)
+        found = snap.bodies.get(key)
+        if found is None:
+            data = S.body(snap, rows, since if rows is not None else None)
+            found = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
+            if zipped:
+                found = gzip.compress(found, compresslevel=6)
+            snap.bodies[key] = found
+            while len(snap.bodies) > 8:
+                snap.bodies.pop(next(iter(snap.bodies)))
+        return found
+
+    def start(
+        self,
+        catalog: Callable[[], Catalog],
+        display: Pipeline,
+        sources: Callable[[str], tuple[Path, int] | None],
+        publish: Callable[[str, dict[str, Any]], Any],
+        refit: Callable[[], None],
+    ) -> None:
+        """Фон службы: снимки открытых областей и обслуживание пространства."""
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(
+            target=self._loop,
+            args=(catalog, display, sources, publish, refit),
+            name="atlas",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._dirty.set()
+        if self._thread is not None:
+            self._thread.join(10)
+
+    def _loop(
+        self,
+        catalog: Callable[[], Catalog],
+        display: Pipeline,
+        sources: Callable[[str], tuple[Path, int] | None],
+        publish: Callable[[str, dict[str, Any]], Any],
+        refit: Callable[[], None],
+    ) -> None:
+        next_at = 0.0
+        # прогрев: снимок библиотеки — сразу после запуска (первое открытие Атласа не ждёт
+        # сборки 20 000 кадров; заодно прогреваются кэши манифестов для сетки)
+        try:
+            first = catalog()
+            if first.shoots() and "library" not in self._snaps:
+                self.rebuild(first, display, "library")
+        except Exception:
+            log.exception("прогрев Атласа")
+        while not self._stop.is_set():
+            self._dirty.wait(IDLE_S)
+            if self._stop.is_set():
+                break
+            delay = next_at - time.monotonic()
+            if delay > 0 and self._stop.wait(delay):
+                break
+            self._dirty.clear()
+            started = time.perf_counter()
+            try:
+                self.cycle(catalog(), display, sources, publish, refit)
+            except Exception:
+                log.exception("фон Атласа")
+            cost = time.perf_counter() - started
+            next_at = time.monotonic() + max(MIN_INTERVAL_S, LOAD_FACTOR * cost)
+
+    def cycle(
+        self,
+        catalog: Catalog,
+        display: Pipeline,
+        sources: Callable[[str], tuple[Path, int] | None],
+        publish: Callable[[str, dict[str, Any]], Any],
+        refit: Callable[[], None],
+    ) -> None:
+        """Один проход фона (и проверок): обслуживание, затем снимки открытых областей."""
+        now = time.monotonic()
+        watched = [scope for scope, t in list(self._used.items()) if now - t < WATCHED_S]
+        if not watched:
+            return
+        library = self._snaps.get("library") or self.rebuild(catalog, display, "library")
+        if self.maintain(catalog, display, library, sources, refit):
+            self._dirty.set()  # пополнилось — следующий проход соберёт снова (после паузы)
+        for scope in watched:
+            before = self._snaps.get(scope)
+            try:
+                snap = self.rebuild(catalog, display, scope)
+            except KeyError, ValueError:  # область удалили
+                self._used.pop(scope, None)
+                self._snaps.pop(scope, None)
+                continue
+            if snap is not before:
+                publish("atlas", {"scope": scope, "seq": snap.seq, "base": snap.base})
+
+    def maintain(
+        self,
+        catalog: Catalog,
+        display: Pipeline,
+        snap: S.Snapshot,
+        sources: Callable[[str], tuple[Path, int] | None],
+        refit: Callable[[], None],
+    ) -> bool:
+        """Порция обслуживания пространства библиотеки; True — что-то изменилось."""
+        a = snap.atlas
+        changed = False
+        with self._maint:
+            if self.cells.assign(a.ids):
+                changed = True
+            missing = [
+                i for i, pid in enumerate(a.ids) if not T.thumb_path(self.textures, pid).is_file()
+            ]
+            if len(missing) > BULK_THUMBS:
+                refit()  # тысячи миниатюр — заданием, пулом процессов и с ходом в шапке
+                missing = []
+            todo = []
+            for i in missing:
+                src = sources(a.ids[i])
+                if src is not None:
+                    todo.append((a.ids[i], str(src[0]), src[1], a.cols["w"][i], a.cols["h"][i]))
+                if len(todo) >= THUMB_BUDGET:
+                    break
+            if todo and T.ensure_thumbs(self.textures, todo, workers=1):
+                changed = True
+            changed = self._pages(only_changed=True) or changed
+            moved = self._extend_similarity(catalog, display, a)
+            if moved is None:
+                refit()
+            changed = changed or bool(moved)
+        return changed
+
+    def _pages(self, *, only_changed: bool) -> bool:
+        """Страницы с изменившимся составом или миниатюрами (и уменьшенные копии)."""
+        index = T.read_index(self.textures)
+        built = False
+        for p in range(self.cells.pages()):
+            members = self.cells.page_members(p)
+            version = T.page_version(self.textures, members)
+            if (
+                only_changed
+                and index.get(p) == version
+                and T.page_path(self.textures, p, version, small=True).is_file()
+            ):
+                continue
+            _, index[p] = T.build_page(self.textures, p, members)
+            built = True
+        for stale in [k for k in index if k >= self.cells.pages()]:
+            del index[stale]
+            built = True
+        if built:
+            T.write_index(self.textures, index)
+        return built
+
+    def _extend_similarity(
+        self, catalog: Catalog, display: Pipeline, a: atlas_data.Atlas
+    ) -> bool | None:
+        """Новые векторы — transform в сохранённое «Сходство»: True — позиции дополнены,
+        False — нечего, None — нужен полный пересчёт (задание)."""
+        st = self.stamp(catalog, display, a)
+        if not st.have:
+            return False
+        stored = self.stored_positions()
+        if stored is not None and stored.fingerprint == st.stamp and stored.space == space_of(st):
+            return False
+        previous = self._current_similarity()
+        if previous is None:
+            return None
+        ids = [pid for pid in a.ids if pid in st.have]
+        known = set(previous.ids)
+        new = self.vectors_for(catalog, st, [pid for pid in ids if pid not in known])
+        result = L.extend(previous, ids, new, st.stamp, space_of(st))
+        if result is None:
+            return None
+        L.save_positions(self.positions_path, result)
+        return True
+
     def update_pages(
         self,
         catalog: Catalog,
@@ -298,6 +635,23 @@ class AtlasService:
         cancelled: Callable[[], bool],
     ) -> int:
         """Задание: клетки новым кадрам, миниатюры, страницы с изменившимся составом."""
+        with self._maint:
+            built = self._update_pages(
+                a, sources, workers=workers, say=say, progress=progress, cancelled=cancelled
+            )
+        self.mark_dirty()
+        return built
+
+    def _update_pages(
+        self,
+        a: atlas_data.Atlas,
+        sources: Callable[[str], tuple[Path, int] | None],
+        *,
+        workers: int,
+        say: Callable[[str], None],
+        progress: Callable[[int, int], None],
+        cancelled: Callable[[], bool],
+    ) -> int:
         self.cells.assign(a.ids)
         items = []
         for i, pid in enumerate(a.ids):
@@ -315,7 +669,8 @@ class AtlasService:
         index = T.read_index(self.textures)
         for p in range(self.cells.pages()):
             members = self.cells.page_members(p)
-            if not T.page_path(self.textures, p, T.page_version(self.textures, members)).is_file():
+            version = T.page_version(self.textures, members)
+            if not T.page_path(self.textures, p, version).is_file():
                 say(f"страница миниатюр {p + 1}")
                 built += 1
             _, index[p] = T.build_page(self.textures, p, members)
@@ -324,9 +679,10 @@ class AtlasService:
         T.write_index(self.textures, index)
         return built
 
-    def page_file(self, page: int, version: str) -> Path | None:
-        p = T.page_path(self.textures, page, version)
-        return p if p.is_file() else None
+
+def space_of(st: Stamp) -> str:
+    """Пространство векторов «Сходства»: роль и отпечаток её стадии."""
+    return f"{st.role}:{st.fingerprint}"
 
 
 def photo_source(library: Any) -> Callable[[str], tuple[Path, int] | None]:

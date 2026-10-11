@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from photoranker.atlas.service import AtlasService
+from photoranker.atlas.service import AtlasService, photo_source
 from photoranker.domain.photo import ShootId
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.pipeline import Pipeline
@@ -53,6 +53,7 @@ class Services:
     def close(self) -> None:
         """Остановить в обратном порядке: задания (текущий кадр дописывается), наблюдатель,
         каталог."""
+        self.atlas.stop()
         self.runner.stop()
         self.watcher.stop()
         self.sandbox.close()
@@ -159,7 +160,17 @@ def start(
         atlas,
         setup,
     )
+
+    def atlas_job() -> None:
+        """Атласу нужен тяжёлый проход (полный пересчёт «Сходства», тысячи миниатюр) — задание."""
+        catalog = db.catalog()
+        if jobs.active(catalog, JobKind.ATLAS, None) is None:
+            jobs.submit(catalog, JobKind.ATLAS, None, {})
+            runner.wake()
+
+    watcher.on_change = lambda _shoot, _revision: atlas.mark_dirty()
     watcher.start()
+    atlas.start(db.catalog, shown, photo_source(library), events.publish, atlas_job)
     if run_jobs:
         runner.start()
     return services

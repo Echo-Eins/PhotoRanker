@@ -177,9 +177,15 @@ def test_atlas_api_end_to_end(tmp_path: Path, photo_factory: Any) -> None:
             len(body["photos"][k]) == n for k in ("t", "decision", "w", "h", "groups", "cell")
         )
         assert body["vectors"] == "embedding"
-        wait()  # задание atlas, поставленное запросом
-        body = client.get("/api/v1/atlas").json()
-        assert body["exact"] and min(body["photos"]["cell"]) >= 0
+        # пространство досчитывают задание atlas и фон; снимок обновляется фоном (событие atlas)
+        deadline = time.monotonic() + 60
+        while True:
+            wait()
+            body = client.get("/api/v1/atlas").json()
+            if body["exact"] and min(body["photos"]["cell"]) >= 0:
+                break
+            assert time.monotonic() < deadline, body["exact"]
+            time.sleep(0.3)
         assert body["pages"] and all(p["ready"] for p in body["pages"])
         etag = client.get("/api/v1/atlas").headers["etag"]
         assert client.get("/api/v1/atlas", headers={"If-None-Match": etag}).status_code == 304

@@ -12,8 +12,12 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -45,6 +49,7 @@ from tests.test_web_e2e import CHROME, NODE, free_port, wait_http
 
 pytestmark = pytest.mark.slow
 SCRIPT = Path(__file__).parent / "web" / "e2e_atlas.mjs"
+LIVE = Path(__file__).parent / "web" / "e2e_atlas_live.mjs"
 COLORS = {"red": (200, 40, 40), "green": (40, 180, 60), "blue": (40, 60, 200)}
 
 
@@ -65,8 +70,35 @@ def library(folder: Path) -> None:
             )
 
 
-@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
-def test_atlas_in_browser(tmp_path: Path) -> None:
+@dataclass
+class Served:
+    services: Any
+    port: int
+    debug_port: int
+    shoot: Any
+    folder: Path
+    path: Path
+
+    def idle(self, limit: float = 180) -> None:
+        deadline = time.monotonic() + limit
+        while any(
+            j.state.value in ("queued", "running") for j in jobs.recent(self.services.db.catalog())
+        ):
+            assert time.monotonic() < deadline, "задания не закончились"
+            time.sleep(0.2)
+        failed = [
+            j.json() for j in jobs.recent(self.services.db.catalog()) if j.state.value == "failed"
+        ]
+        assert not failed, failed
+
+    def analyze(self) -> None:
+        jobs.submit(self.services.db.catalog(), jobs.JobKind.ANALYZE, self.shoot.id, {})
+        self.services.runner.wake()
+
+
+@contextmanager
+def served(tmp_path: Path) -> Iterator[Served]:
+    """Сервер с разобранной съёмкой (три события) и Chrome без окна с программным WebGL."""
     library(tmp_path / "shoot")
     path = tmp_path / "lib.db"
     with Catalog(path) as catalog:
@@ -109,25 +141,9 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
     chrome = None
     try:
         wait_http(f"http://127.0.0.1:{port}/")
-        jobs.submit(services.db.catalog(), jobs.JobKind.ANALYZE, shoot.id, {})
-        services.runner.wake()
-        deadline = time.monotonic() + 180
-        while any(
-            j.state.value in ("queued", "running") for j in jobs.recent(services.db.catalog())
-        ):
-            assert time.monotonic() < deadline, "задания не закончились"
-            time.sleep(0.2)
-        failed = [j.json() for j in jobs.recent(services.db.catalog()) if j.state.value == "failed"]
-        assert not failed, failed
-        import httpx
-
-        atlas = httpx.get(f"http://127.0.0.1:{port}/api/v1/atlas").json()
-        assert atlas["exact"] and all(p["ready"] for p in atlas["pages"])
-        events = sorted(
-            (g for g in atlas["groups"] if g["kind"] == "event"), key=lambda g: g["name"]
-        )
-        assert len(events) == 3, [g["name"] for g in atlas["groups"]]
-        target = events[0]["name"]
+        it = Served(services, port, debug_port, shoot, tmp_path / "shoot", path)
+        it.analyze()
+        it.idle()
         assert CHROME is not None and NODE is not None
         chrome = subprocess.Popen(
             [
@@ -140,6 +156,34 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
             stderr=subprocess.DEVNULL,
         )  # fmt: skip
         wait_http(f"http://127.0.0.1:{debug_port}/json/version")
+        yield it
+    finally:
+        if chrome is not None:
+            chrome.terminate()
+            chrome.wait(timeout=15)
+        server.should_exit = True
+        thread.join(timeout=15)
+        services.close()
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_atlas_in_browser(tmp_path: Path) -> None:
+    import httpx
+
+    with served(tmp_path) as it:
+        port, debug_port, shoot = it.port, it.debug_port, it.shoot
+        atlas = httpx.get(f"http://127.0.0.1:{port}/api/v1/atlas").json()
+        deadline = time.monotonic() + 60  # пространство досчитывают фон и задание atlas
+        while not (atlas["exact"] and all(p["ready"] for p in atlas["pages"])):
+            assert time.monotonic() < deadline, atlas["exact"]
+            time.sleep(0.3)
+            atlas = httpx.get(f"http://127.0.0.1:{port}/api/v1/atlas").json()
+        events = sorted(
+            (g for g in atlas["groups"] if g["kind"] == "event"), key=lambda g: g["name"]
+        )
+        assert len(events) == 3, [g["name"] for g in atlas["groups"]]
+        target = events[0]["name"]
+        assert NODE is not None
         reports = {}
         for mode in ("3d", "2d"):
             run = subprocess.run(
@@ -152,13 +196,6 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
             assert run.returncode == 0, run.stdout + run.stderr
             reports[mode] = json.loads(run.stdout.strip().splitlines()[-1])
         decided = httpx.get(f"http://127.0.0.1:{port}/api/v1/shoots/{shoot.id}/manifest").json()
-    finally:
-        if chrome is not None:
-            chrome.terminate()
-            chrome.wait(timeout=15)
-        server.should_exit = True
-        thread.join(timeout=15)
-        services.close()
 
     for mode, r in reports.items():
         assert "failure" not in r, (
@@ -188,3 +225,54 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
     assert set(reports["3d"]["selectedIds"]) <= best  # P записал «лучший» на сервер
     rated = {p["photo_id"] for p in decided["photos"] if p["decision"]["rating"] == 4}
     assert set(reports["3d"]["selectedIds"]) <= rated  # Shift + 4 — рейтинг на сервере
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
+    """Страница открыта — съёмка пополняется (как загрузка с телефона): новые кадры появляются
+    в пространстве сами, без перезагрузки; выделение и камера — те же. В 3D и в 2D."""
+    import httpx
+
+    with served(tmp_path) as it:
+        assert NODE is not None
+        extra = 0
+        for mode in ("3d", "2d"):
+            proc = subprocess.Popen(
+                [NODE, str(LIVE), str(it.debug_port), f"http://127.0.0.1:{it.port}", mode],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            assert proc.stdout is not None
+            first = proc.stdout.readline().strip()
+            assert first == "ready", first + (proc.stderr.read() if proc.stderr else "")
+            # пополнение: три новых кадра того же утра — анализ, фон Атласа
+            for i in range(3):
+                # своё содержимое в каждой фазе: id кадра — хэш содержимого
+                tint = 90 if mode == "3d" else 160
+                img = np.full((96, 128, 3), (180 + 20 * i, tint, 30), np.uint8)
+                img[: 30 + 10 * i, :40] = 20
+                write_jpeg(
+                    it.folder / f"new_{mode}_{i}.jpg", img, taken=datetime(2026, 10, 7, 9, 50, i)
+                )
+            with Catalog(it.path) as catalog:
+                ingest_directory(catalog, it.folder, "День")
+            it.analyze()
+            extra += 3
+            out, err = proc.communicate(timeout=240)
+            r = json.loads(out.strip().splitlines()[-1])
+            server = httpx.get(f"http://127.0.0.1:{it.port}/api/v1/atlas").json()
+            states = [(j.kind.value, j.state.value) for j in jobs.recent(it.services.db.catalog())]
+            atlas_events = [e.data for e in list(it.services.events._buffer) if e.type == "atlas"]
+            assert "failure" not in r, (
+                f"{mode}: {r.get('failure')}\nсервер: n={server['n']} seq={server['seq']} "
+                f"задания {states[:6]} события {atlas_events[-4:]}\n{err[-2000:]}"
+            )
+            assert r["errors"] == [], (mode, r["errors"])
+            n = httpx.get(f"http://127.0.0.1:{it.port}/api/v1/atlas").json()["n"]
+            assert r["n1"] > r["n0"] and r["n1"] <= n == 27 + extra, (mode, r, n)
+            assert r["selected1"] == r["selected0"], mode  # выделение — те же кадры
+            assert r["cam1"] == r["cam0"], mode  # вид не прыгнул
+            assert r["drawn"] == r["n1"], mode  # новые кадры — в сцене
+            assert r["visible"] == r["n1"], mode
+            assert "пополнилось" in r["status"] or r["n1"] == r["n0"], (mode, r["status"])

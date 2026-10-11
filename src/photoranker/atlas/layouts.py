@@ -10,7 +10,7 @@ import hashlib
 import math
 import pickle
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -86,6 +86,9 @@ class Similarity:
     # на каких кадрах модель обучалась (её embedding_ — в этом порядке): по ним координаты
     # модели совмещаются с сохранёнными позициями
     train_ids: list[str]
+    # пространство векторов модели («роль:отпечаток», например semantic:… — SigLIP 2):
+    # transform векторами другого пространства (другой размерности) невозможен — тогда пересчёт
+    space: str = ""
 
 
 def fit_umap(vectors: F32, init: F32 | None = None) -> tuple[F32, Any]:
@@ -133,42 +136,70 @@ def warm_start(ids: Sequence[str], vectors: F32, previous: Similarity) -> F32:
     return init.astype(np.float32)
 
 
+def extend(
+    previous: Similarity | None,
+    ids: Sequence[str],
+    new_vectors: Mapping[str, F32],
+    fingerprint: str,
+    space: str,
+) -> Similarity | None:
+    """Новые кадры — `transform` прежней модели, старые на своих местах; None — так нельзя
+    (модели нет, другое пространство векторов, новых больше REFIT_FRACTION): нужен пересчёт.
+    Векторы нужны только новым кадрам — фону Атласа не читать тела всех 20 000."""
+    # пространство неизвестно (сохранено до его учёта) или другое — только пересчёт: у
+    # DINOv2 и SigLIP 2 размерность одна (768), и transform «прошёл» бы молча и неверно
+    if previous is None or previous.model is None or previous.space != space:
+        return None
+    old_index = {pid: i for i, pid in enumerate(previous.ids)}
+    new_ids = [pid for pid in ids if pid not in old_index]
+    kept = [pid for pid in ids if pid in old_index]
+    if not kept or len(new_ids) > REFIT_FRACTION * len(kept):
+        return None
+    if any(pid not in new_vectors for pid in new_ids):
+        return None
+    pos = np.zeros((len(ids), 3), np.float32)
+    where = {pid: i for i, pid in enumerate(ids)}
+    for pid in kept:
+        pos[where[pid]] = previous.positions[old_index[pid]]
+    if new_ids:
+        matrix = np.stack([new_vectors[pid] for pid in new_ids]).astype(np.float32)
+        trained = getattr(getattr(previous.model, "_raw_data", None), "shape", None)
+        if trained is None or trained[1] != matrix.shape[1]:  # другая размерность — пересчёт
+            return None
+        placed = previous.model.transform(matrix).astype(np.float64)
+        # transform даёт координаты модели, а сохранённые позиции нормированы (и совмещены):
+        # то же преобразование находится по обучающим кадрам
+        train_index = {pid: i for i, pid in enumerate(previous.train_ids)}
+        both = [pid for pid in previous.train_ids if pid in old_index]
+        raw = np.asarray(previous.model.embedding_, np.float64)[[train_index[p] for p in both]]
+        saved = previous.positions[[old_index[p] for p in both]].astype(np.float64)
+        r, sc, ms, mt = procrustes(raw, saved)
+        pos[[where[pid] for pid in new_ids]] = ((placed - ms) @ r * sc + mt).astype(np.float32)
+    return Similarity(list(ids), pos, previous.model, fingerprint, previous.train_ids, space)
+
+
 def similarity(
     ids: Sequence[str],
     vectors: F32,
     fingerprint: str,
     previous: Similarity | None,
     *,
+    space: str = "",
     say: Any = None,
 ) -> Similarity:
-    """Раскладка «Сходство». Прежняя есть и новых немного — новые кладутся `transform`
-    прежней модели, старые не двигаются; иначе — полный пересчёт, совмещённый с прежней
-    Прокрустом (узлы перетекают на несколько процентов поперечника)."""
+    """Раскладка «Сходство». Прежняя есть, того же пространства векторов, и новых немного —
+    новые кладутся `transform` прежней модели (`extend`), старые не двигаются; иначе —
+    полный пересчёт, совмещённый с прежней Прокрустом (узлы перетекают на несколько
+    процентов поперечника)."""
     say = say or (lambda _msg: None)
-    if previous is not None and previous.model is not None:
-        old_index = {pid: i for i, pid in enumerate(previous.ids)}
-        new_ids = [pid for pid in ids if pid not in old_index]
-        kept = [pid for pid in ids if pid in old_index]
-        if kept and len(new_ids) <= REFIT_FRACTION * max(len(kept), 1):
-            pos = np.zeros((len(ids), 3), np.float32)
-            where = {pid: i for i, pid in enumerate(ids)}
-            for pid in kept:
-                pos[where[pid]] = previous.positions[old_index[pid]]
-            if new_ids:
-                say(f"новых кадров: {len(new_ids)} — к соседям")
-                rows = [where[pid] for pid in new_ids]
-                placed = previous.model.transform(vectors[rows]).astype(np.float64)
-                # transform даёт координаты модели, а сохранённые позиции нормированы (и
-                # совмещены): то же преобразование находится по обучающим кадрам
-                train_index = {pid: i for i, pid in enumerate(previous.train_ids)}
-                both = [pid for pid in previous.train_ids if pid in old_index]
-                raw = np.asarray(previous.model.embedding_, np.float64)[
-                    [train_index[p] for p in both]
-                ]
-                saved = previous.positions[[old_index[p] for p in both]].astype(np.float64)
-                r, sc, ms, mt = procrustes(raw, saved)
-                pos[rows] = ((placed - ms) @ r * sc + mt).astype(np.float32)
-            return Similarity(list(ids), pos, previous.model, fingerprint, previous.train_ids)
+    if previous is not None:
+        old = {pid for pid in previous.ids}
+        new = {pid: vectors[i] for i, pid in enumerate(ids) if pid not in old}
+        done = extend(previous, ids, new, fingerprint, space)
+        if done is not None:
+            if new:
+                say(f"новых кадров: {len(new)} — к соседям")
+            return done
     say(f"раскладка по сходству: UMAP на {len(ids)} кадрах")
     shared = previous is not None and sum(1 for pid in ids if pid in set(previous.ids)) >= 4
     init = warm_start(ids, vectors, previous) if previous is not None and shared else None
@@ -179,7 +210,7 @@ def similarity(
         common = [i for i, pid in enumerate(ids) if pid in old_index]
         if len(common) >= 4:
             pos = align(pos, previous.positions, common, [old_index[ids[i]] for i in common])
-    return Similarity(list(ids), pos, model, fingerprint, list(ids))
+    return Similarity(list(ids), pos, model, fingerprint, list(ids), space)
 
 
 def save_similarity(path: Path, s: Similarity) -> None:
@@ -193,6 +224,7 @@ def save_similarity(path: Path, s: Similarity) -> None:
                 "model": s.model,
                 "fingerprint": s.fingerprint,
                 "train_ids": s.train_ids,
+                "space": s.space,
             },
             f,
         )
@@ -204,7 +236,11 @@ def save_positions(path: Path, s: Similarity) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp.npz")
     np.savez(
-        tmp, ids=np.asarray(s.ids), positions=s.positions, fingerprint=np.asarray(s.fingerprint)
+        tmp,
+        ids=np.asarray(s.ids),
+        positions=s.positions,
+        fingerprint=np.asarray(s.fingerprint),
+        space=np.asarray(s.space),  # точность позиций проверяется и по пространству векторов
     )
     tmp.replace(path)
 
@@ -222,6 +258,7 @@ def load_similarity(path: Path) -> Similarity | None:
             d["model"],
             d["fingerprint"],
             d.get("train_ids", d["ids"]),
+            d.get("space", ""),
         )
     except Exception:
         return None

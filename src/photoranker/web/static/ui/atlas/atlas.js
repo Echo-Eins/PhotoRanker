@@ -1,10 +1,12 @@
 // Экран Атласа (docs/ATLAS.md): пространство групп и кадров. Модель одна (model.js), рисует
 // её сцена 3D или плоский режим 2D; панели, клавиши, адрес вида — здесь.
-import { atlasReturn, escapeHtml, go, openDialog, reportError, setCrumbs, toast } from '../shell.js';
-import { Flat2D, loadImages } from './flat2d.js';
+import { plural } from '../core.js';
+import { atlasReturn, escapeHtml, events, go, openDialog, reportError, setCrumbs, toast } from '../shell.js';
+import { Flat2D } from './flat2d.js';
 import { showGraph } from './graph.js';
 import { Labels } from './labels.js';
 import { Minimap } from './minimap.js';
+import { PageStore, loadImage } from './pages.js';
 import { AtlasModel, DECISION_NAMES, FEATURES, KIND_NAMES, LAYOUTS } from './model.js';
 import { Quality, softwareRenderer } from './quality.js';
 import { bindSelection } from './select.js';
@@ -96,26 +98,28 @@ export async function renderAtlas(view, hash) {
   model.colorBy = params.color;
   model.sizeBy = params.size;
   if (params.axes?.length === 3 && params.axes.every((a) => a in FEATURES)) model.customAxes = params.axes;
+  $('.atlas-status').textContent = 'Собираю пространство…';
   await model.load();
+  performance.mark('atlas:data'); // замер загрузки: данные, карточки, полные страницы
+  $('.atlas-status').textContent = '';
   if (!model.n) {
-    stage.innerHTML = '<div class="empty"><h2>В Атласе пока пусто</h2><p>Импортируйте и разберите съёмку — кадры появятся здесь.</p></div>';
-    return { destroy() { search.remove(); results.remove(); }, onKey() {} };
+    stage.innerHTML = '<div class="empty"><h2>В Атласе пока пусто</h2><p>Импортируйте и разберите съёмку — кадры появятся здесь сами.</p></div>';
+    // первые кадры — экран целиком заново (пространство строится с ними)
+    const off = events.on('atlas', (d) => {
+      if (d?.scope === model.scope) window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    return { destroy() { off(); search.remove(); results.remove(); }, onKey() {} };
   }
 
   let renderer = null;
   let labels = null;
   let quality = null;
-  let textures = null;
+  let store = null; // страницы миниатюр рисовальщика (PageStore)
   let hovered = -1; // кадр под курсором (его рёбра видны)
   let edgesTimer = null;
-  let images = null;
-  let pagesKey = null;
-  const keyOfPages = () => model.pages.map((p) => `${p.page}:${p.version}:${p.ready}`).join(',');
-  // средние цвета миниатюр (режим «снимок») — после каждой загрузки данных, по тем же страницам
+  // средние цвета миниатюр (режим «снимок») — по страницам; уменьшенных для этого хватает
   const applyTones = () => {
-    if (model.tone) return;
-    const pages = textures ? new Map([...textures].map(([k, t]) => [k, t.image])) : images;
-    if (pages) model.ingestTones(pages);
+    if (store?.items.size) model.ingestTones(store.images());
   };
   const offs = [];
   const minimap = new Minimap($('.atlas-minimap'), model, () => renderer);
@@ -128,29 +132,36 @@ export async function renderAtlas(view, hash) {
     const cam = renderer?.kind === kind ? renderer.cameraState() : null;
     labels?.destroy();
     renderer?.destroy();
+    store?.close();
+    store = null;
     if (kind === '3d') {
-      const { Scene3D, loadTextures } = await import('./scene3d.js');
+      const { Scene3D, loadTexture } = await import('./scene3d.js');
       try {
         renderer = new Scene3D(stage, model, { reduceMotion: $('[data-reduce]').checked });
       } catch (e) {
         toast(`3D недоступно (${e.message}) — плоский режим`, 'warn');
         return makeRenderer('2d');
       }
-      textures = textures ?? await loadTextures(model, renderer.renderer);
-      pagesKey = keyOfPages();
-      renderer.build(textures);
-      applyTones();
+      const r3 = renderer;
+      store = new PageStore(model, {
+        load: (url) => loadTexture(url, r3.renderer),
+        dispose: (t) => t.dispose(),
+        onSwap: (page, t) => r3.setPage(page, t),
+        image: (t) => t.image,
+      });
       quality = new Quality(renderer, (why) => {
         status(`Видеокарта не тянет 3D: ${why}. V — плоский режим.`);
       });
     } else {
-      renderer = new Flat2D(stage, model, { reduceMotion: $('[data-reduce]').checked });
-      images = images ?? await loadImages(model);
-      pagesKey = keyOfPages();
-      renderer.build(images);
-      applyTones();
+      const r2 = renderer = new Flat2D(stage, model, { reduceMotion: $('[data-reduce]').checked });
+      store = new PageStore(model, { load: loadImage, onSwap: (page, img) => r2.setPage(page, img) });
       quality = null;
     }
+    await store.sync();
+    renderer.build(store.map());
+    applyTones();
+    performance.mark('atlas:cards');
+    store.upgrading?.then(() => performance.mark('atlas:full'));
     stage.prepend(renderer.canvas);
     mode = kind;
     $('[data-act=mode]').textContent = kind === '3d' ? '▦ плоский' : '◈ 3D';
@@ -501,31 +512,44 @@ export async function renderAtlas(view, hash) {
     target: () => (renderer.kind === '3d' ? renderer.controls.target.toArray() : [renderer.view.x, renderer.view.y, 0]),
   };
 
-  // данные изменились на сервере (решения, новые кадры) — освежить без потери вида
-  const revisionPoll = setInterval(async () => {
+  // данные изменились на сервере (анализ, решения, новые кадры): событие `atlas` — сразу,
+  // опрос раз в минуту — страховка (поток событий оборвался). Разница, а не всё заново:
+  // прежние кадры перетекают, новые встают на свои места, вид, выделение и фокус — те же.
+  let refreshing = null;
+  let refreshAgain = false;
+  let lastRefresh = 0;
+  async function refreshData() {
+    if (refreshing) { refreshAgain = true; return; }
+    refreshing = (async () => {
+      const wait = lastRefresh + 1500 - performance.now(); // не чаще раза в 1,5 с
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      lastRefresh = performance.now();
+      const before = model.n;
+      if (!(await model.load()) || !renderer) return;
+      await store.sync();
+      const pos = await model.positions(model.layout);
+      renderer.update(store.map(), pos);
+      applyTones();
+      model.refilter();
+      if (search.value.trim()) await runSearch(false);
+      renderGroups();
+      renderSelection();
+      minimap.rebuild();
+      updateEdges();
+      const added = model.n - before;
+      if (added > 0) status(`+${plural(added, 'кадр', 'кадра', 'кадров')} — пространство пополнилось`);
+      setTimeout(() => { if ($('.atlas-status')?.textContent.startsWith('+')) status(''); }, 6000);
+    })();
     try {
-      if (await model.load()) {
-        const pos = await model.positions(model.layout);
-        if (keyOfPages() !== pagesKey) {
-          // страницы миниатюр перестроены (новые кадры, дошли миниатюры) — перечитать
-          textures?.forEach((t) => t.dispose());
-          textures = null;
-          images = null;
-          if (renderer.kind === '3d') textures = await loadTextures(model, renderer.renderer);
-          else images = await loadImages(model);
-          pagesKey = keyOfPages();
-        }
-        if (renderer.kind === '3d') renderer.build(textures);
-        else renderer.build(images);
-        applyTones();
-        renderer.setPositions(pos, false);
-        renderGroups();
-        updateEdges(); // номера кадров новые — рёбра заново
-        renderSelection();
-        minimap.rebuild();
-      }
-    } catch { /* сервер перезапускают */ }
-  }, 15000);
+      await refreshing;
+    } catch { /* сервер перезапускают — следующее событие или опрос */ } finally {
+      refreshing = null;
+      if (refreshAgain) { refreshAgain = false; refreshData(); }
+    }
+  }
+  offs.push(events.on('atlas', (d) => { if (d?.scope === model.scope) refreshData(); }));
+  offs.push(events.on('reset', () => refreshData()));
+  const revisionPoll = setInterval(refreshData, 60000);
 
   // клавиши полёта — пока держат
   const flyTimer = setInterval(() => {
@@ -550,7 +574,7 @@ export async function renderAtlas(view, hash) {
       timeline.destroy();
       labels?.destroy();
       renderer?.destroy();
-      textures?.forEach((t) => t.dispose());
+      store?.close();
       search.remove();
       results.remove();
     },

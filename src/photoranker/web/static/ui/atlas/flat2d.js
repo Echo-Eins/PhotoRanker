@@ -126,12 +126,31 @@ export class Flat2D {
 
   build(pageImages) {
     this.pages = pageImages;
+    this.buckets = null;
     this.invalidate();
   }
 
-  setPositions(pos, animate = true) {
-    const next = flatten(pos, this.model.layout);
+  /** Новые данные модели на месте: прежние перетекают, новые встают на свои (как в 3D). */
+  update(pageImages, pos) {
     const prev = this.currentFlat();
+    this.build(pageImages);
+    const next = flatten(pos, this.model.layout);
+    let from = null;
+    if (prev) {
+      from = next.slice();
+      from.set(prev.subarray(0, Math.min(prev.length, next.length)));
+    }
+    this.setPositions(pos, true, from);
+  }
+
+  setPage(page, img) {
+    this.pages.set(page, img);
+    this.invalidate();
+  }
+
+  setPositions(pos, animate = true, from = null) {
+    const next = flatten(pos, this.model.layout);
+    const prev = from ?? this.currentFlat();
     this.positions = pos;
     if (animate && !this.reduceMotion && prev && prev.length === next.length) {
       this.fromFlat = prev;
@@ -381,13 +400,15 @@ export class Flat2D {
       const color = `rgb(${(fr[i * 3] * 255 * k) | 0},${(fr[i * 3 + 1] * 255 * k) | 0},${(fr[i * 3 + 2] * 255 * k) | 0})`;
       if (page) {
         const local = m.cell[i] - Math.floor(m.cell[i] / perPage) * perPage;
+        // страница может быть уменьшенной (пока полная в пути): клетки — в её масштабе
+        const sc = page.width / m.texture.page;
         const tx = (local % m.texture.per_row) * m.texture.cell;
         const ty = Math.floor(local / m.texture.per_row) * m.texture.cell;
         const [fw, fh] = fitCell(m.w[i], m.h[i], m.texture.cell);
         const dw = fw >= fh ? s : (s * fw) / fh;
         const dh = fw >= fh ? (s * fh) / fw : s;
         ctx.globalAlpha = k;
-        ctx.drawImage(page, tx, ty, fw, fh, x - dw / 2, y - dh / 2, dw, dh);
+        ctx.drawImage(page, tx * sc, ty * sc, fw * sc, fh * sc, x - dw / 2, y - dh / 2, dw, dh);
         ctx.globalAlpha = 1;
         ctx.strokeStyle = m.selected[i] ? '#ffffff' : color;
         ctx.lineWidth = m.selected[i] ? 3 : 1;
@@ -408,14 +429,3 @@ export class Flat2D {
 }
 
 
-/** Страницы миниатюр картинками (для Canvas 2D). */
-export async function loadImages(model) {
-  const out = new Map();
-  await Promise.all(model.pages.filter((p) => p.ready).map((p) => new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => { out.set(p.page, img); resolve(); };
-    img.onerror = () => resolve();
-    img.src = `/api/v1/atlas/page/${p.page}?v=${encodeURIComponent(p.version)}`;
-  })));
-  return out;
-}

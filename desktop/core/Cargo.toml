@@ -1,0 +1,49 @@
+[package]
+name = "photoranker-desktop"
+description = "Ядро приложения PhotoRanker на ПК: источник, хэши, загрузка, манифест, раскладка, XMP (docs/DESKTOP.md)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "photoranker_desktop"
+
+[[bin]]
+name = "photoranker-desktop"
+path = "src/bin/photoranker-desktop.rs"
+
+[dependencies]
+blake2b_simd = "1"
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
+bytes = "1"
+mdns-sd = "0.21"
+url = "2"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+quick-xml = "0.38"
+rand = "0.9"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "signal"] }
+walkdir = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["async-secret-service", "crypto-rust", "tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"

@@ -57,6 +57,7 @@ def test_pairing_codes_only_from_the_server_machine(net: tuple[Services, TestCli
     assert client.get(f"{NETWORK_URL}/api/v1/devices", headers=auth).status_code == 403
     created = client.post("/api/v1/pairings", headers=H).json()
     assert created["uri"].startswith("photoranker://pair?code=") and "fp=" in created["uri"]
+    assert "hosts=" in created["uri"]  # адреса сервера — приложение подключится без поиска
     assert created["qr_svg"].startswith("<svg") and created["network"] is True
     assert len(created["fingerprint"].split()) == 16
 

@@ -44,8 +44,12 @@ def create_pairing(request: Request, _: LocalOnly) -> dict[str, Any]:
     cert = s.certificate
     query = {"code": pairing.code, "name": s.config.name}
     if cert is not None:
+        from photoranker.server.discovery import lan_addresses
+
         query["fp"] = cert.fingerprint
         query["port"] = str(s.config.network_port)
+        # адреса — как у mDNS (физические интерфейсы): приложение подключается без поиска
+        query["hosts"] = ",".join(str(a) for a in lan_addresses())
     uri = f"photoranker://pair?{urlencode(query)}"
     return {
         "code": pairing.code,

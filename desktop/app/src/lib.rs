@@ -29,6 +29,12 @@ use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::UpdaterExt;
 
 const LOCAL_URL: &str = "http://127.0.0.1:8766";
+
+/// Сервер этого компьютера: `PHOTORANKER_DESKTOP_LOCAL_URL` — подмена (сервер на другом порту,
+/// проверки); только адрес петли — это проверяет `pair::connect_local`.
+fn local_url() -> String {
+    std::env::var("PHOTORANKER_DESKTOP_LOCAL_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| LOCAL_URL.into())
+}
 const TRAY_ID: &str = "main";
 
 /// Адрес стартовой страницы приложения (свой origin Tauri).
@@ -159,7 +165,7 @@ fn parse_pair_link(link: String) -> Res<PairLink> {
 /// Сервер этого компьютера — если запущен.
 #[tauri::command]
 async fn local_server(app: tauri::State<'_, App>) -> Res<Option<Server>> {
-    match pair::connect_local(&app.state, LOCAL_URL).await {
+    match pair::connect_local(&app.state, &local_url()).await {
         Ok(s) => Ok(Some(s)),
         Err(_) => Ok(None),
     }

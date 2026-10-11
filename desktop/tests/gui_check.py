@@ -1,11 +1,15 @@
 """Проверка окна приложения в контейнере (docs/DESKTOP.md, раздел 13): tauri-driver +
 WebKitWebDriver под Xvfb. Запускает tests/test_desktop_gui.py; печатает JSON с итогами.
 
-    gui_check.py <приложение> <https-адрес сервера> <код> <отпечаток группами> <папка-карта>
+    gui_check.py <приложение> <https-адрес сервера> <код> <отпечаток без пробелов> <папка-карта>
+
+Сначала — сервер «этот компьютер» (его адрес — PHOTORANKER_DESKTOP_LOCAL_URL), потом
+сопряжение с сетевым.
 
 Клиент WebDriver — на стандартной библиотеке: контейнеру ничего не доставлять.
 """
 
+import http.client
 import json
 import sys
 import time
@@ -36,7 +40,16 @@ class Session:
             except OSError:
                 time.sleep(0.2)
         caps = {"capabilities": {"alwaysMatch": {"tauri:options": {"application": app}}}}
-        self.id = call("POST", "/session", caps)["value"]["sessionId"]
+        # под нагрузкой (сборка, анализ на сервере) окно поднимается дольше, и драйвер рвёт
+        # первое соединение; сеанса ещё нет — повтор ничего не скрывает
+        for attempt in range(3):
+            try:
+                self.id = call("POST", "/session", caps)["value"]["sessionId"]
+                break
+            except (RuntimeError, OSError, http.client.HTTPException):
+                if attempt == 2:
+                    raise
+                time.sleep(3)
 
     def find(self, css: str, wait: float = 30) -> str:
         end = time.monotonic() + wait
@@ -89,6 +102,21 @@ def main() -> None:
     try:
         s.find("#servers")
         out["start_title"] = s.text("h1")
+        # «этот компьютер» (без сопряжения): вход через посредника — cookie со страницы-перехода
+        s.find("#servers [data-connect]")
+        out["local_meta"] = s.text("#servers li .meta")
+        s.click("#servers [data-connect]")
+        end = time.monotonic() + 30
+        while not s.url().startswith("http://127.0.0.1:") and time.monotonic() < end:
+            time.sleep(0.3)
+        s.find("header.appbar #view, #view")
+        time.sleep(1)
+        out["local_body"] = s.js(
+            "const done = arguments[arguments.length - 1];"
+            "setTimeout(() => done(document.body.innerText.slice(0, 400)), 500);"
+        )
+        out["local_disconnect"] = s.invoke("disconnect")
+        s.find("#servers")
         s.type("#pair-form [name=url]", url)
         s.click("#probe")
         s.find("#fingerprint:not([hidden])")

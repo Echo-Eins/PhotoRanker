@@ -51,7 +51,8 @@ case "${1:-}" in
         shift
         data="$1"; shift
         EXTRA=(--network host -v "$data:/data" -e PHOTORANKER_DESKTOP_DATA=/tmp/appdata
-               -e PHOTORANKER_DESKTOP_SECRETS=file:/tmp/secrets.json -e NO_AT_BRIDGE=1)
+               -e PHOTORANKER_DESKTOP_SECRETS=file:/tmp/secrets.json -e NO_AT_BRIDGE=1
+               -e PHOTORANKER_DESKTOP_LOCAL_URL="${LOCAL_URL:-}")
         run bash /src/desktop/tests/gui_run.sh "$@"
         ;;
     webkit)

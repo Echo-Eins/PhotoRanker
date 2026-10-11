@@ -430,6 +430,26 @@ class Catalog:
         dst.close()
         return target
 
+    def fetch(self, sql: str, params: Sequence[object] = ()) -> list[sqlite3.Row]:
+        """Чтение для хранилищ сервера (устройства, объекты, задания — photoranker.server)."""
+        return self._conn.execute(sql, params).fetchall()
+
+    def fetch_one(self, sql: str, params: Sequence[object] = ()) -> sqlite3.Row | None:
+        row: sqlite3.Row | None = self._conn.execute(sql, params).fetchone()
+        return row
+
+    def setting(self, key: str) -> str | None:
+        row = self.fetch_one("SELECT value FROM settings WHERE key = ?", (key,))
+        return None if row is None else str(row["value"])
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
     # --- съёмки -----------------------------------------------------------------
 
     def create_shoot(

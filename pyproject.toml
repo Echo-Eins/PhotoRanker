@@ -17,6 +17,10 @@ dependencies = [
     "pillow>=12.0",
     "fastapi>=0.142",
     "uvicorn>=0.54",
+    "cryptography>=46",   # сертификат сети сервера (Apache-2.0 / BSD-3)
+    "zeroconf>=0.140",    # объявление сервера в сети, mDNS (LGPL-2.1)
+    "segno>=1.6",         # QR-код сопряжения (BSD-3)
+    "jsonschema>=4.23",   # схема манифеста v1 (MIT)
 ]
 
 [project.optional-dependencies]

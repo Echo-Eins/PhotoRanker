@@ -17,7 +17,7 @@ from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
-from photoranker.domain.photo import ShootId
+from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.server.groups import Group, GroupKind, group, groups, library_groups_for
 from photoranker.storage.catalog import Catalog, capture_sort_key, shoot_scope
 
@@ -156,23 +156,19 @@ def _photos_level(
         g = group(catalog, scope.removeprefix("group:"))
         if g is None:
             raise GraphError(f"нет группы {scope.removeprefix('group:')}")
-        wanted_ids = set(g.members)
-        records = {}
-        for each in catalog.shoots():
-            for _, rec in catalog.shoot_photos(each.id):
-                if rec.id in wanted_ids:
-                    records[rec.id] = rec
-        context = [g]
-        shoots = sorted(
-            {
-                ShootId(r["shoot_id"])
-                for r in _in(
-                    catalog,
-                    "SELECT DISTINCT shoot_id FROM photo_locations WHERE photo_id IN ({})",
-                    list(records),
-                )
-            }
+        # только кадры группы, которые лежат в съёмках (убранный из всех съёмок — не узел)
+        located = _in(
+            catalog,
+            "SELECT DISTINCT shoot_id, photo_id FROM photo_locations WHERE photo_id IN ({})",
+            sorted(set(g.members)),
         )
+        records = {
+            rec.id: rec
+            for pid in sorted({r["photo_id"] for r in located})
+            if (rec := catalog.photo(PhotoId(pid))) is not None
+        }
+        context = [g]
+        shoots = sorted({ShootId(r["shoot_id"]) for r in located})
     else:
         raise GraphError("у уровня photos область — shoot:<id> или group:<id>")
     order = sorted(records, key=lambda p: (capture_sort_key(records[p].capture) or 0.0, p))

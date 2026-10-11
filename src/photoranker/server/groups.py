@@ -402,6 +402,8 @@ def rename(catalog: Catalog, group_id: str, name: str) -> Group:
     if row is None:
         raise KeyError(f"нет группы {group_id}")
     name = name.strip()
+    if not name and row["kind"] in (GroupKind.MANUAL.value, GroupKind.ALBUM.value):
+        raise EditError("у коллекции и альбома автоматического имени нет — нужно имя")
     with catalog.transaction() as conn:
         if name:
             conn.execute(
@@ -414,6 +416,10 @@ def rename(catalog: Catalog, group_id: str, name: str) -> Group:
             conn.execute("DELETE FROM settings WHERE key = ?", (f"groups.{row['kind']}:{scope}",))
         if row["shoot_id"] is not None:
             catalog.mark_changes(conn, ShootId(row["shoot_id"]), groups=[group_id])
+        elif row["kind"] == GroupKind.ALBUM.value:
+            # состав альбома не хранится — он есть в манифесте каждой съёмки
+            for each in catalog.shoots():
+                catalog.mark_changes(conn, each.id, groups=[group_id])
         else:
             for (sid,) in conn.execute(
                 "SELECT DISTINCT l.shoot_id FROM group_members AS m JOIN photo_locations AS l"
@@ -586,6 +592,10 @@ def delete_group(catalog: Catalog, group_id: str) -> None:
             "UPDATE groups SET deleted_at = ? WHERE id = ?", (datetime.now(UTC).isoformat(), g.id)
         )
         conn.execute("DELETE FROM group_members WHERE group_id = ?", (g.id,))
+        if g.kind is GroupKind.ALBUM:  # был в манифесте каждой съёмки — там и удалён
+            for each in catalog.shoots():
+                catalog.mark_changes(conn, each.id, removed_groups=[g.id])
+            return
         shoot = None if g.shoot_id is None else ShootId(g.shoot_id)
         _mark(catalog, conn, shoot, set(g.members), set(), {g.id: set(g.members)})
 

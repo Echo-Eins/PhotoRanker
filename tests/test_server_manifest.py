@@ -465,10 +465,26 @@ def test_decision_and_finding_groups_and_albums(env: Env) -> None:
     )
     (album,) = [g for g in env.manifest()["groups"] if g["kind"] == "album"]
     assert album["size"] == 2
+    # состав по всей библиотеке — из кэша фактов по ревизии: решение изменилось — и он
+    assert env.client.get(f"/api/v1/groups/{album_id}").json()["group"]["size"] == 2
     r = env.client.patch(f"/api/v1/groups/{album_id}", json={"rule": "решение:брак"}, headers=H)
     assert r.status_code == 200
     (album,) = [g for g in env.manifest()["groups"] if g["kind"] == "album"]
     assert album["size"] == 1 and album["rule"] == "решение:брак"
+    # переименование и удаление альбома видны в манифесте каждой съёмки и в разнице
+    rev = env.manifest()["revision"]
+    assert (
+        env.client.patch(f"/api/v1/groups/{album_id}", json={"name": "Брак"}, headers=H).status_code
+        == 200
+    )
+    diff = env.manifest(since=rev)
+    assert [g["name"] for g in diff["groups"] if g["id"] == album_id] == ["Брак"]
+    empty = env.client.patch(f"/api/v1/groups/{album_id}", json={"name": " "}, headers=H)
+    assert empty.status_code == 400 and "нужно имя" in empty.json()["error"]
+    rev = env.manifest()["revision"]
+    assert env.client.delete(f"/api/v1/groups/{album_id}", headers=H).status_code == 200
+    assert album_id in env.manifest(since=rev)["removed"]["groups"]
+    assert album_id not in {g["id"] for g in env.manifest()["groups"]}
     # проверка запроса
     q = env.client.get("/api/v1/query", params={"q": "рейтинг>=4 и не решение:брак"}).json()
     assert q["ok"] and q["count"] == 2

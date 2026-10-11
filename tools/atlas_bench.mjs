@@ -2,7 +2,8 @@
 // CDP — цена кадра (120 кадров облёта, каждый дожидается видеокарты чтением пикселя; как
 // F0, а) и снимок экрана.
 //
-//   node tools/atlas_bench.mjs <адрес Атласа с bench=1> [--shot=файл.png] [флаги Chrome…]
+//   node tools/atlas_bench.mjs <адрес Атласа с bench=1> [--shot=файл.png] [--size=Ш,В]
+//        [--before-shot=выражение JS] [флаги Chrome…]
 //
 //   node tools/atlas_bench.mjs 'http://127.0.0.1:8790/#/atlas?bench=1&mode=3d' --use-angle=vulkan
 //   DRI_PRIME=1 node tools/atlas_bench.mjs '…' --use-angle=gl-egl     # встроенная Radeon
@@ -17,7 +18,11 @@ import { join } from 'node:path';
 
 const args = process.argv.slice(2);
 const shot = args.find((a) => a.startsWith('--shot='))?.slice(7);
-const [url, ...flags] = args.filter((a) => !a.startsWith('--shot='));
+const size = args.find((a) => a.startsWith('--size='))?.slice(7) ?? '1920,1080'; // окно: ширина,высота
+// выражение JS перед снимком (например, подвести камеру: window.__atlas.renderer().setCameraState([...]))
+const before = args.find((a) => a.startsWith('--before-shot='))?.slice(14);
+const own = ['--shot=', '--size=', '--before-shot='];
+const [url, ...flags] = args.filter((a) => !own.some((o) => a.startsWith(o)));
 if (!url) {
   console.error('адрес Атласа: http://127.0.0.1:ПОРТ/#/atlas?bench=1');
   process.exit(2);
@@ -26,7 +31,7 @@ const profile = mkdtempSync(join(tmpdir(), 'atlas-chrome-'));
 const port = 9300 + Math.floor(Math.random() * 600);
 const chrome = spawn(process.env.CHROME ?? 'google-chrome-stable', [
   '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
-  '--no-first-run', '--no-default-browser-check', '--window-size=1920,1080', '--enable-gpu', ...flags, 'about:blank',
+  '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, '--enable-gpu', ...flags, 'about:blank',
 ], { stdio: 'ignore' });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -66,6 +71,10 @@ out.gpu = await evaluate(`(() => { const gl = document.createElement('canvas').g
   if (!gl) return 'нет WebGL2'; const d = gl.getExtension('WEBGL_debug_renderer_info');
   return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); })()`);
 if (shot) {
+  if (before) {
+    out.beforeShot = await evaluate(before);
+    await sleep(2000);
+  }
   const { data } = (await send('Page.captureScreenshot', { format: 'png' })).result;
   writeFileSync(shot, Buffer.from(data, 'base64'));
 }

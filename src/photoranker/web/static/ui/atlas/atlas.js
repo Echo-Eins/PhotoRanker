@@ -13,7 +13,7 @@ import { Tour } from './tour.js';
 
 const PREFS = 'photoranker.atlas.v1';
 const KEY_LAYOUT = { Digit1: 'similarity', Digit2: 'time', Digit3: 'people', Digit4: 'places', Digit5: 'quality', Digit6: 'custom' };
-const COLOR_BY = { decision: 'решение', event: 'событие', person: 'человек', place: 'место', visual: 'сгусток', finding: 'находка', score: 'балл', rating: 'рейтинг' };
+const COLOR_BY = { photo: 'снимок', decision: 'решение', event: 'событие', person: 'человек', place: 'место', visual: 'сгусток', finding: 'находка', score: 'балл', rating: 'рейтинг' };
 const SIZE_BY = { none: 'одинаково', score: 'балл', rating: 'рейтинг' };
 
 function prefs() {
@@ -32,7 +32,7 @@ export function parseAtlasParams(hash) {
     cam: nums('cam'),
     focus: q.get('focus')?.split(',').filter(Boolean) ?? [],
     q: q.get('q') ?? '',
-    color: q.get('color') || 'decision',
+    color: q.get('color') || 'photo',
     size: q.get('size') || 'none',
     t: nums('t'),
     mode: q.get('mode') || null,
@@ -44,6 +44,12 @@ export function parseAtlasParams(hash) {
 
 export async function renderAtlas(view, hash) {
   const params = parseAtlasParams(hash);
+  // замер: ошибки страницы — в итог (браузерам без протокола отладки их иначе не увидеть)
+  const benchErrors = [];
+  if (params.bench) {
+    window.addEventListener('error', (e) => benchErrors.push(`${e.message} ${e.filename}:${e.lineno}`));
+    window.addEventListener('unhandledrejection', (e) => benchErrors.push(`отказ: ${e.reason?.stack ?? e.reason}`));
+  }
   const saved = prefs();
   const reduceMotion = saved.reduceMotion ?? window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const soft = softwareRenderer();
@@ -101,6 +107,14 @@ export async function renderAtlas(view, hash) {
   let quality = null;
   let textures = null;
   let images = null;
+  let pagesKey = null;
+  const keyOfPages = () => model.pages.map((p) => `${p.page}:${p.version}:${p.ready}`).join(',');
+  // средние цвета миниатюр (режим «снимок») — после каждой загрузки данных, по тем же страницам
+  const applyTones = () => {
+    if (model.tone) return;
+    const pages = textures ? new Map([...textures].map(([k, t]) => [k, t.image])) : images;
+    if (pages) model.ingestTones(pages);
+  };
   const offs = [];
   const minimap = new Minimap($('.atlas-minimap'), model, () => renderer);
   const tour = new Tour(model, () => renderer, $('.atlas-tour'));
@@ -121,14 +135,18 @@ export async function renderAtlas(view, hash) {
         return makeRenderer('2d');
       }
       textures = textures ?? await loadTextures(model, renderer.renderer);
+      pagesKey = keyOfPages();
       renderer.build(textures);
+      applyTones();
       quality = new Quality(renderer, (why) => {
         status(`Видеокарта не тянет 3D: ${why}. V — плоский режим.`);
       });
     } else {
       renderer = new Flat2D(stage, model, { reduceMotion: $('[data-reduce]').checked });
       images = images ?? await loadImages(model);
+      pagesKey = keyOfPages();
       renderer.build(images);
+      applyTones();
       quality = null;
     }
     stage.prepend(renderer.canvas);
@@ -314,7 +332,11 @@ export async function renderAtlas(view, hash) {
 
   search.addEventListener('input', () => { searchIndex = 0; runSearch(false); });
   search.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); runSearch(true); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      // Enter — перелёт; клавиши дальше — пространству (P, X, G, T…), Enter ещё раз в поле — к следующему
+      runSearch(true).then(() => { if (!e.shiftKey) $('.atlas').focus(); });
+    }
     if (e.key === 'Escape') { search.value = ''; runSearch(false); search.blur(); }
   });
 
@@ -328,7 +350,7 @@ export async function renderAtlas(view, hash) {
     const focus = model.focus.slice(0, depth).map((g) => model.groups[g].id);
     if (focus.length) q.set('focus', focus.join(','));
     if (search.value.trim()) q.set('q', search.value.trim());
-    if (model.colorBy !== 'decision') q.set('color', model.colorBy);
+    if (model.colorBy !== 'photo') q.set('color', model.colorBy);
     if (model.sizeBy !== 'none') q.set('size', model.sizeBy);
     if (model.timeRange) q.set('t', model.timeRange.map((x) => Math.round(x)).join(','));
     if (model.layout === 'custom') q.set('axes', model.customAxes.join(','));
@@ -438,15 +460,43 @@ export async function renderAtlas(view, hash) {
   if (params.q) { search.value = params.q; runSearch(false); }
   if (soft && mode === '2d') status(`Плоский режим: ${soft}. V — попробовать 3D.`);
   if (!model.exactAll) status('Раскладка уточняется — сервер досчитывает её и миниатюры в фоне.');
-  if (params.bench) runBench(renderer, model).catch((e) => { window.__atlasBench = { error: String(e) }; });
+  if (params.bench) {
+    runBench(renderer, model, benchErrors)
+      .catch((e) => { window.__atlasBench = { error: String(e) }; })
+      .then(() => {
+        // браузеры без протокола отладки (WebKitGTK — движок окна приложения) присылают итог сами
+        const to = new URLSearchParams(location.hash.split('?')[1] ?? '').get('report');
+        if (to && /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(to)) {
+          fetch(to, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ ...window.__atlasBench, ua: navigator.userAgent }) });
+        }
+      });
+  }
+  // ручка для проверок в браузере (tests/web/e2e_atlas.mjs): состояние модели и вида
+  window.__atlas = {
+    model,
+    renderer: () => renderer,
+    mode: () => mode,
+    tour,
+    target: () => (renderer.kind === '3d' ? renderer.controls.target.toArray() : [renderer.view.x, renderer.view.y, 0]),
+  };
 
   // данные изменились на сервере (решения, новые кадры) — освежить без потери вида
   const revisionPoll = setInterval(async () => {
     try {
       if (await model.load()) {
         const pos = await model.positions(model.layout);
+        if (keyOfPages() !== pagesKey) {
+          // страницы миниатюр перестроены (новые кадры, дошли миниатюры) — перечитать
+          textures?.forEach((t) => t.dispose());
+          textures = null;
+          images = null;
+          if (renderer.kind === '3d') textures = await loadTextures(model, renderer.renderer);
+          else images = await loadImages(model);
+          pagesKey = keyOfPages();
+        }
         if (renderer.kind === '3d') renderer.build(textures);
         else renderer.build(images);
+        applyTones();
         renderer.setPositions(pos, false);
         renderGroups();
         renderSelection();
@@ -468,6 +518,7 @@ export async function renderAtlas(view, hash) {
 
   return {
     destroy() {
+      delete window.__atlas;
       clearInterval(revisionPoll);
       clearInterval(flyTimer);
       window.removeEventListener('keyup', keyup);
@@ -476,6 +527,7 @@ export async function renderAtlas(view, hash) {
       timeline.destroy();
       labels?.destroy();
       renderer?.destroy();
+      textures?.forEach((t) => t.dispose());
       search.remove();
       results.remove();
     },
@@ -511,7 +563,7 @@ export async function renderAtlas(view, hash) {
 
 /** Замер цены кадра (docs/ATLAS.md, раздел 7; как F0, а): 120 кадров облёта, каждый дожидается
  * видеокарты чтением пикселя. Итог — window.__atlasBench (его читает tools/atlas_bench.mjs). */
-async function runBench(renderer, model) {
+async function runBench(renderer, model, errors) {
   await new Promise((r) => setTimeout(r, 1500));
   const frames = 120;
   const times = [];
@@ -546,5 +598,6 @@ async function runBench(renderer, model) {
     n: model.n, mode: renderer.kind, width: canvas.width, height: canvas.height,
     median: times[Math.floor(frames / 2)], p95: times[Math.floor(frames * 0.95)],
     cards: renderer.cards?.length ?? 0, pages: model.pages.filter((p) => p.ready).length,
+    tones: model.tone ? 1 : 0, errors,
   };
 }

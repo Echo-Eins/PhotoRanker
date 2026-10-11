@@ -17,7 +17,9 @@ DRIVER = "http://127.0.0.1:4444"
 
 def call(method: str, path: str, body: dict | None = None) -> dict:
     data = None if body is None else json.dumps(body).encode()
-    req = urllib.request.Request(DRIVER + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(
+        DRIVER + path, data=data, method=method, headers={"Content-Type": "application/json"}
+    )
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             return json.loads(r.read() or b"{}")
@@ -40,7 +42,9 @@ class Session:
         end = time.monotonic() + wait
         while True:
             try:
-                v = call("POST", f"/session/{self.id}/element", {"using": "css selector", "value": css})["value"]
+                v = call(
+                    "POST", f"/session/{self.id}/element", {"using": "css selector", "value": css}
+                )["value"]
                 return next(iter(v.values()))
             except RuntimeError:
                 if time.monotonic() > end:
@@ -61,7 +65,9 @@ class Session:
 
     def js(self, script: str, *args: object) -> object:
         """Асинхронный скрипт: последний аргумент — done(результат)."""
-        return call("POST", f"/session/{self.id}/execute/async", {"script": script, "args": list(args)})["value"]
+        return call(
+            "POST", f"/session/{self.id}/execute/async", {"script": script, "args": list(args)}
+        )["value"]
 
     def invoke(self, cmd: str, args: dict | None = None) -> dict:
         return self.js(
@@ -77,7 +83,7 @@ class Session:
 
 
 def main() -> None:
-    app, url, code, fp_text, card = sys.argv[1:6]
+    app, url, code, fingerprint, card = sys.argv[1:6]  # отпечаток — без пробелов
     out: dict = {}
     s = Session(app)
     try:
@@ -87,6 +93,7 @@ def main() -> None:
         s.click("#probe")
         s.find("#fingerprint:not([hidden])")
         out["fingerprint"] = s.text("#fp-text")
+        out["fingerprint_matches"] = out["fingerprint"].replace(" ", "") == fingerprint
         s.click("#pair-form [name=fp_ok]")
         s.type("#pair-form [name=code]", code)
         s.type("#pair-form [name=name]", "Окно")
@@ -97,10 +104,13 @@ def main() -> None:
         out["ui_url"] = s.url()
         s.find("header.appbar #view, #view")
         out["app_info"] = s.invoke("app_info")
-        out["denied"] = s.invoke("pair_server", {"url": url, "fingerprint": "0" * 64, "code": "000000", "name": "x"})
+        out["denied"] = s.invoke(
+            "pair_server", {"url": url, "fingerprint": "0" * 64, "code": "000000", "name": "x"}
+        )
         out["server_via_proxy"] = s.js(
             "const done = arguments[arguments.length - 1];"
-            "fetch('/api/v1/server').then((r) => r.json()).then(done, (e) => done({err: String(e)}));"
+            "fetch('/api/v1/server').then((r) => r.json())"
+            ".then(done, (e) => done({err: String(e)}));"
         )
         origin = "/".join(out["ui_url"].split("/")[:3])
         try:
@@ -108,10 +118,15 @@ def main() -> None:
             out["proxy_without_cookie"] = 200
         except urllib.error.HTTPError as e:
             out["proxy_without_cookie"] = e.code
-        s.js("const done = arguments[arguments.length - 1]; location.hash = '#/import'; setTimeout(done, 500);")
+        s.js(
+            "const done = arguments[arguments.length - 1];"
+            "location.hash = '#/import'; setTimeout(done, 500);"
+        )
         s.find(".desk-sources")
         out["scan"] = s.invoke("scan_source", {"path": card})
-        out["import_start"] = s.invoke("import_start", {"args": {"path": card, "shoot_name": "Из окна"}})
+        out["import_start"] = s.invoke(
+            "import_start", {"args": {"path": card, "shoot_name": "Из окна"}}
+        )
         end = time.monotonic() + 120
         while time.monotonic() < end:
             st = s.invoke("import_state")
@@ -120,13 +135,14 @@ def main() -> None:
             time.sleep(0.5)
         out["shoots"] = s.js(
             "const done = arguments[arguments.length - 1];"
-            "fetch('/api/v1/shoots').then((r) => r.json()).then((j) => done(j.shoots.map((x) => x.name)), (e) => done(String(e)));"
+            "fetch('/api/v1/shoots').then((r) => r.json())"
+            ".then((j) => done(j.shoots.map((x) => x.name)), (e) => done(String(e)));"
         )
     except Exception:
         try:
             src = call("GET", f"/session/{s.id}/source")["value"]
             print(f"--- адрес: {s.url()}\n--- страница:\n{src[:4000]}", file=sys.stderr)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             print(f"--- страницу не получить: {e}", file=sys.stderr)
         raise
     finally:

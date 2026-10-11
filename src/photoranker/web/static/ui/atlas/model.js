@@ -60,6 +60,20 @@ export function quantileAxis(values, lo = 2, hi = 98) {
   return out;
 }
 
+/** Размер миниатюры в клетке — как atlas/textures.py fit(): длинная сторона — cell, короткая —
+ * по пропорции; половины — к чётному, как round() в Python (иначе край клетки на пиксель врёт). */
+export function fitCell(w, h, cell) {
+  const round = (x) => {
+    const f = Math.floor(x);
+    const d = x - f;
+    if (Math.abs(d - 0.5) < 1e-9) return f % 2 === 0 ? f : f + 1;
+    return Math.round(x);
+  };
+  if (w <= 0 || h <= 0) return [cell, cell];
+  if (w >= h) return [cell, Math.max(1, round((cell * h) / w))];
+  return [Math.max(1, round((cell * w) / h)), cell];
+}
+
 export class AtlasModel extends Emitter {
   constructor(scope) {
     super();
@@ -68,7 +82,7 @@ export class AtlasModel extends Emitter {
     this.layouts = new Map(); // имя → Float32Array(N*3)
     this.exact = new Map(); // имя → раскладка окончательная (не временная)
     this.customAxes = ['score', 'sharpness', 't'];
-    this.colorBy = 'decision';
+    this.colorBy = 'photo'; // вдали — мозаика самих снимков, рамка вблизи — решение
     this.sizeBy = 'none';
     this.timeRange = null; // [t0, t1] — фильтр ленты времени
     this.focus = []; // стек групп: уровни «библиотека › событие › серия»
@@ -107,6 +121,7 @@ export class AtlasModel extends Emitter {
     this.w = Uint16Array.from(p.w);
     this.h = Uint16Array.from(p.h);
     this.cell = Int32Array.from(p.cell);
+    this.tone = null; // средние цвета миниатюр — по страницам (ingestTones)
     this.photoGroups = p.groups;
     this.findings = p.findings;
     this.groups = d.groups.map((g, i) => ({ ...g, index: i, members: [] }));
@@ -285,6 +300,7 @@ export class AtlasModel extends Emitter {
   recolor() {
     const n = this.n;
     const col = new Float32Array(n * 3);
+    const frame = new Float32Array(n * 3);
     const size = new Float32Array(n).fill(1);
     const by = this.colorBy;
     const pal = (k) => PALETTE[((k % PALETTE.length) + PALETTE.length) % PALETTE.length];
@@ -296,7 +312,9 @@ export class AtlasModel extends Emitter {
     const qScore = quantileAxis(Array.from(this.score));
     for (let i = 0; i < n; i++) {
       let c;
-      if (by === 'decision') c = DECISION_COLORS[this.decisionNames[this.decision[i]]] ?? [0.6, 0.6, 0.6];
+      const dc = DECISION_COLORS[this.decisionNames[this.decision[i]]] ?? [0.6, 0.6, 0.6];
+      if (by === 'photo') c = this.tone && this.tone[i * 3] >= 0 ? this.tone.subarray(i * 3, i * 3 + 3) : [0.35, 0.37, 0.42];
+      else if (by === 'decision') c = dc;
       else if (by === 'event' || by === 'place' || by === 'visual' || by === 'series') c = this.of[by][i] < 0 ? [0.35, 0.37, 0.42] : pal(this.of[by][i]);
       else if (by === 'person') {
         const g = this.photoGroups[i].find((k) => this.groups[k].kind === 'person');
@@ -306,6 +324,7 @@ export class AtlasModel extends Emitter {
       else if (by === 'rating') c = this.rating[i] < 0 ? DECISION_COLORS.reject : ramp(this.rating[i] / 5);
       else c = [0.7, 0.72, 0.78];
       col.set(c, i * 3);
+      frame.set(by === 'photo' ? dc : c, i * 3);
       if (this.sizeBy === 'score') size[i] = Number.isFinite(this.score[i]) ? 0.6 + (qScore[i] + 50) / 100 : 0.6;
       else if (this.sizeBy === 'rating') size[i] = this.rating[i] < 0 ? 0.5 : 0.7 + this.rating[i] * 0.12;
       // уровень «серия»: лучший крупнее, брак мельче
@@ -314,11 +333,66 @@ export class AtlasModel extends Emitter {
       else if (d === 'reject') size[i] *= 0.7;
     }
     this.colors = col;
+    this.frames = frame;
     this.sizes = size;
     this.emit('colors');
   }
 
   setColorBy(by) { this.colorBy = by; this.recolor(); }
+
+  /** Средний цвет каждой миниатюры (режим «снимок») по загруженным страницам атласа:
+   * страница уменьшается до 8 точек на клетку, среднее — в линейном свете, по той части
+   * клетки, которую занимает миниатюра (остальное — фон страницы). */
+  ingestTones(images) {
+    const n = this.n;
+    const tone = new Float32Array(n * 3).fill(-1);
+    const { cell, per_row: perRow } = this.texture;
+    const perPage = perRow * perRow;
+    const k = 8;
+    const side = perRow * k;
+    const canvas = document.createElement('canvas');
+    canvas.width = side;
+    canvas.height = side;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const lin = new Float32Array(256);
+    for (let v = 0; v < 256; v++) { const x = v / 255; lin[v] = x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }
+    const srgb = (x) => (x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1 / 2.4) - 0.055);
+    const byPage = new Map();
+    for (let i = 0; i < n; i++) {
+      if (this.cell[i] < 0) continue;
+      const p = Math.floor(this.cell[i] / perPage);
+      if (!byPage.has(p)) byPage.set(p, []);
+      byPage.get(p).push(i);
+    }
+    for (const [p, members] of byPage) {
+      const img = images.get(p);
+      if (!img) continue;
+      ctx.clearRect(0, 0, side, side);
+      ctx.drawImage(img, 0, 0, side, side);
+      const data = ctx.getImageData(0, 0, side, side).data;
+      for (const i of members) {
+        const local = this.cell[i] - p * perPage;
+        const x0 = (local % perRow) * k;
+        const y0 = Math.floor(local / perRow) * k;
+        const [fw, fh] = fitCell(this.w[i], this.h[i], cell);
+        const w = Math.max(1, Math.floor((fw / cell) * k));
+        const h = Math.max(1, Math.floor((fh / cell) * k));
+        let r = 0; let g = 0; let b = 0;
+        for (let y = y0; y < y0 + h; y++) {
+          for (let x = x0; x < x0 + w; x++) {
+            const o = (y * side + x) * 4;
+            r += lin[data[o]]; g += lin[data[o + 1]]; b += lin[data[o + 2]];
+          }
+        }
+        const a = w * h;
+        tone[i * 3] = srgb(r / a); tone[i * 3 + 1] = srgb(g / a); tone[i * 3 + 2] = srgb(b / a);
+      }
+    }
+    this.tone = tone;
+    this.recolor();
+  }
   setSizeBy(by) { this.sizeBy = by; this.recolor(); }
 
   /** Решение для кадров (P/X/U/0–5) — на сервер по съёмкам, сразу и в модели. */

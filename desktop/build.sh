@@ -8,6 +8,7 @@
 #   desktop/build.sh bin              только исполняемый файл окна (для проверок окна)
 #   desktop/build.sh gui-check …      проверка окна под Xvfb (tests/test_desktop_gui.py)
 #   desktop/build.sh windows          установщик NSIS для Windows (кросс-сборка cargo-xwin)
+#   desktop/build.sh webkit АДРЕС [с]  страница в WebKitGTK под Xvfb (замер Атласа: ?bench=1)
 #   desktop/build.sh test             cargo test всего workspace (с окном)
 #   desktop/build.sh lint             rustfmt и clippy всего workspace
 #   desktop/build.sh shell            оболочка в контейнере
@@ -52,6 +53,15 @@ case "${1:-}" in
         EXTRA=(--network host -v "$data:/data" -e PHOTORANKER_DESKTOP_DATA=/tmp/appdata
                -e PHOTORANKER_DESKTOP_SECRETS=file:/tmp/secrets.json -e NO_AT_BRIDGE=1)
         run bash /src/desktop/tests/gui_run.sh "$@"
+        ;;
+    webkit)
+        shift
+        EXTRA=(--network host -e NO_AT_BRIDGE=1)
+        if [[ -e /dev/dri ]]; then
+            EXTRA+=(--device /dev/dri)
+            for g in $(stat -c %g /dev/dri/* | sort -u); do EXTRA+=(--group-add "$g"); done
+        fi
+        run bash /src/desktop/tests/webkit_run.sh "$@"
         ;;
     test) run cargo test --workspace ;;
     lint) run bash -c 'cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings' ;;

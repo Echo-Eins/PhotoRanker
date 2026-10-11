@@ -1,0 +1,156 @@
+// Сквозной сценарий Атласа в Chrome без окна (docs/ATLAS.md, раздел 7) — один и тот же в
+// 3D и в плоском режиме: «плоский режим умеет всё то же».
+//   node e2e_atlas.mjs <порт DevTools> <адрес сервера> <режим 3d|2d> <имя события для поиска>
+// Печатает JSON наблюдений; проверяет tests/test_atlas_e2e.py.
+const [debugPort, base, mode, eventName] = process.argv.slice(2);
+const version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
+const ws = new WebSocket(version.webSocketDebuggerUrl);
+await new Promise((ok) => ws.addEventListener('open', ok));
+let nextId = 1;
+const pending = new Map();
+const errors = [];
+ws.addEventListener('message', (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.id && pending.has(msg.id)) {
+    const { ok, fail } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) fail(new Error(JSON.stringify(msg.error)));
+    else ok(msg.result);
+  }
+  if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
+  if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+});
+const send = (method, params = {}, sessionId) => new Promise((ok, fail) => {
+  const id = nextId++;
+  pending.set(id, { ok, fail });
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+const page = (method, params) => send(method, params, sessionId);
+await page('Runtime.enable');
+await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+const evaluate = async (expression) => (await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+const waitFor = async (expression, timeoutMs = 20000) => {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    if (await evaluate(expression)) return true;
+    await sleep(100);
+  }
+  throw new Error(`не дождались: ${expression}`);
+};
+const key = async (code, k = '', mods = {}) => {
+  const modifiers = (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.shift ? 8 : 0);
+  await page('Input.dispatchKeyEvent', { type: 'keyDown', code, key: k, modifiers, windowsVirtualKeyCode: k === 'Enter' ? 13 : k === 'Escape' ? 27 : 0 });
+  await page('Input.dispatchKeyEvent', { type: 'keyUp', code, key: k, modifiers });
+  await sleep(150);
+};
+const mouse = async (type, x, y, mods = {}, buttons = 1) => {
+  const modifiers = (mods.alt ? 1 : 0) | (mods.shift ? 8 : 0);
+  await page('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, modifiers, clickCount: 1 });
+};
+const stageBox = () => evaluate(`(() => { const r = document.querySelector('.atlas-stage').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+const out = { mode };
+try {
+  await page('Page.navigate', { url: `${base}/#/atlas?mode=${mode}` });
+  await waitFor(`window.__atlas && window.__atlas.mode() === '${mode}'`, 30000);
+  out.n = await evaluate('window.__atlas.model.n');
+
+  // поиск: имя события → Enter → перелёт и фокус, крошки
+  await evaluate(`document.querySelector('.atlas-search').focus()`);
+  await page('Input.insertText', { text: eventName });
+  await key('Enter', 'Enter');
+  await sleep(1200);
+  out.focus = await evaluate('window.__atlas.model.focusGroup?.name ?? null');
+  out.crumbs = await evaluate(`[...document.querySelectorAll('#crumbs a, #crumbs .here')].map((e) => e.textContent)`);
+  const centre = await evaluate(`(() => { const a = window.__atlas; const g = a.model.focusGroup; const b = a.renderer().bounds(g.members); return [b.centre, b.radius]; })()`);
+  out.flyDistance = dist(await evaluate('window.__atlas.target()'), centre[0]);
+  out.groupRadius = centre[1];
+  out.visibleInFocus = await evaluate('window.__atlas.model.visible.reduce((a, b) => a + b, 0)');
+
+  // выделение рамкой по всей сцене и решение P
+  const [l, t, w, h] = await stageBox();
+  await mouse('mousePressed', l + 20, t + 20, { shift: true });
+  await mouse('mouseMoved', l + w / 2, t + h / 2, { shift: true });
+  await mouse('mouseMoved', l + w - 20, t + h - 20, { shift: true });
+  await mouse('mouseReleased', l + w - 20, t + h - 20, { shift: true }, 0);
+  await sleep(300);
+  out.selected = await evaluate('window.__atlas.model.selectedCount');
+  await key('KeyP', 'p');
+  await sleep(800);
+  out.selectedIds = await evaluate('window.__atlas.model.selectedIndices().map((i) => window.__atlas.model.ids[i])');
+
+  // граф выбранного: один кадр
+  await evaluate('window.__atlas.model.select([window.__atlas.model.focusGroup.members[0]])');
+  await key('KeyG', 'g');
+  await waitFor(`document.querySelectorAll('.atlas-graph .node').length > 1`, 15000);
+  out.graphNodes = await evaluate(`document.querySelectorAll('.atlas-graph .node').length`);
+
+  // экскурсия по событию: показывает кадр, Esc — стоп
+  await evaluate('window.__atlas.model.select([])');
+  await key('KeyT', 't');
+  await waitFor(`!document.querySelector('.atlas-tour').hidden && document.querySelector('.atlas-tour img')`, 15000);
+  out.tourCaption = await evaluate(`document.querySelector('.atlas-tour figcaption')?.textContent ?? ''`);
+  await key('Escape', 'Escape');
+  await sleep(300);
+  out.tourStopped = await evaluate(`document.querySelector('.atlas-tour').hidden && !window.__atlas.tour.running`);
+
+  // уровень вверх, лента времени: выделение — фильтр
+  await key('Backspace', 'Backspace');
+  await sleep(700);
+  out.focusAfterUp = await evaluate('window.__atlas.model.focusGroup?.name ?? null');
+  const tl = await evaluate(`(() => { const r = document.querySelector('.atlas-timeline').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+  await mouse('mousePressed', tl[0] + 2, tl[1] + tl[3] / 2);
+  await mouse('mouseMoved', tl[0] + tl[2] * 0.3, tl[1] + tl[3] / 2);
+  await mouse('mouseReleased', tl[0] + tl[2] * 0.3, tl[1] + tl[3] / 2, {}, 0);
+  await sleep(300);
+  out.timeRange = await evaluate('window.__atlas.model.timeRange');
+  out.visibleAfterTime = await evaluate('window.__atlas.model.visible.reduce((a, b) => a + b, 0)');
+  await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: tl[0] + 10, y: tl[1] + 10, button: 'left', buttons: 1, clickCount: 2 });
+  await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: tl[0] + 10, y: tl[1] + 10, button: 'left', buttons: 0, clickCount: 2 });
+  await evaluate(`document.querySelector('.atlas-timeline').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await sleep(200);
+  out.timeCleared = await evaluate('window.__atlas.model.timeRange === null');
+
+  // мини-карта: щелчок — перелёт
+  const before = await evaluate('window.__atlas.target()');
+  const mm = await evaluate(`(() => { const r = document.querySelector('.atlas-minimap').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()`);
+  await mouse('mousePressed', mm[0] + mm[2] * 0.2, mm[1] + mm[3] * 0.25);
+  await mouse('mouseReleased', mm[0] + mm[2] * 0.2, mm[1] + mm[3] * 0.25, {}, 0);
+  await evaluate(`document.querySelector('.atlas-minimap').dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: ${mm[0] + mm[2] * 0.2}, clientY: ${mm[1] + mm[3] * 0.25} }))`);
+  await sleep(900);
+  out.minimapMoved = dist(before, await evaluate('window.__atlas.target()')) > 0.5;
+
+  // раскладка «Время» клавишей 2, перетекание
+  await key('Digit2', '2');
+  await sleep(1000);
+  out.layout = await evaluate('window.__atlas.model.layout');
+  out.layoutButton = await evaluate(`document.querySelector('[data-layout].on')?.dataset.layout`);
+
+  // адрес вида: перезагрузка — тот же вид
+  await sleep(500);
+  const hash = await evaluate('location.hash');
+  out.hashHasLayout = hash.includes('layout=time');
+  const cam = await evaluate('window.__atlas.renderer().cameraState()');
+  await page('Page.reload');
+  await waitFor(`window.__atlas && window.__atlas.model.layout === 'time'`, 30000);
+  await sleep(500);
+  const cam2 = await evaluate('window.__atlas.renderer().cameraState()');
+  out.camRestored = cam.every((x, k) => Math.abs(x - cam2[k]) < 1.5);
+
+  // сохранённый вид — на сервере
+  await evaluate(`document.querySelector('[data-act=views]').click()`);
+  await waitFor(`document.querySelector('dialog[open] input[name=name]')`);
+  await evaluate(`document.querySelector('dialog[open] input[name=name]').value = 'Проверка ${mode}'`);
+  await evaluate(`document.querySelector('dialog[open] button[value=save]').click()`);
+  await sleep(600);
+  out.views = await evaluate(`fetch('/api/v1/atlas/views').then((r) => r.json()).then((d) => d.views.map((v) => v.name))`);
+} catch (e) {
+  out.failure = String(e.stack ?? e);
+}
+out.errors = errors;
+console.log(JSON.stringify(out));
+ws.close();

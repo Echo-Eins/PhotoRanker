@@ -53,6 +53,7 @@ def test_window_pairs_and_bridges(tmp_path: Path, served: Any) -> None:  # noqa:
     out = json.loads(run.stdout.strip().splitlines()[-1])
     assert out["start_title"] == "PhotoRanker"
     assert out["fingerprint"] == fp_text  # человек сверяет то же, что на экране сервера
+    assert out["fingerprint_matches"]
     assert out["ui_url"].startswith("http://127.0.0.1:"), out
     assert out["app_info"]["ok"]["server"]["name"] == "Тест-ПК"
     assert "err" in out["denied"], "команды стартовой страницы со страницы сервера запрещены"

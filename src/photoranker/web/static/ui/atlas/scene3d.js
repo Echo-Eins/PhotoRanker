@@ -4,28 +4,43 @@
 // появление по расстоянию упорядоченным дизерингом, поэтому сортировка не нужна.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
+import { fitCell } from './model.js';
 
 const BG = 0x07090f;
 const CARD = 1.6; // сторона карточки, единицы сцены
 const NEAR_CARDS = 70; // ближе — карточки, дальше — точки
 const FAR_CARDS = 170;
 
+// Порог дизеринга вместо прозрачности (без сортировки 20 000 карточек): градиентный шум
+// (interleaved gradient noise, Jimenez 2014) — равномерный, как Байер, но без сетки 4×4,
+// которую глаз видит в зоне перехода карточки ↔ точки.
 const DITHER = /* glsl */ `
   float bayer(vec2 p) {
-    vec2 q = floor(mod(p, 4.0));
-    int i = int(q.x) + int(q.y) * 4;
-    float m[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    return (m[i] + 0.5) / 16.0;
+    return fract(52.9829189 * fract(dot(floor(p), vec2(0.06711056, 0.00583715))));
   }`;
+
+/** sRGB → линейный (то же, что THREE.Color.convertSRGBToLinear, но для массива). */
+export function toLinear(c) {
+  const out = new Float32Array(c.length);
+  for (let k = 0; k < c.length; k++) {
+    const v = c[k];
+    out[k] = v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  }
+  return out;
+}
 
 const FOG = /* glsl */ `
   uniform vec3 uBg; uniform float uFog;
   vec3 fogged(vec3 c, float depth) { return mix(c, uBg, 1.0 - exp(-uFog * uFog * depth * depth)); }`;
 
+// Уровни детализации без растворения: вблизи — миниатюра, к uFar её содержимое плавно
+// перетекает в цвет точки (aTone), а за uFar карточку (там она 2–3 пикселя) сменяет точка
+// того же цвета. Дизеринг — только для появления и исчезновения по фильтрам (aState.x).
 const CARD_VERTEX = /* glsl */ `
   uniform float uMorph; uniform float uScale; uniform float uNear; uniform float uFar; uniform float uHasHi;
-  attribute vec3 aFrom; attribute vec3 aTo; attribute vec4 aUv; attribute vec3 aColor; attribute vec4 aState;
-  varying vec2 vUv; varying vec2 vLocal; varying vec3 vColor; varying float vAlpha; varying float vSel; varying float vDepth; varying vec2 vAspect;
+  attribute vec3 aFrom; attribute vec3 aTo; attribute vec4 aUv; attribute vec3 aColor; attribute vec3 aTone; attribute vec4 aState;
+  varying vec2 vUv; varying vec2 vLocal; varying vec3 vColor; varying vec3 vTone; varying float vAlpha; varying float vSel;
+  varying float vDepth; varying vec2 vAspect; varying float vFar; varying float vDim;
   void main() {
     float t = uMorph; t = t * t * (3.0 - 2.0 * t);
     vec3 centre = mix(aFrom, aTo, t);
@@ -36,31 +51,36 @@ const CARD_VERTEX = /* glsl */ `
     float s = uScale * aState.w * (1.0 + 0.3 * aState.z);
     mv.xy += position.xy * aspect * s;
     gl_Position = projectionMatrix * mv;
-    float near = 1.0 - smoothstep(uNear, uFar, dist);
-    float dim = uHasHi > 0.5 ? mix(0.15, 1.0, aState.y) : 1.0;
-    vAlpha = aState.x * near;
-    if (vAlpha < 0.02) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    vUv = mix(aUv.xy, aUv.zw, vec2(position.x + 0.5, 0.5 - position.y));
+    vDim = uHasHi > 0.5 ? mix(0.15, 1.0, aState.y) : 1.0;
+    vAlpha = aState.x;
+    vFar = smoothstep(uNear, uFar, dist);
+    if (vAlpha < 0.02 || dist > uFar) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    // точка внутри карточки 0…1 (плоскость — CARD × CARD единиц сцены)
+    vec2 q = position.xy / ${CARD.toFixed(4)} + 0.5;
+    vUv = mix(aUv.xy, aUv.zw, vec2(q.x, 1.0 - q.y));
     vUv.y = 1.0 - vUv.y;
-    vLocal = position.xy + 0.5; vColor = aColor * dim; vSel = aState.z; vDepth = dist; vAspect = aspect;
+    vLocal = q; vColor = aColor; vTone = aTone; vSel = aState.z; vDepth = dist; vAspect = aspect;
   }`;
 
 const CARD_FRAGMENT = /* glsl */ `
-  uniform sampler2D uMap; uniform float uHasHi;
-  varying vec2 vUv; varying vec2 vLocal; varying vec3 vColor; varying float vAlpha; varying float vSel; varying float vDepth; varying vec2 vAspect;
+  uniform sampler2D uMap;
+  varying vec2 vUv; varying vec2 vLocal; varying vec3 vColor; varying vec3 vTone; varying float vAlpha; varying float vSel;
+  varying float vDepth; varying vec2 vAspect; varying float vFar; varying float vDim;
   ${DITHER}
   ${FOG}
   void main() {
-    if (vAlpha < bayer(gl_FragCoord.xy)) discard;
+    if (vAlpha < 1.0 && vAlpha < bayer(gl_FragCoord.xy)) discard;
     vec3 c = texture2D(uMap, vUv).rgb;
-    // рамка цвета решения; у выделенного — шире и светлее
+    // тонкая рамка цвета решения: снимок важнее рамки; у выделенного — широкая и светлая
     vec2 edge = min(vLocal, 1.0 - vLocal) * vAspect;
     float w = vSel > 0.5 ? 0.08 : 0.028;
     float frame = 1.0 - step(w, min(edge.x, edge.y));
-    // тонкая рамка цвета решения: снимок важнее рамки; у выделенного — широкая и светлая
     vec3 border = vSel > 0.5 ? mix(vColor, vec3(1.0), 0.6) : vColor;
     c = mix(c, border, frame * (vSel > 0.5 ? 1.0 : 0.75));
-    gl_FragColor = vec4(fogged(c, vDepth), 1.0);
+    // вдали — цвет точки (у выделенного — светлее, как у точки)
+    vec3 tone = vSel > 0.5 ? mix(vTone, vec3(1.0), 0.5) : vTone;
+    c = mix(c, tone, vFar);
+    gl_FragColor = vec4(fogged(c * vDim, vDepth), 1.0);
     #include <colorspace_fragment>
   }`;
 
@@ -73,8 +93,7 @@ const POINT_VERTEX = /* glsl */ `
     vec4 mv = modelViewMatrix * vec4(mix(aFrom, aTo, t), 1.0);
     float dist = -mv.z;
     gl_Position = projectionMatrix * mv;
-    // у кадра с карточкой точка гаснет вблизи (там уже карточка)
-    float far = aCard > 0.5 ? smoothstep(uNear, uFar, dist) : 1.0;
+    float far = aCard > 0.5 ? step(uFar, dist) : 1.0; // у кадра с карточкой — только за uFar
     float dim = uHasHi > 0.5 ? mix(0.15, 1.0, aState.y) : 1.0;
     vAlpha = aState.x * far;
     gl_PointSize = clamp(uPx * aState.w * (1.0 + aState.z) / max(dist, 1.0), 1.5, 9.0);
@@ -225,7 +244,7 @@ export class Scene3D {
     geo.setAttribute('position', new THREE.BufferAttribute(this.to, 3)); // для frustum-отсечения не нужна, но обязательна
     geo.setAttribute('aFrom', new THREE.BufferAttribute(this.from, 3));
     geo.setAttribute('aTo', new THREE.BufferAttribute(this.to, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(m.colors, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(m.n * 3), 3));
     geo.setAttribute('aState', new THREE.BufferAttribute(this.state, 4));
     const hasCard = new Float32Array(n);
     for (let i = 0; i < n; i++) hasCard[i] = m.cell[i] >= 0 && textures.has(Math.floor(m.cell[i] / (m.texture.per_row ** 2))) ? 1 : 0;
@@ -271,6 +290,7 @@ export class Scene3D {
       g.setAttribute('aFrom', mk(3));
       g.setAttribute('aTo', mk(3));
       g.setAttribute('aColor', mk(3));
+      g.setAttribute('aTone', mk(3));
       g.setAttribute('aState', mk(4));
       const mat = new THREE.ShaderMaterial({
         uniforms: { ...this.common, uMap: { value: textures.get(p) }, uScale: { value: 1.0 } },
@@ -348,11 +368,16 @@ export class Scene3D {
     }
   }
 
+  /** Цвета модели — в sRGB (как в CSS и на плоском холсте); шейдер считает в линейном
+   * пространстве и сам переводит результат в sRGB — без перевода цвета на экране блёклые. */
   refreshColors() {
     const m = this.model;
-    this.points.geometry.attributes.aColor.array.set(m.colors);
+    // точки (вдали) — цвет признака; рамка карточки (вблизи) — свой цвет (в режиме «снимок» — решение)
+    const tone = toLinear(m.colors);
+    this.points.geometry.attributes.aColor.array.set(tone);
     this.points.geometry.attributes.aColor.needsUpdate = true;
-    this.copyInstances('aColor', m.colors, 3);
+    this.copyInstances('aColor', toLinear(m.frames), 3);
+    this.copyInstances('aTone', tone, 3);
     this.refreshState();
   }
 
@@ -392,8 +417,7 @@ export class Scene3D {
       for (const i of grp.members) { if (m.visible[i]) visible++; if (m.decision[i] === best) bestShare++; }
       const on = showKinds.has(grp.kind) && visible > 0 && (!focus || grp.members.some((i) => m.visible[i]));
       strength[k] = on ? 0.06 + 0.14 * (bestShare / Math.max(1, grp.members.length)) : 0;
-      const c = PALETTE_GROUP(k);
-      color.set(c, k * 3);
+      color.set(toLinear(PALETTE_GROUP(k)), k * 3);
     }
     for (const name of ['aCentre', 'aColor', 'aStrength', 'position']) g.attributes[name].needsUpdate = true;
     this.invalidate();
@@ -556,11 +580,7 @@ export class Scene3D {
   }
 }
 
-export function fitCell(w, h, cell) {
-  if (w <= 0 || h <= 0) return [cell, cell];
-  if (w >= h) return [cell, Math.max(1, Math.round((cell * h) / w))];
-  return [Math.max(1, Math.round((cell * w) / h)), cell];
-}
+export { fitCell };
 
 function easeSmooth(t) { return t * t * (3 - 2 * t); }
 

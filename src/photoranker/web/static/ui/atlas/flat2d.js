@@ -3,6 +3,8 @@
 // лента, мини-карта, граф и экскурсия работают и здесь — модель одна. Для слабой или
 // программной видеокарты и по желанию.
 
+import { fitCell } from './model.js';
+
 const BG = '#07090f';
 const MAX_CARDS = 2500;
 
@@ -163,7 +165,9 @@ export class Flat2D {
     const buckets = new Map();
     const best = m.decisionNames.indexOf('best');
     const c = m.colors;
-    const hex = (x) => Math.max(0, Math.min(255, Math.round(x * 255))).toString(16).padStart(2, '0');
+    // по 16 уровней на канал: глаз в точке разницы не видит, а цветов (и смен fillStyle) — не
+    // больше 4096 даже в режиме «снимок», где у каждого кадра свой цвет
+    const hex = (x) => (Math.max(0, Math.min(15, Math.round(x * 15))) * 17).toString(16).padStart(2, '0');
     for (let i = 0; i < m.n; i++) {
       if (!m.visible[i] || m.selected[i]) continue;
       const k = m.highlight && !m.highlight[i] ? 0.18 : 1;
@@ -333,12 +337,14 @@ export class Flat2D {
       if (!onScreen(x, y, s)) continue;
       const k = m.highlight && !m.highlight[i] ? 0.18 : 1;
       const page = m.cell[i] >= 0 ? this.pages.get(Math.floor(m.cell[i] / perPage)) : null;
-      const color = `rgb(${(c[i * 3] * 255 * k) | 0},${(c[i * 3 + 1] * 255 * k) | 0},${(c[i * 3 + 2] * 255 * k) | 0})`;
+      // рамка — свой цвет (в режиме «снимок» — решение); без миниатюры — точка цвета признака
+      const fr = page ? m.frames : c;
+      const color = `rgb(${(fr[i * 3] * 255 * k) | 0},${(fr[i * 3 + 1] * 255 * k) | 0},${(fr[i * 3 + 2] * 255 * k) | 0})`;
       if (page) {
         const local = m.cell[i] - Math.floor(m.cell[i] / perPage) * perPage;
         const tx = (local % m.texture.per_row) * m.texture.cell;
         const ty = Math.floor(local / m.texture.per_row) * m.texture.cell;
-        const [fw, fh] = fit(m.w[i], m.h[i], m.texture.cell);
+        const [fw, fh] = fitCell(m.w[i], m.h[i], m.texture.cell);
         const dw = fw >= fh ? s : (s * fw) / fh;
         const dh = fw >= fh ? (s * fh) / fw : s;
         ctx.globalAlpha = k;
@@ -361,11 +367,6 @@ export class Flat2D {
   }
 }
 
-function fit(w, h, cell) {
-  if (w <= 0 || h <= 0) return [cell, cell];
-  if (w >= h) return [cell, Math.max(1, Math.round((cell * h) / w))];
-  return [Math.max(1, Math.round((cell * w) / h)), cell];
-}
 
 /** Страницы миниатюр картинками (для Canvas 2D). */
 export async function loadImages(model) {

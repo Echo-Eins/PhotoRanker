@@ -1,0 +1,184 @@
+"""Атлас в настоящем браузере (Ф4; docs/ATLAS.md, раздел 7): Chrome без окна, один и тот же
+сценарий в 3D и в плоском режиме — «плоский режим умеет всё то же»: поиск и перелёт одной
+клавишей, рамка и решение, граф, экскурсия, уровень вверх, лента времени, мини-карта,
+раскладка с перетеканием, адрес вида после перезагрузки, сохранённый вид.
+
+Медленный: `pytest -m slow tests/test_atlas_e2e.py`; без Chrome или Node пропускается. 3D —
+на программном WebGL (SwiftShader): проверяется поведение, а не скорость (скорость —
+tools/atlas_bench.mjs)."""
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+import uvicorn
+
+from photoranker.ingest import ingest_directory
+from photoranker.pipeline.defaults import default_pipeline
+from photoranker.pipeline.models import ModelRuntime
+from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.server import jobs
+from photoranker.server.app import create_app
+from photoranker.server.config import ServerConfig
+from photoranker.server.datadir import DataDir
+from photoranker.server.services import start
+from photoranker.stages.embedding import EmbeddingStage
+from photoranker.stages.exposure import ExposureStage
+from photoranker.stages.focus import FocusStage
+from photoranker.stages.ranking import RankingStage
+from photoranker.stages.semantic import SemanticStage
+from photoranker.stages.series import SeriesStage
+from photoranker.stages.subjects import SubjectsStage
+from photoranker.storage.catalog import Catalog
+from tests.conftest import write_jpeg
+from tests.test_series_stage import FakeEmbedding, NoSubjects
+from tests.test_server_manifest import GrayFrameFocus
+from tests.test_visual import ColorMeaning
+from tests.test_web_e2e import CHROME, NODE, free_port, wait_http
+
+pytestmark = pytest.mark.slow
+SCRIPT = Path(__file__).parent / "web" / "e2e_atlas.mjs"
+COLORS = {"red": (200, 40, 40), "green": (40, 180, 60), "blue": (40, 60, 200)}
+
+
+def library(folder: Path) -> None:
+    """Три события (утро, день, вечер), в каждом — серии похожих кадров одного цвета."""
+    rng = np.random.default_rng(5)
+    for hour, color in ((9, "red"), (13, "green"), (19, "blue")):
+        for i in range(9):
+            img = np.full((96, 128, 3), COLORS[color], np.uint8)
+            img = np.clip(img.astype(int) + rng.integers(-25, 25, img.shape), 0, 255).astype(
+                np.uint8
+            )
+            img[: 20 + i * 5, : 30 + i * 3] = 255 - img[: 20 + i * 5, : 30 + i * 3]  # различимы
+            write_jpeg(
+                folder / f"{color}_{i}.jpg",
+                img,
+                taken=datetime(2026, 10, 7, hour, i // 3 * 20, i % 3),
+            )
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_atlas_in_browser(tmp_path: Path) -> None:
+    library(tmp_path / "shoot")
+    path = tmp_path / "lib.db"
+    with Catalog(path) as catalog:
+        shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "День")
+    analysis = Pipeline(
+        (
+            FakeEmbedding(),
+            NoSubjects(),
+            GrayFrameFocus(),
+            ExposureStage(),
+            ColorMeaning(),
+            SeriesStage(),
+            RankingStage(),
+        )
+    )
+    fakes = {
+        EmbeddingStage: FakeEmbedding(),
+        SubjectsStage: NoSubjects(),
+        FocusStage: GrayFrameFocus(),
+        SemanticStage: ColorMeaning(),
+    }
+    display = Pipeline(tuple(fakes.get(type(s), s) for s in default_pipeline().stages))
+    runtime = ModelRuntime(python=Path(sys.executable), models_dir=tmp_path / "models")
+    port, debug_port = free_port(), free_port()
+    services = start(
+        ServerConfig(
+            data=DataDir(tmp_path / "data", path),
+            port=port,
+            workers=0,
+            models_dir=tmp_path / "models",
+        ),
+        setup=lambda: AnalysisSetup(analysis, runtime, ()),
+        previews_dir=tmp_path / "previews",
+        display=display,
+    )
+    app = create_app(services, local_hosts=[f"127.0.0.1:{port}"])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    chrome = None
+    try:
+        wait_http(f"http://127.0.0.1:{port}/")
+        jobs.submit(services.db.catalog(), jobs.JobKind.ANALYZE, shoot.id, {})
+        services.runner.wake()
+        deadline = time.monotonic() + 180
+        while any(
+            j.state.value in ("queued", "running") for j in jobs.recent(services.db.catalog())
+        ):
+            assert time.monotonic() < deadline, "задания не закончились"
+            time.sleep(0.2)
+        failed = [j.json() for j in jobs.recent(services.db.catalog()) if j.state.value == "failed"]
+        assert not failed, failed
+        import httpx
+
+        atlas = httpx.get(f"http://127.0.0.1:{port}/api/v1/atlas").json()
+        assert atlas["exact"] and all(p["ready"] for p in atlas["pages"])
+        events = sorted(
+            (g for g in atlas["groups"] if g["kind"] == "event"), key=lambda g: g["name"]
+        )
+        assert len(events) == 3, [g["name"] for g in atlas["groups"]]
+        target = events[0]["name"]
+        assert CHROME is not None and NODE is not None
+        chrome = subprocess.Popen(
+            [
+                CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+                f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
+                "--no-default-browser-check", "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader", "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )  # fmt: skip
+        wait_http(f"http://127.0.0.1:{debug_port}/json/version")
+        reports = {}
+        for mode in ("3d", "2d"):
+            run = subprocess.run(
+                [NODE, str(SCRIPT), str(debug_port), f"http://127.0.0.1:{port}", mode, target],
+                capture_output=True,
+                text=True,
+                timeout=240,
+                check=False,
+            )
+            assert run.returncode == 0, run.stdout + run.stderr
+            reports[mode] = json.loads(run.stdout.strip().splitlines()[-1])
+        decided = httpx.get(f"http://127.0.0.1:{port}/api/v1/shoots/{shoot.id}/manifest").json()
+    finally:
+        if chrome is not None:
+            chrome.terminate()
+            chrome.wait(timeout=15)
+        server.should_exit = True
+        thread.join(timeout=15)
+        services.close()
+
+    for mode, r in reports.items():
+        assert "failure" not in r, (
+            f"{mode}: {r.get('failure')}\n{json.dumps(r, ensure_ascii=False)[:2000]}"
+        )
+        assert r["errors"] == [], (mode, r["errors"])
+        assert r["n"] == 27
+        # поиск → Enter: фокус на событии, крошки, камера — у группы, видны её кадры
+        assert r["focus"] == target and r["crumbs"] == ["Библиотека", target], (mode, r)
+        assert r["flyDistance"] < max(1.0, r["groupRadius"]), (mode, r)
+        assert r["visibleInFocus"] == 9
+        # рамка выделила кадры события, P — решение на сервере
+        assert r["selected"] == 9, (mode, r)
+        assert r["graphNodes"] > 1
+        assert target in r["tourCaption"] and r["tourStopped"]
+        assert r["focusAfterUp"] is None
+        assert r["timeRange"] is not None and r["visibleAfterTime"] < 27 and r["timeCleared"]
+        assert r["minimapMoved"], (mode, r)
+        assert r["layout"] == "time" and r["layoutButton"] == "time"
+        assert r["hashHasLayout"] and r["camRestored"], (mode, r)
+        assert f"Проверка {mode}" in r["views"]
+    best = {p["photo_id"] for p in decided["photos"] if p["decision"]["value"] == "best"}
+    assert set(reports["3d"]["selectedIds"]) <= best  # P записал «лучший» на сервер

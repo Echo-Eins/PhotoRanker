@@ -20,12 +20,11 @@ from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server import jobs
-from photoranker.server.groups import sync_series
 from photoranker.server.jobs import Handler, JobContext, JobKind
 from photoranker.server.objects import ObjectStore
 from photoranker.server.regroup import refresh_library, refresh_shoot
 from photoranker.server.uploads import BATCH_IDLE_S
-from photoranker.storage.catalog import Catalog, shoot_scope
+from photoranker.storage.catalog import Catalog
 from photoranker.web.library import Library, Which, copy_selection
 
 PORTION = 32  # новых кадров, ради которых стоит перезапускать анализ
@@ -121,14 +120,8 @@ def analyze(
                 except WorkersBrokenError as e:
                     raise RuntimeError(str(e)) from e
                 force = False
-                if s.pipeline.has("series"):  # стабильные id серий — сразу, а не при запросе
-                    sync_series(
-                        catalog,
-                        shoot_id,
-                        catalog.artifact(
-                            shoot_scope(shoot_id), "series", s.pipeline.fingerprint("series")
-                        ),
-                    )
+                # события и стабильные id серий — сразу, а не при запросе
+                refresh_shoot(catalog, shoot_id, s.pipeline)
                 totals.computed += report.computed
                 totals.cached += report.cached
                 totals.failed += report.failed

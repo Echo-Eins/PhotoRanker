@@ -42,7 +42,8 @@ from photoranker.domain.sharpness import FocusReport
 from photoranker.domain.subjects import Faces, SubjectCategory, Subjects, TargetLevel
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
-from photoranker.server.groups import Group, GroupKind, groups, library_groups_for, sync_series
+from photoranker.server.groups import Group, GroupKind, groups, library_groups_for
+from photoranker.server.regroup import refresh_shoot
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import decode
 from photoranker.web.library import camera_text
@@ -261,12 +262,7 @@ def pipeline_digest(display: Pipeline) -> str:
 
 def refresh(catalog: Catalog, shoot: Shoot, display: Pipeline) -> Shoot:
     """Группы-серии — по последнему расчёту серий (если он новее), и свежая ревизия."""
-    if display.has("series"):
-        sync_series(
-            catalog,
-            shoot.id,
-            catalog.artifact(shoot_scope(shoot.id), "series", display.fingerprint("series")),
-        )
+    refresh_shoot(catalog, shoot.id, display)
     fresh = catalog.shoot_by_id(shoot.id)
     if fresh is None:
         raise KeyError(f"нет съёмки {shoot.id}")

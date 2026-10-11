@@ -148,7 +148,9 @@ def test_manifest_passes_schema_and_tells_the_answer(env: Env) -> None:
     assert (two["decision"]["system"]["rank"], two["decision"]["system"]["of"]) == (2, 2)
     assert p["b/3.jpg"]["decision"]["system"]["reason"] == "Одиночный кадр без брака"
     # серия — группа со стабильным id; состав — в photos[].groups
-    assert one["series"]["id"] == two["series"]["id"] and one["groups"] == [one["series"]["id"]]
+    assert one["series"]["id"] == two["series"]["id"] and one["series"]["id"] in one["groups"]
+    kinds = {g["id"]: g["kind"] for g in m["groups"]}
+    assert sorted(kinds[g] for g in one["groups"]) == ["event", "series"]  # серия в событии
     assert (one["series"]["position"], two["series"]["position"]) == (1, 2)
     assert one["series"]["best"] == [one["photo_id"]]
     (group,) = [g for g in m["groups"] if g["id"] == one["series"]["id"]]

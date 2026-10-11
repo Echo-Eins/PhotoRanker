@@ -350,19 +350,30 @@ def _mark(
         )
 
 
-def sync_series(catalog: Catalog, shoot: ShootId, artifact: StoredArtifact | None) -> bool:
+def sync_series(
+    catalog: Catalog,
+    shoot: ShootId,
+    artifact: StoredArtifact | None,
+    *,
+    parents: Mapping[str, str] | None = None,
+    parents_digest: str = "",
+) -> bool:
     """Привести группы-серии съёмки к результату стадии серий (правки пользователя в нём
-    уже учтены). Тот же результат второй раз ничего не делает. True — группы изменились."""
+    уже учтены); parents — событие каждого кадра: родитель серии — событие её первого кадра.
+    Тот же результат второй раз ничего не делает. True — группы изменились."""
     if artifact is None or artifact.status != "ok" or artifact.payload is None:
         return False
     from photoranker.storage.codec import decode
 
-    marker = f"{artifact.fingerprint}@{artifact.created_at}"
+    created = str(artifact.created_at)
+    marker = f"{created}|{artifact.fingerprint}|{parents_digest}"
     applied = catalog.setting(f"groups.series:shoot:{shoot}")
-    # только вперёд: результат не новее применённого (другой конвейер — показа или старой
-    # версии — посчитал его раньше) не откатывает группы назад
-    if applied is not None and applied.rsplit("@", 1)[-1] >= str(artifact.created_at):
-        return False
+    if applied is not None:
+        # только вперёд: результат не новее применённого (другой конвейер — показа или
+        # старой версии — посчитал его раньше) не откатывает группы назад
+        applied_at = applied.split("|", 1)[0] if "|" in applied else applied.rsplit("@", 1)[-1]
+        if applied == marker or applied_at > created:
+            return False
     series = decode(SeriesSet, artifact.payload)
     records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot)}
     days = {t.date() for rec in records.values() if (t := rec.capture.captured_at) is not None}
@@ -374,7 +385,8 @@ def sync_series(catalog: Catalog, shoot: ShootId, artifact: StoredArtifact | Non
         name = series_name(
             [records[p] for p in members], many_days=len(days) > 1, number=len(planned) + 1
         )
-        planned.append(Planned(tuple(members), name, extra={"index": s.index}))
+        parent = None if parents is None else parents.get(members[0])
+        planned.append(Planned(tuple(members), name, parent=parent, extra={"index": s.index}))
     return sync(catalog, shoot=shoot, kind=GroupKind.SERIES, planned=planned, marker=marker)
 
 

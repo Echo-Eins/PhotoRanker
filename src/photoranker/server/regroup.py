@@ -4,14 +4,16 @@
 
 import hashlib
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 
 from photoranker.domain.edits import apply_edits
-from photoranker.domain.photo import CaptureInfo, PhotoId, ShootId
+from photoranker.domain.photo import CaptureInfo, PhotoId, PhotoRecord, ShootId
 from photoranker.domain.subjects import SubjectCategory, Subjects
 from photoranker.geo import (
     EARTH_RADIUS_M,
@@ -24,8 +26,16 @@ from photoranker.geo import (
 from photoranker.imaging.exif import HEADER_VERSION, read_header
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.sandbox import Sandbox
-from photoranker.server.groups import GroupKind, Planned, sync, sync_series
-from photoranker.storage.catalog import Catalog, shoot_scope
+from photoranker.server.groups import (
+    Group,
+    GroupKind,
+    Planned,
+    groups,
+    library_groups_for,
+    sync,
+    sync_series,
+)
+from photoranker.storage.catalog import Catalog, capture_sort_key, shoot_scope
 from photoranker.storage.codec import Encoded, decode
 
 # метка детектора → имя группы (род. мн.: «Собаки», «Кошки»)
@@ -44,12 +54,144 @@ ANIMAL_NAMES = {
 
 
 def refresh_shoot(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
-    """Группы съёмки: серии (по результату стадии серий, правки в нём уже учтены)."""
-    changed = False
+    """Группы съёмки: события, затем серии (по результату стадии серий, правки в нём уже
+    учтены) с родителем — событием."""
+    changed, parents = events(catalog, shoot)
     if display.has("series"):
         artifact = catalog.artifact(shoot_scope(shoot), "series", display.fingerprint("series"))
-        changed |= sync_series(catalog, shoot, artifact)
+        digest = hashlib.sha256(
+            "|".join(f"{p}:{e}" for p, e in sorted(parents.items())).encode()
+        ).hexdigest()
+        changed |= sync_series(catalog, shoot, artifact, parents=parents, parents_digest=digest)
     return changed
+
+
+# --- события ---------------------------------------------------------------------------
+
+EVENT_MIN_GAP_S = 90 * 60
+EVENT_MEDIAN_FACTOR = 20
+MOVE_DISTANCE_M = 1_000
+MOVE_MIN_GAP_S = 10 * 60
+MONTHS = (
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+)  # fmt: skip
+
+
+def part_of_day(hour: int) -> str:
+    if 5 <= hour < 12:
+        return "утро"
+    if 12 <= hour < 17:
+        return "день"
+    if 17 <= hour < 23:
+        return "вечер"
+    return "ночь"
+
+
+def event_name(first: datetime | None, last: datetime | None, place: str | None) -> str:
+    """«7 октября, вечер · Казань»; несколько дней — «7–8 октября · Казань»; без времени —
+    «Без даты»."""
+    if first is None or last is None:
+        when = "Без даты"
+    elif first.date() == last.date():
+        when = f"{first.day} {MONTHS[first.month - 1]}, {part_of_day(first.hour)}"
+    elif first.month == last.month and first.year == last.year:
+        when = f"{first.day}–{last.day} {MONTHS[first.month - 1]}"
+    else:
+        when = f"{first.day} {MONTHS[first.month - 1]} – {last.day} {MONTHS[last.month - 1]}"
+    return f"{when} · {place}" if place else when
+
+
+def split_events(
+    frames: Sequence[tuple[str, float | None, tuple[float, float] | None]],
+) -> list[list[str]]:
+    """Кадры (id, время в секундах, GPS) по времени → события: граница — пауза больше
+    max(90 мин, 20 × медиана пауз съёмки) или смена места (> 1 км при паузе > 10 мин).
+    Кадры без времени — отдельным событием."""
+    timed = sorted((f for f in frames if f[1] is not None), key=lambda f: (f[1], f[0]))
+    untimed = [f[0] for f in frames if f[1] is None]
+    out: list[list[str]] = []
+    if timed:
+        gaps = [b[1] - a[1] for a, b in pairwise(timed)]  # type: ignore[operator]
+        positive = sorted(g for g in gaps if g > 0)
+        median = positive[len(positive) // 2] if positive else 0.0
+        limit = max(EVENT_MIN_GAP_S, EVENT_MEDIAN_FACTOR * median)
+        current = [timed[0][0]]
+        for (a, b), gap in zip(pairwise(timed), gaps, strict=True):
+            moved = (
+                a[2] is not None
+                and b[2] is not None
+                and gap > MOVE_MIN_GAP_S
+                and haversine_m(*a[2], *b[2]) > MOVE_DISTANCE_M
+            )
+            if gap > limit or moved:
+                out.append(current)
+                current = []
+            current.append(b[0])
+        out.append(current)
+    if untimed:
+        out.append(sorted(untimed))
+    return out
+
+
+def _when(rec: PhotoRecord, pid: str) -> tuple[float, str]:
+    key = capture_sort_key(rec.capture)
+    return (math.inf if key is None else key, pid)
+
+
+def events(catalog: Catalog, shoot: ShootId) -> tuple[bool, dict[str, str]]:
+    """События съёмки с правками пользователя (вид «событие»); результат — изменились ли
+    группы и событие каждого кадра (родитель его серии)."""
+    rows = catalog.shoot_photos(shoot)
+    records: dict[str, PhotoRecord] = {rec.id: rec for _, rec in rows}
+    scope = shoot_scope(shoot)
+    places: dict[str, Group] = {
+        p: g
+        for g in library_groups_for(catalog, list(records))
+        if g.kind is GroupKind.PLACE
+        for p in g.members
+    }
+    frames = [
+        (
+            rec.id,
+            capture_sort_key(rec.capture),
+            (rec.capture.gps.lat, rec.capture.gps.lon) if rec.capture.gps else None,
+        )
+        for rec in records.values()
+    ]
+    place_of = {i: places[i].id if i in places else "" for i, _, _ in frames}
+    named = sorted({f"{g.id}={g.name}" for g in places.values()})
+    parts = [f"{i}:{t}:{g}:{place_of[i]}" for i, t, g in sorted(frames, key=str)]
+    parts += [catalog.edits_digest(scope, GroupKind.EVENT.value), *named]
+    marker = hashlib.sha256("|".join(parts).encode()).hexdigest()
+    partition = apply_edits(split_events(frames), catalog.edits(scope, GroupKind.EVENT.value))
+    planned: list[Planned] = []
+    parents: dict[str, str] = {}
+    for members in partition:
+        ordered = sorted(
+            members, key=lambda p: (capture_sort_key(records[p].capture) or math.inf, p)
+        )
+        times = [t for p in ordered if (t := records[p].capture.captured_at) is not None]
+        clock = lambda t: t.replace(tzinfo=None)  # noqa: E731
+        first = min(times, key=clock) if times else None
+        last = max(times, key=clock) if times else None
+        counts: dict[str, int] = {}
+        for p in ordered:
+            if p in places:
+                counts[places[p].id] = counts.get(places[p].id, 0) + 1
+        place_id = max(counts, key=lambda k: (counts[k], k)) if counts else None
+        place_name = next((g.name for g in places.values() if g.id == place_id), None)
+        extra = {
+            "first": first.isoformat() if first else None,
+            "last": last.isoformat() if last else None,
+            "place": place_id,
+        }
+        planned.append(Planned(tuple(ordered), event_name(first, last, place_name), extra=extra))
+    changed = sync(catalog, shoot=shoot, kind=GroupKind.EVENT, planned=planned, marker=marker)
+    for g in groups(catalog, shoot, GroupKind.EVENT):
+        for p in g.members:
+            parents[p] = g.id
+    return changed, parents
 
 
 def refresh_headers(
@@ -104,6 +246,10 @@ def refresh_library(
         out["animal"] = animals(catalog, display)
     if not cancelled():
         out["place"] = places(catalog, open_gazetteer(geo_dir))
+    if not cancelled():  # имя события — по месту: места изменились — события тоже
+        out["event"] = False
+        for shoot in catalog.shoots():
+            out["event"] |= refresh_shoot(catalog, shoot.id, display)
     return out
 
 

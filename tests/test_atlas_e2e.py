@@ -344,6 +344,9 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert any(lab.startswith(titles[0]) for lab in f["labels"]), f["labels"]
     assert r["focusOverlaps"]["shown"] == f["size"] and r["focusOverlaps"]["hits"] == 0
     assert r["steps"] == [0, 1, 2, 1], r["steps"]
+    # выбор: в панели сразу снимок (заглушка или готовый); сосед — чёткий без ожидания
+    assert r["instant"]["one"]["first"] in ("CANVAS", "IMG"), r["instant"]
+    assert r["instant"]["next"]["first"] == "IMG" and r["instant"]["next"]["ms"] < 100, r["instant"]
     assert r["timeOrder"] == {"order": "time", "sorted": True, "sections": 1, "url": True}, r[
         "timeOrder"
     ]

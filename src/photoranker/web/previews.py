@@ -8,9 +8,17 @@ CMYK и 16-битные PNG идут через общий декодер (photo
 
 Кэш — на диске, по содержимому файла (PhotoId) и размеру: повторное открытие съёмки
 ничего не пересчитывает, копия файла под другим именем берёт тот же кэш.
+
+Меньший размер, когда готов больший, уменьшается из него (JPEG 1920 px — миллисекунды, а
+исходник на 60 Мп и 30 МБ — четверть секунды на каждый размер, RAW и HEIC — секунды). У
+дорогих исходников (больше 15 Мп, не JPEG) первый запрос заодно ставит фоном основу
+BASE px: все следующие размеры кадра — из неё. Один кадр готовится одним потоком за раз.
 """
 
 import os
+import threading
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
@@ -22,6 +30,12 @@ from photoranker.imaging.sniff import Kind, kind_of
 PREVIEW_SIZES = (128, 256, 320, 640, 1280, 1920, 2560, 3840)
 """Размеры по длинной стороне. Запрос округляется вверх до ближайшего: так кэш не
 плодит десятки вариантов под каждое окно браузера."""
+
+BASE = 1920
+"""Основа дорогого исходника: из неё — все меньшие размеры."""
+EXPENSIVE_PIXELS = 4 * BASE * BASE
+"""Исходник больше (≈ 15 Мп) — дорогой: декодирование даже в 1/8 читает весь файл."""
+BASE_QUALITY = 95  # основа — источник других размеров: сжатие мягче
 
 _TRANSPOSE = {
     Orientation.MIRROR_HORIZONTAL: Image.Transpose.FLIP_LEFT_RIGHT,
@@ -46,6 +60,15 @@ def snap_size(requested: int) -> int:
     return PREVIEW_SIZES[-1]
 
 
+def derive_preview(larger: Path, max_side: int) -> Image.Image:
+    """Меньшее превью из готового большего (уже в каноническом кадре: ориентация учтена)."""
+    with Image.open(larger) as img:
+        img.draft("RGB", (max_side, max_side))
+        out = img.convert("RGB")
+    out.thumbnail((max_side, max_side), Image.Resampling.LANCZOS, reducing_gap=3.0)
+    return out
+
+
 def render_preview(source: Path, orientation: Orientation, max_side: int) -> Image.Image:
     """Превью в каноническом кадре, длинная сторона не больше max_side (не увеличивает)."""
     if kind_of(source) is not Kind.JPEG:  # HEIC, RAW, PNG — через канонический кадр
@@ -66,9 +89,42 @@ def render_preview(source: Path, orientation: Orientation, max_side: int) -> Ima
 
 
 class PreviewCache:
-    def __init__(self, root: Path, *, quality: int = 90) -> None:
+    def __init__(self, root: Path, *, quality: int = 90, background: bool = True) -> None:
         self.root = root
         self.quality = quality
+        # замки по кадру (живут, пока ими пользуются) и один поток основ фоном
+        self._locks: weakref.WeakValueDictionary[str, threading.Lock] = (
+            weakref.WeakValueDictionary()
+        )
+        self._locks_guard = threading.Lock()
+        self._bases: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(1, thread_name_prefix="preview-base") if background else None
+        )
+        self._pending: set[str] = set()
+
+    def _lock(self, photo: str) -> threading.Lock:
+        with self._locks_guard:
+            found = self._locks.get(photo)
+            if found is None:
+                found = threading.Lock()
+                self._locks[photo] = found
+            return found
+
+    @staticmethod
+    def expensive(record: PhotoRecord, source: Path) -> bool:
+        return (
+            record.stored_size.width * record.stored_size.height > EXPENSIVE_PIXELS
+            or kind_of(source) is not Kind.JPEG
+        )
+
+    def larger_cached(self, record: PhotoRecord, size: int) -> Path | None:
+        """Наименьшее готовое превью крупнее size."""
+        for bigger in PREVIEW_SIZES:
+            if bigger > size:
+                path = self.path_for(record, bigger)
+                if path.exists():
+                    return path
+        return None
 
     def path_for(self, record: PhotoRecord, size: int | str) -> Path:
         return self.root / record.id[:2] / f"{record.id}-{size}.jpg"
@@ -86,16 +142,56 @@ class PreviewCache:
         os.replace(tmp, target)
         return target
 
-    def get(self, record: PhotoRecord, source: Path, max_side: int) -> Path:
-        """Путь к готовому превью. Одновременная генерация одного превью двумя потоками
-        безопасна: каждый пишет во временный файл, переименование атомарно."""
+    def get(
+        self, record: PhotoRecord, source: Path, max_side: int, *, via_base: bool = False
+    ) -> Path:
+        """Путь к готовому превью: из кэша, из готового большего или из исходника. Запись —
+        во временный файл и атомарное переименование (и другим процессам безопасно).
+        via_base — у дорогого исходника сначала основа, затем из неё (фон: одно
+        декодирование исходника на все размеры; ответу на запрос это дольше)."""
         size = snap_size(max_side)
         target = self.path_for(record, size)
         if target.exists():
             return target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        image = render_preview(source, record.orientation, size)
-        tmp = target.with_name(f".{target.name}.{os.getpid()}.{id(image)}.tmp")
-        image.save(tmp, format="JPEG", quality=self.quality, subsampling=0)
-        os.replace(tmp, target)
+        with self._lock(record.id):
+            if target.exists():  # пока ждали — сделал другой поток
+                return target
+            larger = self.larger_cached(record, size)
+            if larger is None and via_base and size < BASE and self.expensive(record, source):
+                base = self.path_for(record, BASE)
+                self._save(render_preview(source, record.orientation, BASE), base, BASE_QUALITY)
+                larger = base
+            if larger is not None:
+                image = derive_preview(larger, size)
+            else:
+                image = render_preview(source, record.orientation, size)
+                if size < BASE and self.expensive(record, source):
+                    self._base_later(record, source)
+            self._save(image, target, BASE_QUALITY if size == BASE else self.quality)
         return target
+
+    def _save(self, image: Image.Image, target: Path, quality: int) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        image.save(tmp, format="JPEG", quality=quality, subsampling=0)
+        os.replace(tmp, target)
+
+    def _base_later(self, record: PhotoRecord, source: Path) -> None:
+        """Основа дорогого исходника — фоном (ответ на этот запрос её не ждёт)."""
+        if self._bases is None or record.id in self._pending:
+            return
+        self._pending.add(record.id)
+
+        def run() -> None:
+            try:
+                self.get(record, source, BASE)
+            except Exception:  # исходник пропал или испорчен — запрос кадра скажет сам
+                pass
+            finally:
+                self._pending.discard(record.id)
+
+        self._bases.submit(run)
+
+    def close(self) -> None:
+        if self._bases is not None:
+            self._bases.shutdown(wait=False, cancel_futures=True)

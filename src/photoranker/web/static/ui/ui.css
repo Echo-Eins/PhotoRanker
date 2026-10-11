@@ -542,6 +542,8 @@ table.devices tr.revoked td { color: var(--faint); }
 .atlas-results button { all: unset; display: block; padding: 6px 10px; cursor: pointer; width: 100%; box-sizing: border-box; }
 .atlas-results button:hover, .atlas-results button:focus-visible { background: rgba(90,169,255,.18); }
 .atlas-card { margin: 0 0 8px; } .atlas-card img { width: 100%; border-radius: 6px; background: #000; }
+.atlas-card canvas { width: 100%; height: auto; border-radius: 6px; display: block; }
+.atlas-card.loading canvas { filter: saturate(.85); }
 .atlas-selection .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .atlas-selection .buttons button { background: transparent; color: inherit; border: 1px solid #2d333b; border-radius: 6px; padding: 3px 8px; cursor: pointer; font: inherit; }
 .dec.best, .dec.keep { color: #3fb950; } .dec.review { color: #d29922; } .dec.reject { color: #f85149; } .dec.duplicate { color: #8b949e; }

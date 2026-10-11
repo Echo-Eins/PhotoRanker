@@ -389,6 +389,11 @@ class Library:
         self.display = display
         self._catalog = Catalog(catalog_path)  # заодно миграции
         self._lock = threading.RLock()
+        # чтение для превью и миниатюр — своим соединением потока: замок общего соединения
+        # держат сводки съёмки (решения и результаты 20 000 кадров), а превью ждать не должно
+        self._local = threading.local()
+        self._readers: list[Catalog] = []
+        self._readers_lock = threading.Lock()
         self._fp = {role: display.fingerprint(role) for role in DISPLAY_ROLES}
         # серий может не быть в конвейере (нет эмбеддера) — тогда страница группирует по паузам
         self._series_fp = display.fingerprint("series") if display.has("series") else None
@@ -401,6 +406,19 @@ class Library:
     def close(self) -> None:
         with self._lock:
             self._catalog.close()
+        with self._readers_lock:
+            for reader in self._readers:
+                reader.close()
+            self._readers.clear()
+
+    def _reader(self) -> Catalog:
+        found: Catalog | None = getattr(self._local, "catalog", None)
+        if found is None:
+            found = Catalog(self.catalog_path, readonly=True)
+            self._local.catalog = found
+            with self._readers_lock:
+                self._readers.append(found)
+        return found
 
     # -- съёмки --
 
@@ -788,9 +806,9 @@ class Library:
     def source(self, photo_id: str) -> tuple[PhotoRecord, Path]:
         """Запись и существующий файл фотографии — из любой съёмки, где она есть."""
         pid = PhotoId(photo_id)
-        with self._lock:
-            record = self._catalog.photo(pid)
-            paths = self._catalog.paths_of(pid)
+        reader = self._reader()
+        record = reader.photo(pid)
+        paths = reader.paths_of(pid)
         if record is None:
             raise NotFound("нет такой фотографии")
         for path in paths:

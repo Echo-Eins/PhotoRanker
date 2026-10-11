@@ -3,8 +3,9 @@
 
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from photoranker.domain.photo import ImageFormat
 from photoranker.server.api import services
@@ -28,6 +29,21 @@ def preview(
     return FileResponse(
         s.previews.get(record, source, max), media_type="image/jpeg", headers=FOREVER
     )
+
+
+class WarmIn(BaseModel):
+    ids: list[str] = Field(max_length=2000)
+    sizes: list[int] = Field(default_factory=lambda: [640], min_length=1, max_length=3)
+
+
+@router.post("/warm", status_code=202)
+def warm(body: WarmIn, request: Request) -> dict[str, int]:
+    """Подготовить превью этих кадров фоном (по порядку; прежний такой запрос отменяется):
+    группа, в которую вошли, соседи выбранного — к щелчку они уже готовы."""
+    if any(not 16 <= s <= PREVIEW_SIZES[-1] for s in body.sizes):
+        raise HTTPException(400, f"размер — от 16 до {PREVIEW_SIZES[-1]}")
+    warmer = services(request).warmer
+    return {"queued": warmer.submit(body.ids, body.sizes) if warmer is not None else 0}
 
 
 @router.get("/{photo_id}/original")

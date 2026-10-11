@@ -7,6 +7,7 @@ import { Flat2D } from './flat2d.js';
 import { Graph2D, loadPageTexture } from './graph2d.js';
 import { focusLayout, graphLayout, ORDERS } from './graphlayout.js';
 import { chooseScope, existingScope, normalizeScope, scopeOptions, scopeTitle } from './scope.js';
+import { image, placeholder, prefetch, previewUrl, readyImage, warmServer } from './prefetch.js';
 import { showGraph } from './graph.js';
 import { Labels } from './labels.js';
 import { Minimap } from './minimap.js';
@@ -161,6 +162,7 @@ export async function renderAtlas(view, hash) {
   let quality = null;
   let store = null; // страницы миниатюр рисовальщика (PageStore)
   let hovered = -1; // кадр под курсором (его рёбра видны)
+  let hoverPrefetch = null;
   let edgesTimer = null;
   // средние цвета миниатюр (режим «снимок») — по страницам; уменьшенных для этого хватает
   const applyTones = () => {
@@ -294,6 +296,8 @@ export async function renderAtlas(view, hash) {
           renderer.setLayout(L, true);
           minimap.rebuild();
           labels?.schedule();
+          // вид группы: сервер готовит превью её кадров по порядку (к щелчку — готовы)
+          if (L.mode === 'focus' && L.sequence.length) warmServer(L.sequence.slice(0, 600).map((j) => model.ids[j]));
         } finally {
           resolve();
         }
@@ -468,7 +472,7 @@ export async function renderAtlas(view, hash) {
       const i = sel[0];
       const d = model.decisionNames[model.decision[i]];
       box.innerHTML = `
-        <figure class="atlas-card"><img alt="" src="/api/v1/photos/${model.ids[i]}/preview?max=640"></figure>
+        <figure class="atlas-card"></figure>
         <p><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b> ${model.rating[i] > 0 ? '★'.repeat(model.rating[i]) : ''}
            ${Number.isFinite(model.t[i]) ? `<span class="muted">${new Date(model.t[i] * 1000).toLocaleString('ru-RU', { timeZone: 'UTC' })}</span>` : ''}</p>
         ${model.findings[i].length ? `<p class="warn">${model.findings[i].map(escapeHtml).join(', ')}</p>` : ''}
@@ -489,6 +493,7 @@ export async function renderAtlas(view, hash) {
       const groupsShown = model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length;
       box.innerHTML = `<p class="muted">${model.n} кадров · групп ${groupsShown}. Колесо — масштаб к курсору, перетаскивание — сдвиг; щелчок — выбрать, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо; / — поиск.</p>`;
     }
+    if (sel.length === 1) showCard(box.querySelector('.atlas-card'), sel[0]);
     box.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => decide({ choice: b.dataset.dec })));
     box.querySelector('[data-open]')?.addEventListener('click', () => openPhoto(sel[0]));
     box.querySelector('[data-graph]')?.addEventListener('click', () => toggleGraph(true));
@@ -496,6 +501,36 @@ export async function renderAtlas(view, hash) {
     box.querySelector('[data-clear]')?.addEventListener('click', () => model.select([]));
     box.querySelector('[data-up]')?.addEventListener('click', () => { model.up(); relayoutSoon(0).then(() => frameAll()); });
     box.querySelector('[data-act-tour]')?.addEventListener('click', () => startTour());
+  }
+
+  /** Снимок выбранного: раскодированный заранее — сразу; иначе сразу то, что уже есть на
+   * странице (превью графа, клетка атласа), и чёткое превью — на его место, как придёт. */
+  function showCard(fig, i) {
+    const url = previewUrl(model.ids[i], 640);
+    const ready = readyImage(url);
+    if (ready) { fig.replaceChildren(ready.cloneNode()); return; }
+    const ph = placeholder(renderer, model, i, Math.max(160, fig.clientWidth || 320) * (window.devicePixelRatio || 1), 640);
+    if (ph) fig.replaceChildren(ph);
+    fig.classList.add('loading');
+    image(url).ready.then((img) => {
+      if (!fig.isConnected) return;
+      fig.classList.remove('loading');
+      fig.replaceChildren(img.cloneNode());
+    });
+  }
+
+  /** Соседи выбранного по порядку группы — в память страницы; сервер готовит остальные
+   * кадры группы от этого места. */
+  function prefetchAround() {
+    const sel = model.selectedIndices();
+    const seq = renderer?.layout?.sequence;
+    if (sel.length !== 1 || !seq?.length) return;
+    const k = seq.indexOf(sel[0]);
+    if (k < 0) return;
+    const near = [];
+    for (const d of [1, -1, 2, 3, -2, 4, 5, -3]) if (seq[k + d] !== undefined) near.push(seq[k + d]);
+    prefetch(near.map((j) => previewUrl(model.ids[j], 640)));
+    warmServer([...seq.slice(k), ...seq.slice(0, k)].slice(0, 600).map((j) => model.ids[j]));
   }
 
   async function toggleGraph(show = $('.atlas-graph-panel').hidden) {
@@ -673,6 +708,9 @@ export async function renderAtlas(view, hash) {
       if (i === hovered) return; // тот же кадр — карточку не перерисовывать (и превью не просить)
       setHovered(i);
       const d = model.decisionNames[model.decision[i]];
+      // задержался на кадре — его снимок для панели загружается заранее (щелчок — сразу)
+      clearTimeout(hoverPrefetch);
+      hoverPrefetch = setTimeout(() => { if (hovered === i) prefetch([previewUrl(model.ids[i], 640)]); }, 140);
       hover.innerHTML = `<img alt="" src="/api/v1/photos/${model.ids[i]}/preview?max=320"><div><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b>${model.findings[i][0] ? ` · <span class="warn">${escapeHtml(model.findings[i][0])}</span>` : ''}</div>`;
     });
   });
@@ -694,7 +732,7 @@ export async function renderAtlas(view, hash) {
 
   // ---- события модели ----
   // события модели до создания рисовальщика (начальный фильтр из адреса) — ему ещё нечего обновлять
-  offs.push(model.on('selection', () => { renderer?.refreshState(); renderSelection(); updateEdges(); if (!$('.atlas-graph-panel').hidden) toggleGraph(true); }));
+  offs.push(model.on('selection', () => { renderer?.refreshState(); renderSelection(); prefetchAround(); updateEdges(); if (!$('.atlas-graph-panel').hidden) toggleGraph(true); }));
   offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); renderer.refreshEdges(); minimap.rebuild(); syncUrlSoon(); relayoutSoon(); }));
   offs.push(model.on('edges', () => renderer?.refreshEdges()));
   offs.push(model.on('colors', () => { renderLegend(); if (!renderer) return; renderer.refreshColors(); minimap.rebuild(); }));
@@ -816,6 +854,7 @@ export async function renderAtlas(view, hash) {
       clearInterval(flyTimer);
       clearTimeout(edgesTimer);
       clearTimeout(urlTimer); // ушли из Атласа — его адрес не записывать поверх нового
+      clearTimeout(hoverPrefetch);
       window.removeEventListener('keyup', keyup);
       tour.stop();
       offs.forEach((f) => f());

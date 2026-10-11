@@ -65,6 +65,8 @@ export const api = {
   collectGarbage: () => request('POST', '/api/v1/gc'),
   cancelJob: (id) => request('POST', `/api/v1/jobs/${id}/cancel`),
   previewUrl: (photoId, max) => `/api/v1/photos/${photoId}/preview?max=${max}`,
+  /** Подготовить превью кадров фоном (по порядку; прежний такой запрос отменяется). */
+  warmPreviews: (ids, sizes) => request('POST', '/api/v1/photos/warm', { ids, sizes }),
   originalUrl: (photoId) => `/api/v1/photos/${photoId}/original`,
   heatmapUrl: (photoId, version, measure = 'log_ratio') =>
     `/api/v1/photos/${photoId}/heatmap.png?measure=${measure}&v=${enc(version ?? '')}`,

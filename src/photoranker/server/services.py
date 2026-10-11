@@ -22,6 +22,7 @@ from photoranker.server.regroup import people_enabled
 from photoranker.server.tasks import handlers
 from photoranker.server.tls import Certificate, ensure_certificate
 from photoranker.server.uploads import Uploads
+from photoranker.server.warm import PreviewWarmer
 from photoranker.web.library import Library
 from photoranker.web.previews import PreviewCache, default_cache_dir
 
@@ -43,6 +44,7 @@ class Services:
     sandbox: Sandbox
     atlas: AtlasService
     setup_override: Callable[[], AnalysisSetup] | None = None
+    warmer: PreviewWarmer | None = None
     started_at: float = field(default_factory=time.time)
 
     def setup(self) -> AnalysisSetup:
@@ -54,6 +56,9 @@ class Services:
         """Остановить в обратном порядке: задания (текущий кадр дописывается), наблюдатель,
         каталог."""
         self.atlas.stop()
+        if self.warmer is not None:
+            self.warmer.close()
+        self.previews.close()
         self.runner.stop()
         self.watcher.stop()
         self.sandbox.close()
@@ -168,6 +173,7 @@ def start(
             jobs.submit(catalog, JobKind.ATLAS, None, {})
             runner.wake()
 
+    services.warmer = PreviewWarmer(services.previews, library.source)
     watcher.on_change = lambda _shoot, _revision: atlas.mark_dirty()
     watcher.start()
     atlas.start(db.catalog, shown, photo_source(library), events.publish, atlas_job)

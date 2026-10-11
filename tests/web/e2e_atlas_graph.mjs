@@ -162,6 +162,23 @@ try {
     await press(key, key, vk);
     out.steps.push(await evaluate(seqAt));
   }
+  // выбор: снимок в панели — сразу (заглушка из того, что уже есть, или готовый); сосед по
+  // порядку загружен заранее — чёткий без ожидания
+  out.instant = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const a = window.__atlas; const m = a.model; const L = a.layout();
+    const sharp = () => { const img = document.querySelector('.atlas-card img'); return Boolean(img && img.complete && img.naturalWidth > 0); };
+    const pick = async (i) => {
+      const t0 = performance.now(); m.select([i]);
+      const first = document.querySelector('.atlas-card')?.firstElementChild?.tagName ?? null;
+      while (!sharp() && performance.now() - t0 < 8000) await sleep(5);
+      return { first, ms: Math.round(performance.now() - t0) };
+    };
+    const one = await pick(L.sequence[0]);
+    await sleep(1500); // соседи — в память страницы
+    const next = await pick(L.sequence[1]);
+    return { one, next };
+  })()`);
   // порядок «по времени»: последовательность — по времени съёмки, адрес помнит порядок
   out.timeOrder = await evaluate(`(async () => {
     const s = document.querySelector('[data-order]'); s.value = 'time'; s.dispatchEvent(new Event('change'));

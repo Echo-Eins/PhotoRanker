@@ -156,7 +156,7 @@ def test_manifest_passes_schema_and_tells_the_answer(env: Env) -> None:
     (group,) = [g for g in m["groups"] if g["id"] == one["series"]["id"]]
     assert group["name"] == "12:00 · 2 кадра" and group["name_source"] == "auto"
     assert group["cover"] == one["photo_id"] and group["stats"] == {
-        "best": 1, "keep": 1, "review": 0, "reject": 0,
+        "best": 1, "keep": 1, "review": 0, "reject": 0, "duplicate": 0,
     }  # fmt: skip
     assert group["time"] == {"first": "2026-10-07T12:00:00", "last": "2026-10-07T12:00:01"}
     # данные кадра

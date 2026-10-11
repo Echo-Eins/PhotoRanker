@@ -167,7 +167,7 @@ const HALO_VERTEX = /* glsl */ `
   void main() {
     vec4 mv = modelViewMatrix * vec4(aCentre.xyz, 1.0);
     gl_Position = projectionMatrix * mv;
-    gl_PointSize = clamp(uPx * aCentre.w * 2.6 / max(-mv.z, 1.0), 0.0, 900.0);
+    gl_PointSize = clamp(uPx * aCentre.w * 2.6 / max(-mv.z, 1.0), 0.0, 360.0); // крупнее — белая пелена
     vColor = aColor; vStrength = aStrength;
   }`;
 
@@ -207,6 +207,26 @@ export class Scene3D {
     this.controls.screenSpacePanning = true;
     this.controls.maxDistance = 900;
     this.controls.addEventListener('change', () => this.invalidate());
+    // у точки вращения шаги колеса OrbitControls бесконечно мельчают — приближение «вязнет»;
+    // ближе 6 единиц колесо ведёт вперёд и камеру, и точку вращения — по лучу под курсором
+    this.canvas.addEventListener('wheel', (e) => {
+      if (e.deltaY >= 0) return;
+      const dist = this.camera.position.distanceTo(this.controls.target);
+      if (dist > 6) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const r = this.canvas.getBoundingClientRect();
+      const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(ndc, this.camera);
+      const unit = e.deltaMode === 1 ? 33 : 1;
+      const step = Math.max(0.5, dist * 0.3) * Math.min(3, (-e.deltaY * unit) / 100);
+      const d = ray.ray.direction.clone().multiplyScalar(step);
+      this.camera.position.add(d);
+      this.controls.target.add(d);
+      this.controls.update();
+      this.invalidate();
+    }, { capture: true, passive: false });
     this.morph = { value: 1 };
     this.common = {
       uMorph: this.morph,
@@ -542,7 +562,9 @@ export class Scene3D {
       let bestShare = 0;
       for (const i of grp.members) { if (m.visible[i]) visible++; if (m.decision[i] === best) bestShare++; }
       const on = showKinds.has(grp.kind) && visible > 0 && (!focus || grp.members.some((i) => m.visible[i]));
-      strength[k] = on ? 0.06 + 0.14 * (bestShare / Math.max(1, grp.members.length)) : 0;
+      // группа на пол-библиотеки (событие дня) — не ореол, а засветка всего пространства
+      const huge = grp.members.length > 0.3 * m.n;
+      strength[k] = on && !huge ? 0.025 + 0.05 * (bestShare / Math.max(1, grp.members.length)) : 0;
       color.set(toLinear(PALETTE_GROUP(k)), k * 3);
     }
     for (const name of ['aCentre', 'aColor', 'aStrength', 'position']) g.attributes[name].needsUpdate = true;

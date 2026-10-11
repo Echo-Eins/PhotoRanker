@@ -1,0 +1,145 @@
+"""Задания сервера в каталоге: очередь, отмена, падение, остановка и продолжение после
+перезапуска (docs/SERVER.md, раздел 5)."""
+
+import threading
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from photoranker.server import jobs
+from photoranker.server.db import Database
+from photoranker.server.jobs import JobContext, JobKind, JobRunner, JobState
+
+
+@pytest.fixture
+def db(tmp_path: Path) -> Iterator[Database]:
+    database = Database(tmp_path / "catalog.db").open()
+    yield database
+    database.close()
+
+
+def wait_for(predicate: Any, timeout: float = 10.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("не дождались")
+        time.sleep(0.02)
+
+
+def state(db: Database, job_id: int) -> JobState:
+    job = jobs.get(db.catalog(), job_id)
+    assert job is not None
+    return job.state
+
+
+def test_submit_reuses_an_active_job(db: Database) -> None:
+    c = db.catalog()
+    a = jobs.submit(c, JobKind.GC, None)
+    assert jobs.submit(c, JobKind.GC, None).id == a.id  # тот же вид, та же съёмка — то же задание
+    e1 = jobs.submit(c, JobKind.EXPORT, None, {"dest": "/a"})
+    e2 = jobs.submit(c, JobKind.EXPORT, None, {"dest": "/b"})
+    assert e1.id != e2.id  # экспорты разные по смыслу — не склеиваются
+    assert [j.id for j in jobs.recent(c)] == [e2.id, e1.id, a.id]
+
+
+def test_runner_runs_reports_and_finishes(db: Database) -> None:
+    seen: list[tuple[JobState, int]] = []
+
+    def work(ctx: JobContext) -> dict[str, Any]:
+        for i in range(3):
+            ctx.progress(i + 1, 3)
+        ctx.say("готово")
+        return {"n": 3}
+
+    runner = JobRunner(db, {JobKind.GC: work}, notify=lambda j: seen.append((j.state, j.done)))
+    job = jobs.submit(db.catalog(), JobKind.GC, None)
+    runner.start()
+    wait_for(lambda: state(db, job.id) is JobState.DONE)
+    runner.stop()
+    final = jobs.get(db.catalog(), job.id)
+    assert final is not None and final.result == {"n": 3} and final.message == "готово"
+    assert final.done == 3 and seen[0][0] is JobState.RUNNING and seen[-1][0] is JobState.DONE
+
+
+def test_cancel_queued_and_running(db: Database) -> None:
+    started = threading.Event()
+
+    def slow(ctx: JobContext) -> dict[str, Any]:
+        started.set()
+        while True:
+            ctx.check()
+            time.sleep(0.01)
+
+    c = db.catalog()
+    running = jobs.submit(c, JobKind.ANALYZE, None)
+    queued = jobs.submit(c, JobKind.GC, None)
+    assert jobs.request_cancel(c, queued.id).state is JobState.CANCELLED  # в очереди — сразу
+    runner = JobRunner(db, {JobKind.ANALYZE: slow, JobKind.GC: slow})
+    runner.start()
+    assert started.wait(5)
+    assert jobs.request_cancel(c, running.id).cancel_requested
+    wait_for(lambda: state(db, running.id) is JobState.CANCELLED)
+    runner.stop()
+    ingest = jobs.submit(c, JobKind.INGEST, None, {"path": "/x"})
+    with pytest.raises(ValueError, match="импорт"):
+        jobs.request_cancel(c, ingest.id)
+
+
+def test_failure_is_recorded(db: Database) -> None:
+    def boom(ctx: JobContext) -> dict[str, Any]:
+        raise RuntimeError("модели не загрузились")
+
+    job = jobs.submit(db.catalog(), JobKind.ANALYZE, None)
+    runner = JobRunner(db, {JobKind.ANALYZE: boom}).start()
+    wait_for(lambda: state(db, job.id) is JobState.FAILED)
+    runner.stop()
+    final = jobs.get(db.catalog(), job.id)
+    assert final is not None and final.error == "модели не загрузились"
+
+
+def test_stopped_server_resumes_the_job(db: Database) -> None:
+    """Остановка сервера посреди задания — не отмена: при следующем запуске задание снова в
+    очереди и доделывается. Обработанное в первом запуске второй раз не делается."""
+    done: list[int] = []
+    started = threading.Event()
+
+    def resumable(ctx: JobContext) -> dict[str, Any]:
+        for i in range(100):
+            if i in done:
+                continue  # как анализ: посчитанное лежит в каталоге
+            ctx.check()
+            done.append(i)
+            if i == 10:
+                started.set()
+            time.sleep(0.005)
+        return {"done": len(done)}
+
+    job = jobs.submit(db.catalog(), JobKind.ANALYZE, None)
+    first = JobRunner(db, {JobKind.ANALYZE: resumable}).start()
+    assert started.wait(5)
+    first.stop()
+    assert state(db, job.id) is JobState.RUNNING  # как после падения посреди работы
+    second = JobRunner(db, {JobKind.ANALYZE: resumable}).start()
+    wait_for(lambda: state(db, job.id) is JobState.DONE)
+    second.stop()
+    assert sorted(done) == list(range(100)) and len(done) == 100
+
+
+def test_cancel_requested_before_a_crash_stays_cancelled(db: Database) -> None:
+    c = db.catalog()
+    job = jobs.submit(c, JobKind.ANALYZE, None)
+    with c.transaction() as conn:
+        conn.execute(
+            "UPDATE jobs SET state = 'running', cancel_requested = 1 WHERE id = ?", (job.id,)
+        )
+    assert jobs.recover(c) == [] and state(db, job.id) is JobState.CANCELLED
+
+
+def test_unknown_kind_fails_cleanly(db: Database) -> None:
+    job = jobs.submit(db.catalog(), JobKind.EXPORT, None)
+    runner = JobRunner(db, {}).start()
+    wait_for(lambda: state(db, job.id) is JobState.FAILED)
+    runner.stop()

@@ -150,7 +150,8 @@ def test_manifest_passes_schema_and_tells_the_answer(env: Env) -> None:
     # серия — группа со стабильным id; состав — в photos[].groups
     assert one["series"]["id"] == two["series"]["id"] and one["series"]["id"] in one["groups"]
     kinds = {g["id"]: g["kind"] for g in m["groups"]}
-    assert sorted(kinds[g] for g in one["groups"]) == ["event", "series"]  # серия в событии
+    # серия в событии; решение — тоже группа
+    assert sorted(kinds[g] for g in one["groups"]) == ["decision", "event", "series"]
     assert (one["series"]["position"], two["series"]["position"]) == (1, 2)
     assert one["series"]["best"] == [one["photo_id"]]
     (group,) = [g for g in m["groups"] if g["id"] == one["series"]["id"]]
@@ -415,3 +416,58 @@ def test_uploaded_shoot_files_by_device(tmp_path: Path) -> None:
         rows = list(csv.DictReader(io.StringIO(table.decode("utf-8-sig"))))
         row = next(r for r in rows if r["photo_id"] == h(one))
         assert (row["client_path"], row["raw_path"]) == ("DCIM/IMG_1.JPG", "DCIM/IMG_1.CR2")
+
+
+def test_decision_and_finding_groups_and_albums(env: Env) -> None:
+    m = env.manifest()
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for g in m["groups"]:
+        by_kind.setdefault(g["kind"], []).append(g)
+    assert len(by_kind["decision"]) == 5 and len(by_kind["finding"]) == 12  # набор постоянный
+    best = next(g for g in by_kind["decision"] if g["name"] == "Лучшие")
+    assert best["size"] == m["summary"]["best"] == 3
+    assert next(g for g in by_kind["decision"] if g["name"] == "Брак")["size"] == 0
+    assert (
+        best["id"]
+        == env.manifest()["groups"][[g["id"] for g in m["groups"]].index(best["id"])]["id"]
+    )
+    p = env.by_path(m)
+    assert best["id"] in p["a/1.jpg"]["groups"] and best["id"] not in p["a/2.jpg"]["groups"]
+
+    # умный альбом: лучшие кадры этой съёмки — и он меняется вместе с решениями
+    bad = env.client.post(
+        "/api/v1/groups", json={"kind": "album", "name": "Альбом", "rule": "человек:"}, headers=H
+    )
+    assert bad.status_code == 400 and "запрос" in bad.json()["error"]
+    r = env.client.post(
+        "/api/v1/groups",
+        json={"kind": "album", "name": "Лучшие кадры", "rule": "решение:лучший и съёмка:Съёмка"},
+        headers=H,
+    )
+    assert r.status_code == 200
+    album_id = r.json()["group"]["id"]
+    assert album_id.startswith("alb_")
+    m = env.manifest()
+    (album,) = [g for g in m["groups"] if g["kind"] == "album"]
+    assert album["rule"] == "решение:лучший и съёмка:Съёмка" and album["size"] == 3
+    assert "library_size" not in album
+    full = env.client.get(f"/api/v1/groups/{album_id}").json()["group"]
+    assert full["size"] == 3 and sorted(full["photos"]) == sorted(
+        x["photo_id"] for x in m["photos"] if x["decision"]["value"] == "best"
+    )
+    env.client.put(
+        f"/api/v1/shoots/{env.shoot}/decisions",
+        json={"items": [{"photo_id": p["b/3.jpg"]["photo_id"], "choice": "reject"}]},
+        headers=H,
+    )
+    (album,) = [g for g in env.manifest()["groups"] if g["kind"] == "album"]
+    assert album["size"] == 2
+    r = env.client.patch(f"/api/v1/groups/{album_id}", json={"rule": "решение:брак"}, headers=H)
+    assert r.status_code == 200
+    (album,) = [g for g in env.manifest()["groups"] if g["kind"] == "album"]
+    assert album["size"] == 1 and album["rule"] == "решение:брак"
+    # проверка запроса
+    q = env.client.get("/api/v1/query", params={"q": "рейтинг>=4 и не решение:брак"}).json()
+    assert q["ok"] and q["count"] == 2
+    q = env.client.get("/api/v1/query", params={"q": "рейтинг>=4 и"}).json()
+    assert not q["ok"] and "оборван" in q["error"] and q["position"] == 12

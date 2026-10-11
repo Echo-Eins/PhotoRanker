@@ -43,6 +43,7 @@ from photoranker.domain.subjects import Face, Faces, SubjectCategory, Subjects, 
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
 from photoranker.server.groups import Group, GroupKind, groups, library_groups_for
+from photoranker.server.query import PhotoFacts, QueryError, parse
 from photoranker.server.regroup import refresh_shoot
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import decode
@@ -316,6 +317,7 @@ def build(
     requester: Requester,
     server: Mapping[str, Any],
     since: int | None = None,
+    facts_out: dict[PhotoId, PhotoFacts] | None = None,
 ) -> dict[str, Any]:
     """shoot — после refresh: группы приведены к сериям, ревизия свежая."""
     revision = shoot.revision
@@ -363,6 +365,25 @@ def build(
         for pid in g.members:
             if pid in records:
                 member_of.setdefault(pid, []).append(g)
+    # выводимые группы: решения и находки (набор постоянный, пустая — размер 0) и альбомы —
+    # по фактам кадров этой съёмки
+    derived = derived_groups(shoot, order, final, votes)
+    for g in derived:
+        for pid in g.members:
+            member_of.setdefault(pid, []).append(g)
+    facts = {
+        pid: photo_facts(pid, shoot, records[pid], final[pid], user.get(pid), votes[pid],
+                         keywords.get(pid, ()), member_of.get(pid, []))
+        for pid in order
+    }  # fmt: skip
+    if facts_out is not None:  # для альбомов по всей библиотеке
+        facts_out.update(facts)
+    albums = album_groups(catalog, order, facts)
+    for g in albums:
+        for pid in g.members:
+            member_of.setdefault(pid, []).append(g)
+    derived += albums
+    all_groups = all_groups + derived
 
     revisions: dict[tuple[str, str], int] = {
         (c.entity, c.entity_id): c.revision for c in catalog.changes(shoot.id)
@@ -386,7 +407,11 @@ def build(
             if c.entity == "group" and c.deleted and c.entity_id not in {g.id for g in all_groups}
         )
         selected = [p for p in order if p in photo_ids]
-        shown_groups = [g for g in all_groups if g.id in group_ids]
+        # выводимые группы зависят от решений и находок кадров: в разнице — если изменился
+        # хоть один кадр; без изменений разница пустая (на ней держится опрос клиентов)
+        shown_groups = [
+            g for g in all_groups if g.id in group_ids or (g in derived and bool(photo_ids))
+        ]
     else:
         removed_photos, removed_groups = [], []
         selected = order
@@ -555,7 +580,7 @@ def _photo(
     c = rec.capture
     v = vote.verdict
     u = user if user is not None and not user.is_default else None
-    rating = -1 if value == "reject" else (u.rating if u and u.rating else SYSTEM_RATING[value])
+    rating = final_rating(value, u)
     rel = min(loc.rel_path for loc in locs)
     stored = rel.rsplit("/", 1)[-1]
     source = "raw_preview" if shoot.kind is ShootKind.UPLOAD and stored != pid else "file"
@@ -688,6 +713,134 @@ def _photo(
     }
 
 
+DECISION_GROUPS = {
+    "best": "Лучшие",
+    "keep": "Оставить",
+    "review": "На проверку",
+    "reject": "Брак",
+    "duplicate": "Дубликаты",
+}
+FINDING_GROUPS = {
+    FindingCode.FOCUS_MISSED: "Фокус мимо",
+    FindingCode.SOFT_OVERALL: "Мягкие кадры",
+    FindingCode.CAMERA_SHAKE: "Шевелёнка",
+    FindingCode.SUBJECT_MOTION: "Смаз объекта",
+    FindingCode.EYES_CLOSED: "Закрытые глаза",
+    FindingCode.EYES_HALF_CLOSED: "Полузакрытые глаза",
+    FindingCode.HIGHLIGHTS_CLIPPED: "Выбитые света",
+    FindingCode.SHADOWS_CRUSHED: "Проваленные тени",
+    FindingCode.SUBJECT_UNDEREXPOSED: "Недодержка",
+    FindingCode.SUBJECT_OVEREXPOSED: "Пересвет",
+    FindingCode.SUBJECT_CUT: "Срезанные лица",
+    FindingCode.CUT_AT_JOINT: "Край по суставу",
+}
+
+
+def _derived_id(prefix: str, shoot: Shoot, key: str) -> str:
+    import hashlib
+
+    return f"{prefix}_{hashlib.sha256(f'{shoot.id}|{key}'.encode()).hexdigest()[:16]}"
+
+
+def final_rating(value: str, user: Decision | None) -> int:
+    """Итоговые звёзды: у брака −1, иначе звёзды пользователя, без них — системы."""
+    if value == "reject":
+        return -1
+    return user.rating if user is not None and user.rating else SYSTEM_RATING[value]
+
+
+def derived_groups(
+    shoot: Shoot,
+    order: Sequence[PhotoId],
+    final: Mapping[PhotoId, str],
+    votes: Mapping[PhotoId, SystemVote],
+) -> list[Group]:
+    """Решения и находки как группы съёмки: id детерминирован (съёмка + значение), набор
+    постоянный — группа без кадров есть с размером 0, а не исчезает."""
+    out = [
+        Group(
+            _derived_id("dec", shoot, value),
+            shoot.id,
+            GroupKind.DECISION,
+            name,
+            "auto",
+            None,
+            tuple(p for p in order if final[p] == value),
+            {"value": value},
+        )
+        for value, name in DECISION_GROUPS.items()
+    ]
+    for code, name in FINDING_GROUPS.items():
+        members = tuple(
+            p
+            for p in order
+            if (v := votes[p].verdict) is not None
+            and any(f.code is code and effect(f, v) != "info" for f in v.findings)
+        )
+        out.append(
+            Group(
+                _derived_id("fnd", shoot, code.value),
+                shoot.id,
+                GroupKind.FINDING,
+                name,
+                "auto",
+                None,
+                members,
+                {"code": code.value},
+            )
+        )
+    return out
+
+
+def photo_facts(
+    pid: PhotoId,
+    shoot: Shoot,
+    rec: PhotoRecord,
+    value: str,
+    user: Decision | None,
+    vote: SystemVote,
+    keywords: Iterable[str],
+    member_of: Sequence[Group],
+) -> PhotoFacts:
+    u = user if user is not None and not user.is_default else None
+    v = vote.verdict
+    by_kind: dict[str, list[tuple[str, str]]] = {}
+    for g in member_of:
+        by_kind.setdefault(g.kind.value, []).append((g.id, g.name))
+    t = rec.capture.captured_at
+    return PhotoFacts(
+        pid,
+        shoot.name,
+        value,
+        final_rating(value, u),
+        u.color.value if u and u.color else None,
+        () if v is None else tuple(f.code.value for f in v.findings if effect(f, v) != "info"),
+        None if t is None else t.date(),
+        camera_text(rec.capture) or None,
+        rec.capture.lens,
+        tuple(keywords),
+        {k: tuple(items) for k, items in by_kind.items()},
+    )
+
+
+def album_groups(
+    catalog: Catalog, order: Sequence[PhotoId], facts: Mapping[PhotoId, PhotoFacts]
+) -> list[Group]:
+    """Умные альбомы библиотеки с составом по этой съёмке. Альбом с испорченным запросом
+    (сохранён до изменения языка) — пустой, а не ошибка манифеста."""
+    from dataclasses import replace as _replace
+
+    out = []
+    for album in groups(catalog, None, GroupKind.ALBUM):
+        try:
+            predicate = parse(str(album.extra.get("rule", "")))
+        except QueryError:
+            out.append(_replace(album, members=()))
+            continue
+        out.append(_replace(album, members=tuple(p for p in order if predicate(facts[p]))))
+    return out
+
+
 def _persons(catalog: Catalog, photos: Sequence[str]) -> dict[tuple[str, int], str]:
     """(кадр, номер лица) → человек; пусто, если узнавание выключено."""
     out: dict[tuple[str, int], str] = {}
@@ -799,7 +952,11 @@ def _group(
         "name_source": g.name_source,
         "parent": g.parent,
         "size": len(members),
-        **({"library_size": len(g.members)} if g.shoot_id is None else {}),
+        **(
+            {"library_size": len(g.members)}
+            if g.shoot_id is None and g.kind is not GroupKind.ALBUM
+            else {}
+        ),
         "cover": cover,
         "time": {
             "first": _iso(min(times, key=clock)) if times else None,
@@ -812,7 +969,7 @@ def _group(
         "geo": {k: g.extra[k] for k in ("lat", "lon", "radius_m")}
         if g.kind is GroupKind.PLACE and "lat" in g.extra
         else None,
-        "rule": None,
+        "rule": g.extra.get("rule") if g.kind is GroupKind.ALBUM else None,
         "ui_path": f"/#/s/{shoot.id}/p/{cover}" if cover else f"/#/s/{shoot.id}",
     }
 

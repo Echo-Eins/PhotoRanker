@@ -11,8 +11,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from photoranker.domain.photo import ShootId
+from photoranker.server import albums, jobs
 from photoranker.server import groups as G
-from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
 from photoranker.server.groups import EditError, Group, GroupKind
@@ -67,20 +67,48 @@ def list_groups(
 
 @router.get("/groups/{group_id}")
 def get_group(group_id: str, request: Request) -> dict[str, Any]:
-    return {"group": group_json(_group(request, group_id))}
+    """Группа и её кадры; у альбома состав вычисляется по всей библиотеке."""
+    g = _group(request, group_id)
+    out = group_json(g)
+    if g.kind is GroupKind.ALBUM:
+        s = services(request)
+        photos = albums.evaluate(s.db.catalog(), s.library.display, str(g.extra.get("rule", "")))
+        out |= {"photos": photos, "size": len(photos), "rule": g.extra.get("rule")}
+    return {"group": out}
+
+
+@router.get("/query")
+def check_query(request: Request, q: str) -> dict[str, Any]:
+    """Проверить запрос альбома: ошибка с местом или число найденных кадров библиотеки."""
+    from photoranker.server.query import QueryError
+
+    s = services(request)
+    try:
+        photos = albums.evaluate(s.db.catalog(), s.library.display, q)
+    except QueryError as e:
+        return {"ok": False, "error": e.message, "position": e.position}
+    return {"ok": True, "count": len(photos), "photos": photos[:500]}
 
 
 class GroupPatch(BaseModel):
-    name: str = Field(max_length=200)
+    name: str | None = Field(default=None, max_length=200)
+    rule: str | None = Field(default=None, max_length=2000)
 
 
 @router.patch("/groups/{group_id}")
-def rename_group(group_id: str, body: GroupPatch, request: Request) -> dict[str, Any]:
-    """Имя группы от пользователя; пустое — вернуть автоматическое."""
+def patch_group(group_id: str, body: GroupPatch, request: Request) -> dict[str, Any]:
+    """Имя группы от пользователя (пустое — вернуть автоматическое); у альбома — запрос."""
+    catalog = services(request).db.catalog()
     try:
-        g = G.rename(services(request).db.catalog(), group_id, body.name)
+        g = _group(request, group_id)
+        if body.rule is not None:
+            g = albums.set_rule(catalog, group_id, body.rule)
+        if body.name is not None:
+            g = G.rename(catalog, group_id, body.name)
     except KeyError as e:
         raise HTTPException(404, str(e.args[0])) from e
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
     return {"group": group_json(g)}
 
 
@@ -145,16 +173,21 @@ def split(group_id: str, body: SplitIn, request: Request) -> dict[str, Any]:
 
 
 class CreateIn(BaseModel):
-    kind: Literal["manual"]
+    kind: Literal["manual", "album"]
     name: str = Field(min_length=1, max_length=200)
     photos: list[str] = Field(default_factory=list, max_length=100_000)
+    rule: str | None = Field(default=None, max_length=2000)
 
 
 @router.post("/groups")
 def create(body: CreateIn, request: Request) -> dict[str, Any]:
-    """Ручная коллекция библиотеки."""
+    """Ручная коллекция или умный альбом библиотеки."""
+    catalog = services(request).db.catalog()
     try:
-        g = G.create_manual(services(request).db.catalog(), body.name, body.photos)
+        if body.kind == "album":
+            g = albums.create(catalog, body.name, body.rule or "")
+        else:
+            g = G.create_manual(catalog, body.name, body.photos)
     except EditError as e:
         raise HTTPException(400, str(e)) from e
     return {"group": group_json(g)}

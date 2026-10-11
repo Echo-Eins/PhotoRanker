@@ -357,6 +357,9 @@ def test_jaccard_matching() -> None:
     assert pairs == {0: "ser_a", 1: "ser_b"}
     assert G.match({"ser_a": frozenset("abcd")}, [frozenset("ab"), frozenset("cd")]) == {0: "ser_a"}
     assert G.match({"ser_a": frozenset("abcd")}, [frozenset("abx")]) == {}  # 2/5 < 0,5
+    # приёмка Ф2: состав сдвинут на треть — id тот же (4/8), на две трети — новая группа (2/10)
+    assert G.match({"evt_a": frozenset("abcdef")}, [frozenset("abcdxy")]) == {0: "evt_a"}
+    assert G.match({"evt_a": frozenset("abcdef")}, [frozenset("abwxyz")]) == {}
     assert G.series_name([], many_days=False, number=3) == "Серия 3 · 0 кадров"
 
 

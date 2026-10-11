@@ -3,6 +3,7 @@
 входы: метка входов — в settings, тот же вход второй раз ничего не делает."""
 
 import hashlib
+import logging
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
@@ -39,6 +40,8 @@ from photoranker.server.groups import (
 )
 from photoranker.storage.catalog import Catalog, capture_sort_key, shoot_scope
 from photoranker.storage.codec import Encoded, decode
+
+log = logging.getLogger(__name__)
 
 # метка детектора → имя группы (род. мн.: «Собаки», «Кошки»)
 ANIMAL_NAMES = {
@@ -582,6 +585,14 @@ def visual(catalog: Catalog, display: Pipeline, vocabulary: Vocabulary | None) -
             if label >= 0:
                 clusters.setdefault(int(label), []).append(pid)
         partition += list(clusters.values())
+        if named and vocabulary is not None and vocabulary.embeds.shape[1] != vectors.shape[1]:
+            # словарь от другой модели (обновили одно без другого) — без имён, а не сбой
+            log.warning(
+                "словарь тем на %d измерений, смысловые векторы — на %d: сгустки без имён",
+                vocabulary.embeds.shape[1],
+                vectors.shape[1],
+            )
+            named = False
     edited = [
         g
         for g in apply_edits(partition, catalog.edits("library", GroupKind.VISUAL.value))

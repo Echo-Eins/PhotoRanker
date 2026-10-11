@@ -2,7 +2,9 @@
 эмбеддинги лиц SFace только при включённом узнавании, сгустки людей, имя пользователя,
 правка «это не он», стирание с VACUUM."""
 
+from dataclasses import dataclass
 from pathlib import Path
+from typing import ClassVar
 
 import cv2
 import numpy as np
@@ -137,3 +139,35 @@ def test_people_setting_api(tmp_path: Path) -> None:
         off = client.put("/api/v1/settings/people", json={"enabled": False}, headers=H).json()
         assert off["enabled"] is False and off["erased"]["people"] == 0
         assert services.db.catalog().setting(PEOPLE_SETTING) == "0"
+
+
+@dataclass(frozen=True)
+class SFaceV2(FaceEmbeddingStage):
+    """Новая версия стадии эмбеддингов лиц: те же векторы, другой отпечаток."""
+
+    version: ClassVar[int] = 2
+
+
+@needs_models
+def test_new_face_version_keeps_person_name_and_edits(
+    library: tuple[Catalog, dict[str, str]],
+) -> None:
+    """Приёмка Ф2: пересчёт с новой версией стадии лиц — тот же человек (id), имя
+    пользователя и правка «это не она» на месте."""
+    catalog, paths = library
+    persons(catalog, Pipeline((FaceStage(),)))
+    (person,) = G.groups(catalog, None, GroupKind.PERSON)
+    G.rename(catalog, person.id, "Аня")
+    small = next(u for u in person.units if paths[u.split("#")[0]] == "c.jpg")
+    G.remove_from(catalog, person, [small])
+    persons(catalog, Pipeline((FaceStage(),)))
+    v2 = Pipeline((FaceStage(), SFaceV2()))
+    for shoot in catalog.shoots():
+        Runner(catalog, v2, workers=0).run(shoot)
+    marker = catalog.setting("groups.person:library")
+    persons(catalog, v2)
+    assert catalog.setting("groups.person:library") != marker  # пересчитано по новым векторам
+    (again,) = G.groups(catalog, None, GroupKind.PERSON)
+    assert (again.id, again.name, again.name_source) == (person.id, "Аня", "user")
+    assert sorted(paths[p] for p in again.members) == ["a.jpg", "b.jpg"]
+    catalog.close()

@@ -113,3 +113,51 @@ def test_too_few_frames_no_clusters(tmp_path: Path) -> None:
         Runner(catalog, pipeline, workers=0).run(shoot)
         visual(catalog, pipeline, VOCAB)
         assert G.groups(catalog, None, GroupKind.VISUAL) == []
+
+
+def test_vocabulary_of_another_model_leaves_clusters_unnamed(
+    library: tuple[Catalog, Path, Pipeline],
+) -> None:
+    """Словарь на 768 измерений при векторах на 4 (обновили модель без словаря) — сгустки
+    есть, но без имён, а задание групп не падает."""
+    catalog, _, pipeline = library
+    wide = Vocabulary(("Закаты",), np.ones((1, 768), np.float32) / np.sqrt(768), 10.0, -5.0, "w")
+    assert visual(catalog, pipeline, wide)
+    assert sorted(names(catalog)) == ["Сгусток 1", "Сгусток 2"]
+    catalog.close()
+
+
+@dataclass(frozen=True)
+class ColorMeaningV2(ColorMeaning):
+    """Новая версия смысловой стадии: те же векторы, другой отпечаток — пересчёт всего."""
+
+    version: ClassVar[int] = 2
+
+
+def test_new_semantic_version_keeps_ids_names_and_edits(
+    library: tuple[Catalog, Path, Pipeline],
+) -> None:
+    """Приёмка Ф2: пересчёт с новой версией конвейера не меняет id и имена групп с тем же
+    составом; имя и правка пользователя переживают пересчёт."""
+    catalog, _, pipeline = library
+    visual(catalog, pipeline, VOCAB)
+    green = next(g for g in G.groups(catalog, None, GroupKind.VISUAL) if g.name == "Зелёное")
+    G.rename(catalog, green.id, "Трава")
+    blue = next(
+        r.id for s in catalog.shoots() for loc, r in catalog.shoot_photos(s.id)
+        if loc.rel_path == "blue_0.jpg"
+    )  # fmt: skip
+    G.move_into(catalog, green, [blue])
+    visual(catalog, pipeline, VOCAB)
+    before = {g.id: (g.name, g.members) for g in G.groups(catalog, None, GroupKind.VISUAL)}
+    v2 = Pipeline((ColorMeaningV2(),))
+    assert v2.fingerprint("semantic") != pipeline.fingerprint("semantic")
+    for shoot in catalog.shoots():
+        Runner(catalog, v2, workers=0).run(shoot)
+    marker = catalog.setting("groups.visual:library")
+    visual(catalog, v2, VOCAB)
+    assert catalog.setting("groups.visual:library") != marker  # новые отпечатки — пересчитано
+    after = {g.id: (g.name, g.members) for g in G.groups(catalog, None, GroupKind.VISUAL)}
+    assert after == before
+    assert before[green.id][0] == "Трава" and blue in before[green.id][1]
+    catalog.close()

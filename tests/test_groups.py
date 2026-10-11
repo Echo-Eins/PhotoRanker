@@ -192,12 +192,14 @@ def test_series_edits_change_ranking_and_survive_recompute(env: Env) -> None:
     assert coffee["decision"]["system"]["of"] == 3  # ранжирование — по исправленной серии
 
     # новая версия стадии серий — пересчёт всего; правка на месте, id те же
-    before = {g["id"]: g["name"] for g in m["groups"] if g["kind"] == "series"}
+    before = {g["id"]: g["name"] for g in m["groups"] if g["kind"] in ("series", "event")}
     env.current["series"] = SeriesV99()  # type: ignore[attr-defined]
     env.client.post(f"/api/v1/shoots/{env.shoot}/analyze", json={}, headers=H)
     env.wait()
-    after = {g["id"]: g["name"] for g in env.manifest()["groups"] if g["kind"] == "series"}
-    assert after == before
+    after = {
+        g["id"]: g["name"] for g in env.manifest()["groups"] if g["kind"] in ("series", "event")
+    }
+    assert after == before and any(i.startswith("evt_") for i in after)  # и события те же
     assert env.series_of()["a/1.jpg"] == ["a/1.jpg", "a/2.jpg", "b/3.jpg"]
 
     # разделить: тёмный астронавт — отдельно

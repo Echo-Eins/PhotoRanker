@@ -119,6 +119,7 @@ class AtlasService:
             None  # mtime, UMAP, обучение, пространство
         )
         self._dirty = threading.Event()
+        self._urgent = False  # следующий проход фона — без паузы
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -378,11 +379,18 @@ class AtlasService:
     def snapshot(self, catalog: Catalog, display: Pipeline, scope: str) -> S.Snapshot:
         """Готовый снимок области — сразу; первый раз — собирается (дальше обновляет фон)."""
         atlas_data.scope_shoots(catalog, scope)  # нет такой области — KeyError/ValueError сразу
-        self._used[scope] = time.monotonic()
+        now = time.monotonic()
+        watched = now - self._used.get(scope, -WATCHED_S) < WATCHED_S
+        self._used[scope] = now
         snap = self._snaps.get(scope)
         if snap is None:
             snap = self.rebuild(catalog, display, scope)
-            self._dirty.set()  # фон: проверить миниатюры и «Сходство» новой области
+            watched = False  # фон: проверить миниатюры и «Сходство» новой области
+        if not watched:
+            # область не обслуживалась (её не открывали): снимок мог устареть — отдаём его
+            # сразу, а фон собирает свежий без паузы; клиент получит его событием atlas
+            self._urgent = True
+            self._dirty.set()
         return snap
 
     def rebuild(self, catalog: Catalog, display: Pipeline, scope: str) -> S.Snapshot:
@@ -504,8 +512,9 @@ class AtlasService:
             if self._stop.is_set():
                 break
             delay = next_at - time.monotonic()
-            if delay > 0 and self._stop.wait(delay):
+            if delay > 0 and not self._urgent and self._stop.wait(delay):
                 break
+            self._urgent = False
             self._dirty.clear()
             started = time.perf_counter()
             try:

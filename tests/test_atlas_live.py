@@ -229,3 +229,21 @@ def test_atlas_fills_while_library_grows(tmp_path: Path) -> None:
         assert all(
             T.thumb_path(s.atlas.textures, pid).is_file() for pid in late["photos"]["id"][62:]
         )
+
+        # Атлас давно не открывали (фон его не обслуживал), а кадры прибавились: открытие
+        # отдаёт прежний снимок сразу и будит фон без паузы — свежий приходит событием
+        library(folder, 3, start=66)
+        with Catalog(path) as catalog:
+            fresh, _ = ingest_directory(catalog, folder, "Съёмка")
+            with Runner(catalog, analysis, workers=0, models=runtime) as r:
+                r.run(fresh)
+        s.atlas._used["library"] = time.monotonic() - 3600
+        s.atlas._urgent = False
+        opened = time.monotonic()
+        stale = client.get("/api/v1/atlas").json()
+        assert time.monotonic() - opened < 1 and stale["n"] == 66  # не ждёт сборки
+        assert s.atlas._urgent or s.atlas._snaps["library"].seq > stale["seq"]  # фон разбужен
+        until(lambda b: b["n"] == 69, limit=15)
+        s.atlas._urgent = False
+        client.get("/api/v1/atlas")  # открыт только что — обслуживается, будить незачем
+        assert not s.atlas._urgent

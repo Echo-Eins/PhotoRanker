@@ -639,7 +639,9 @@ def _photo(
         "keywords": list(keywords),
         "groups": [g.id for g in member_of],
         "duplicate_of": None,
-        "place": None,
+        "place": next(
+            ({"id": g.id, "name": g.name} for g in member_of if g.kind is GroupKind.PLACE), None
+        ),
         "ui_path": f"/#/s/{shoot.id}/p/{pid}",
     }
 
@@ -734,7 +736,9 @@ def _group(
             v: sum(1 for m in members if final.get(m) == v)
             for v in ("best", "keep", "review", "reject")
         },
-        "geo": None,
+        "geo": {k: g.extra[k] for k in ("lat", "lon", "radius_m")}
+        if g.kind is GroupKind.PLACE and "lat" in g.extra
+        else None,
         "rule": None,
         "ui_path": f"/#/s/{shoot.id}/p/{cover}" if cover else f"/#/s/{shoot.id}",
     }

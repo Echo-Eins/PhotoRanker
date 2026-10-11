@@ -108,6 +108,7 @@ def start(
             memory_limit=config.worker_memory_bytes,
             task_timeout_s=config.task_timeout_s,
             sandbox=sandbox,
+            geo_dir=config.geo_dir,
         ),
         notify,
     )

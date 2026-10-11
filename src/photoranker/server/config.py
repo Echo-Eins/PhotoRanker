@@ -38,5 +38,6 @@ class ServerConfig:
     workers: int = 2
     sharpness_mp: float | None = DEFAULT_MAX_MEGAPIXELS
     models_dir: Path | None = None
+    geo_dir: Path | None = None  # справочник мест (fetch-geo); None — ~/.cache/photoranker/geo
     device: str = "auto"
     no_models: bool = False

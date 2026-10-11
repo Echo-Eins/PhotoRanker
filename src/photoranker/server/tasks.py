@@ -19,6 +19,7 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.server import jobs
 from photoranker.server.groups import sync_series
 from photoranker.server.jobs import Handler, JobContext, JobKind
 from photoranker.server.objects import ObjectStore
@@ -30,6 +31,13 @@ from photoranker.web.library import Library, Which, copy_selection
 PORTION = 32  # новых кадров, ради которых стоит перезапускать анализ
 PORTION_WAIT_S = 10.0
 IDLE_POLL_S = 1.0
+
+
+def after_change(catalog: Catalog) -> None:
+    """Кадры или их результаты изменились — пересчитать группы библиотеки (места,
+    животные, сгустки, люди): задание в очередь, склеивается с уже ожидающим. Пересчёт сам
+    узнаёт, что входы вида не изменились, и ничего не делает."""
+    jobs.submit(catalog, JobKind.GROUPS, None, {})
 
 
 def open_batches(catalog: Catalog, shoot: ShootId) -> int:
@@ -62,10 +70,12 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
         raise ValueError(f"нет такой папки: {e.args[0]}") from e
     except ShootRootMismatchError as e:
         raise ValueError(str(e)) from e
+    after_change(ctx.catalog)
     return {
         "shoot_id": shoot.id,
         "shoot": shoot.name,
         "added": report.added,
+        "reread": report.reread,
         "unchanged": report.unchanged,
         "removed": report.removed,
         "failed": [{"path": p, "error": e} for p, e in report.failed[:50]],
@@ -127,6 +137,7 @@ def analyze(
                 device = report.model_device or device
                 if not _wait_for_more(ctx, catalog, shoot_id, seen):
                     break
+        after_change(catalog)
         return {
             "computed": totals.computed,
             "cached": totals.cached,
@@ -200,7 +211,7 @@ def gc(objects: ObjectStore) -> Handler:
     return run
 
 
-def regroup(display: Pipeline, sandbox: Sandbox | None) -> Handler:
+def regroup(display: Pipeline, sandbox: Sandbox | None, geo_dir: Path | None = None) -> Handler:
     """Пересчёт групп: съёмки (если задание её) или библиотеки."""
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
@@ -209,7 +220,9 @@ def regroup(display: Pipeline, sandbox: Sandbox | None) -> Handler:
             changed = refresh_shoot(ctx.catalog, ShootId(ctx.job.shoot_id), display)
             return {"changed": changed}
         ctx.say("группы библиотеки")
-        out = refresh_library(ctx.catalog, display, sandbox=sandbox, cancelled=ctx.cancelled)
+        out = refresh_library(
+            ctx.catalog, display, sandbox=sandbox, geo_dir=geo_dir, cancelled=ctx.cancelled
+        )
         return {"changed": out}
 
     return run
@@ -224,6 +237,7 @@ def handlers(
     memory_limit: int | None = None,
     task_timeout_s: float | None = None,
     sandbox: Sandbox | None = None,
+    geo_dir: Path | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
@@ -232,5 +246,5 @@ def handlers(
         ),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
-        JobKind.GROUPS: regroup(library.display, sandbox),
+        JobKind.GROUPS: regroup(library.display, sandbox, geo_dir),
     }

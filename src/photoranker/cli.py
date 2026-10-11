@@ -393,6 +393,16 @@ def cmd_gc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fetch_geo(args: argparse.Namespace) -> int:
+    """Справочник мест GeoNames для имён мест без интернета (docs/GROUPS.md, раздел 5)."""
+    from photoranker import geo
+
+    db = geo.fetch(args.dir, source=args.source or geo.SOURCE)
+    g = geo.Gazetteer(db)
+    print(f"справочник мест: {db} ({len(g._rows)} населённых пунктов, {g.version})")
+    return 0
+
+
 def cmd_backup(args: argparse.Namespace) -> int:
     """Онлайн-копия каталога (решения, разметка, устройства) — и при работающем сервере."""
     from datetime import datetime
@@ -536,6 +546,11 @@ def main(argv: list[str] | None = None) -> int:
             help="предел памяти процесса анализа (Linux, macOS), например 12G",
         )
         p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("fetch-geo", help="справочник мест GeoNames (имена мест без интернета)")
+    p.add_argument("--dir", type=Path, help="куда (по умолчанию ~/.cache/photoranker/geo)")
+    p.add_argument("--source", help="папка с выгрузками GeoNames вместо скачивания")
+    p.set_defaults(func=cmd_fetch_geo)
 
     p = sub.add_parser("gc", help="очистка хранилища загруженных объектов")
     p.add_argument(

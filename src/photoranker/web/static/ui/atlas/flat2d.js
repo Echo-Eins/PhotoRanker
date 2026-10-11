@@ -3,7 +3,7 @@
 // лента, мини-карта, граф и экскурсия работают и здесь — модель одна. Для слабой или
 // программной видеокарты и по желанию.
 
-import { fitCell } from './model.js';
+import { EDGE_COLORS, fitCell } from './model.js';
 
 const BG = '#07090f';
 const MAX_CARDS = 2500;
@@ -157,6 +157,44 @@ export class Flat2D {
 
   refreshColors() { this.buckets = null; this.invalidate(); }
   refreshState() { this.buckets = null; this.invalidate(); }
+
+  /** Локальные рёбра модели: время — пунктиром, бегущим к более позднему кадру. */
+  refreshEdges() {
+    if (this.edgeAnim) { this.animations.delete(this.edgeAnim); this.edgeAnim = null; }
+    const m = this.model;
+    if (!this.reduceMotion && (m.edges ?? []).some((e) => e.kind === 'time')) {
+      this.edgeAnim = () => { this.dirty = true; };
+      this.animations.add(this.edgeAnim);
+    }
+    this.invalidate();
+  }
+
+  drawEdges(sx, sy) {
+    const m = this.model;
+    const list = m.edges ?? [];
+    if (!list.length) return;
+    const { ctx } = this;
+    const css = (c) => `rgb(${(c[0] * 255) | 0},${(c[1] * 255) | 0},${(c[2] * 255) | 0})`;
+    // как в 3D: 2 пикселя цвета и тёмная окантовка — ребро видно и поверх пёстрых снимков
+    for (const [width, rim] of [[4, true], [2, false]]) {
+      ctx.lineWidth = width;
+      for (const e of list) {
+        if (!m.visible[e.a] || !m.visible[e.b]) continue;
+        ctx.strokeStyle = rim ? 'rgba(3,3,6,0.75)' : css(EDGE_COLORS[e.kind]);
+        if (e.kind === 'time') {
+          ctx.setLineDash([9, 7]);
+          ctx.lineDashOffset = this.reduceMotion ? 0 : -((performance.now() / 40) % 16);
+        } else {
+          ctx.setLineDash([]);
+        }
+        ctx.beginPath();
+        ctx.moveTo(sx(e.a), sy(e.a));
+        ctx.lineTo(sx(e.b), sy(e.b));
+        ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+  }
 
   /** Точки по цветам (с учётом подсветки поиска) и порядок отрисовки — один раз на смену
    * данных, а не в каждом кадре: 20 000 смен fillStyle стоят сотни миллисекунд. */
@@ -327,6 +365,7 @@ export class Flat2D {
       ctx.beginPath();
       for (const i of this.buckets.selected) ctx.rect(sx(i) - r * 1.5, sy(i) - r * 1.5, r * 3, r * 3);
       ctx.fill();
+      this.drawEdges(sx, sy);
       return;
     }
     const perPage = m.texture.per_row ** 2;
@@ -358,6 +397,7 @@ export class Flat2D {
         ctx.fillRect(x - 3, y - 3, 6, 6);
       }
     }
+    this.drawEdges(sx, sy);
   }
 
   destroy() {

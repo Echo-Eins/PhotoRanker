@@ -172,7 +172,11 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
         assert r["visibleInFocus"] == 9
         # рамка выделила кадры события, P — решение на сервере
         assert r["selected"] == 9, (mode, r)
+        assert r["layoutAfterRating"] == "similarity" and r["ratingsInModel"] == [4] * 9, (mode, r)
         assert r["graphNodes"] > 1
+        kinds = {k for k, _ in r["edges"]}
+        assert "time" in kinds and r["edgesDrawn"], (mode, r["edges"])
+        assert all(forward for k, forward in r["edges"] if k == "time")  # пунктир — в будущее
         assert target in r["tourCaption"] and r["tourStopped"]
         assert r["focusAfterUp"] is None
         assert r["timeRange"] is not None and r["visibleAfterTime"] < 27 and r["timeCleared"]
@@ -182,3 +186,5 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
         assert f"Проверка {mode}" in r["views"]
     best = {p["photo_id"] for p in decided["photos"] if p["decision"]["value"] == "best"}
     assert set(reports["3d"]["selectedIds"]) <= best  # P записал «лучший» на сервер
+    rated = {p["photo_id"] for p in decided["photos"] if p["decision"]["rating"] == 4}
+    assert set(reports["3d"]["selectedIds"]) <= rated  # Shift + 4 — рейтинг на сервере

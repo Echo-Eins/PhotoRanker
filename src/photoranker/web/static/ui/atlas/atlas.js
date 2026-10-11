@@ -106,6 +106,8 @@ export async function renderAtlas(view, hash) {
   let labels = null;
   let quality = null;
   let textures = null;
+  let hovered = -1; // кадр под курсором (его рёбра видны)
+  let edgesTimer = null;
   let images = null;
   let pagesKey = null;
   const keyOfPages = () => model.pages.map((p) => `${p.page}:${p.version}:${p.ready}`).join(',');
@@ -156,6 +158,7 @@ export async function renderAtlas(view, hash) {
     renderer.onChange(() => { minimap.draw(); pickProj = null; syncUrlSoon(); });
     const pos = await model.positions(model.layout);
     renderer.setPositions(pos, false);
+    renderer.refreshEdges();
     if (cam) renderer.setCameraState(cam);
     else frameAll(0);
     minimap.rebuild();
@@ -396,6 +399,21 @@ export async function renderAtlas(view, hash) {
   // ---- мышь: наведение, щелчок, двойной щелчок ----
   const hover = $('.atlas-hover');
   let hoverTimer = null;
+  // рёбра — у выделенных (до 8) и под курсором; курсор — с задержкой, чтобы не спрашивать
+  // сервер о каждом кадре по пути
+  function updateEdges(delay = 0) {
+    clearTimeout(edgesTimer);
+    edgesTimer = setTimeout(() => {
+      const sel = model.selectedIndices().slice(0, 8);
+      const src = hovered >= 0 && !sel.includes(hovered) ? [...sel, hovered] : sel;
+      model.loadEdges(src).catch(() => {});
+    }, delay);
+  }
+  const setHovered = (i) => {
+    if (i === hovered) return;
+    hovered = i;
+    updateEdges(180);
+  };
   stage.addEventListener('pointermove', (e) => {
     if (e.buttons) return;
     cancelAnimationFrame(hoverTimer);
@@ -403,14 +421,16 @@ export async function renderAtlas(view, hash) {
       const r = stage.getBoundingClientRect();
       pickProj = pickProj ?? renderer.projectAll();
       const i = renderer.pick(e.clientX - r.left, e.clientY - r.top, pickProj);
-      if (i < 0) { hover.hidden = true; return; }
-      const d = model.decisionNames[model.decision[i]];
+      if (i < 0) { hover.hidden = true; setHovered(-1); return; }
       hover.hidden = false;
       hover.style.transform = `translate(${Math.min(r.width - 230, e.clientX - r.left + 14)}px, ${Math.min(r.height - 200, e.clientY - r.top + 14)}px)`;
+      if (i === hovered) return; // тот же кадр — карточку не перерисовывать (и превью не просить)
+      setHovered(i);
+      const d = model.decisionNames[model.decision[i]];
       hover.innerHTML = `<img alt="" src="/api/v1/photos/${model.ids[i]}/preview?max=320"><div><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b>${model.findings[i][0] ? ` · <span class="warn">${escapeHtml(model.findings[i][0])}</span>` : ''}</div>`;
     });
   });
-  stage.addEventListener('pointerleave', () => { hover.hidden = true; });
+  stage.addEventListener('pointerleave', () => { hover.hidden = true; setHovered(-1); });
   let down = null;
   stage.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY }; });
   stage.addEventListener('click', (e) => {
@@ -428,8 +448,9 @@ export async function renderAtlas(view, hash) {
 
   // ---- события модели ----
   // события модели до создания рисовальщика (начальный фильтр из адреса) — ему ещё нечего обновлять
-  offs.push(model.on('selection', () => { renderer?.refreshState(); renderSelection(); if (!$('.atlas-graph-panel').hidden) toggleGraph(true); }));
-  offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); minimap.rebuild(); syncUrlSoon(); }));
+  offs.push(model.on('selection', () => { renderer?.refreshState(); renderSelection(); updateEdges(); if (!$('.atlas-graph-panel').hidden) toggleGraph(true); }));
+  offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); renderer.refreshEdges(); minimap.rebuild(); syncUrlSoon(); }));
+  offs.push(model.on('edges', () => renderer?.refreshEdges()));
   offs.push(model.on('colors', () => { if (!renderer) return; renderer.refreshColors(); minimap.rebuild(); }));
   offs.push(model.on('focus', () => { renderCrumbs(); renderSelection(); syncUrlSoon(); }));
   offs.push(bindSelection(stage, $('.atlas-overlay'), model, () => renderer));
@@ -499,6 +520,7 @@ export async function renderAtlas(view, hash) {
         applyTones();
         renderer.setPositions(pos, false);
         renderGroups();
+        updateEdges(); // номера кадров новые — рёбра заново
         renderSelection();
         minimap.rebuild();
       }
@@ -521,6 +543,7 @@ export async function renderAtlas(view, hash) {
       delete window.__atlas;
       clearInterval(revisionPoll);
       clearInterval(flyTimer);
+      clearTimeout(edgesTimer);
       window.removeEventListener('keyup', keyup);
       tour.stop();
       offs.forEach((f) => f());
@@ -540,7 +563,7 @@ export async function renderAtlas(view, hash) {
         return;
       }
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(k)) { held.add(k); e.preventDefault(); return; }
-      if (KEY_LAYOUT[k]) { setLayout(KEY_LAYOUT[k]); return; }
+      if (KEY_LAYOUT[k] && !e.shiftKey) { setLayout(KEY_LAYOUT[k]); return; }
       switch (k) {
         case 'Slash': e.preventDefault(); search.focus(); search.select(); return;
         case 'KeyF': frameSelection(); return;
@@ -556,7 +579,10 @@ export async function renderAtlas(view, hash) {
         case 'Enter': { const sel = model.selectedIndices(); if (sel.length === 1) openPhoto(sel[0]); return; }
         default:
       }
-      if (/^Digit0$|^Numpad[0-5]$/.test(k) || (e.key >= '0' && e.key <= '5' && e.shiftKey)) decide({ rating: Number(e.key) || 0 });
+      // рейтинг: цифры заняты раскладками — Shift + 0–5 (по коду клавиши: e.key с Shift — «!», «"»…),
+      // 0 и цифровой блок — и без Shift
+      const digit = /^(?:Digit|Numpad)([0-5])$/.exec(k);
+      if (digit && (e.shiftKey || k === 'Digit0' || k.startsWith('Numpad'))) decide({ rating: Number(digit[1]) });
     },
   };
 }

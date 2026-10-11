@@ -4,7 +4,7 @@
 // появление по расстоянию упорядоченным дизерингом, поэтому сортировка не нужна.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/OrbitControls.js';
-import { fitCell } from './model.js';
+import { EDGE_COLORS, EDGE_KINDS, fitCell } from './model.js';
 
 const BG = 0x07090f;
 const CARD = 1.6; // сторона карточки, единицы сцены
@@ -83,6 +83,52 @@ const CARD_FRAGMENT = /* glsl */ `
     gl_FragColor = vec4(fogged(c * vDim, vDepth), 1.0);
     #include <colorspace_fragment>
   }`;
+
+// Локальные рёбра — полосы постоянной ширины в пикселях (линии WebGL — в 1 пиксель и на
+// пёстрых снимках не видны) с тёмной окантовкой, поверх всего (ребро к соседу за карточкой
+// видно); концы перетекают вместе с кадрами; часть за камерой отсекается до проекции. У рёбер
+// времени пунктир бежит к более позднему кадру.
+const EDGE_VERTEX = /* glsl */ `
+  uniform float uMorph; uniform vec2 uViewport; uniform float uWidth; uniform float uClip;
+  attribute vec3 aFromA; attribute vec3 aToA; attribute vec3 aFromB; attribute vec3 aToB;
+  attribute vec3 aColor; attribute float aKind; attribute float aLen;
+  varying vec3 vColor; varying float vKind; varying float vAlong; varying float vAcross; varying float vLen; varying float vDepth;
+  void main() {
+    float t = uMorph; t = t * t * (3.0 - 2.0 * t);
+    vec4 va = modelViewMatrix * vec4(mix(aFromA, aToA, t), 1.0);
+    vec4 vb = modelViewMatrix * vec4(mix(aFromB, aToB, t), 1.0);
+    float zn = -uClip;
+    float u0 = 0.0; float u1 = 1.0;
+    if (va.z > zn && vb.z > zn) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+    if (va.z > zn) { float k = (zn - va.z) / (vb.z - va.z); va = mix(va, vb, k); u0 = k; }
+    if (vb.z > zn) { float k = (zn - vb.z) / (va.z - vb.z); vb = mix(vb, va, k); u1 = 1.0 - k; }
+    vec4 ca = projectionMatrix * va;
+    vec4 cb = projectionMatrix * vb;
+    vec2 sa = ca.xy / ca.w * uViewport;
+    vec2 sb = cb.xy / cb.w * uViewport;
+    vec2 dir = sb - sa;
+    dir = length(dir) > 1e-4 ? normalize(dir) : vec2(1.0, 0.0);
+    vec2 nrm = vec2(-dir.y, dir.x);
+    vec4 c = mix(ca, cb, position.x);
+    c.xy += nrm * position.y * uWidth / uViewport * c.w;
+    gl_Position = c;
+    vColor = aColor; vKind = aKind; vAlong = mix(u0, u1, position.x); vAcross = position.y; vLen = aLen;
+    vDepth = -mix(va.z, vb.z, position.x);
+  }`;
+
+const EDGE_FRAGMENT = /* glsl */ `
+  uniform float uTime;
+  varying vec3 vColor; varying float vKind; varying float vAlong; varying float vAcross; varying float vLen; varying float vDepth;
+  ${FOG}
+  void main() {
+    if (vKind > 1.5 && fract(vAlong * vLen / 1.6 - uTime * 1.2) > 0.6) discard;
+    bool rim = abs(vAcross) > 0.5;
+    vec3 c = rim ? vec3(0.01, 0.012, 0.025) : vColor;
+    gl_FragColor = vec4(fogged(c, vDepth), rim ? 0.75 : 1.0);
+    #include <colorspace_fragment>
+  }`;
+
+const EDGE_PX = 4; // полная ширина ребра в пикселях CSS: 2 — цвет, по 1 — окантовка
 
 const POINT_VERTEX = /* glsl */ `
   uniform float uMorph; uniform float uNear; uniform float uFar; uniform float uPx; uniform float uHasHi;
@@ -201,6 +247,7 @@ export class Scene3D {
     this.camera.updateProjectionMatrix();
     this.width = w;
     this.height = h;
+    if (this.edgeLines) this.refreshEdges();
     this.invalidate();
   }
 
@@ -320,6 +367,62 @@ export class Scene3D {
     this.invalidate();
   }
 
+  /** Локальные рёбра модели — полосами (экземпляр на ребро); концы — те же буферы
+   * «откуда/куда», что у карточек, поэтому рёбра перетекают вместе с раскладкой. */
+  refreshEdges() {
+    if (this.edgeLines) {
+      this.scene.remove(this.edgeLines);
+      this.edgeLines.geometry.dispose();
+      this.edgeLines.material.dispose();
+      this.edgeLines = null;
+    }
+    if (this.edgeAnim) { this.animations.delete(this.edgeAnim); this.edgeAnim = null; }
+    const m = this.model;
+    const list = (m.edges ?? []).filter((e) => m.visible[e.a] && m.visible[e.b]);
+    if (!list.length || !this.current) { this.invalidate(); return; }
+    const k = list.length;
+    const at = (buf, i) => buf.subarray(i * 3, i * 3 + 3);
+    const attrs = { aFromA: 3, aToA: 3, aFromB: 3, aToB: 3, aColor: 3, aKind: 1, aLen: 1 };
+    const arr = Object.fromEntries(Object.entries(attrs).map(([name, size]) => [name, new Float32Array(k * size)]));
+    list.forEach((e, j) => {
+      arr.aFromA.set(at(this.from, e.a), j * 3);
+      arr.aToA.set(at(this.to, e.a), j * 3);
+      arr.aFromB.set(at(this.from, e.b), j * 3);
+      arr.aToB.set(at(this.to, e.b), j * 3);
+      arr.aColor.set(toLinear(EDGE_COLORS[e.kind]), j * 3);
+      arr.aKind[j] = EDGE_KINDS.indexOf(e.kind);
+      const [ax, ay, az] = at(this.to, e.a);
+      const [bx, by, bz] = at(this.to, e.b);
+      arr.aLen[j] = Math.hypot(bx - ax, by - ay, bz - az);
+    });
+    const g = new THREE.InstancedBufferGeometry();
+    // полоса: x — вдоль ребра 0…1, y — поперёк −1…1
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0]), 3));
+    g.setIndex([0, 1, 2, 2, 1, 3]);
+    for (const [name, size] of Object.entries(attrs)) g.setAttribute(name, new THREE.InstancedBufferAttribute(arr[name], size));
+    g.instanceCount = k;
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    const ratio = this.renderer.getPixelRatio();
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uMorph: this.morph, uBg: this.common.uBg, uFog: this.common.uFog, uTime: { value: 0 },
+        uViewport: { value: new THREE.Vector2(size.x / 2, size.y / 2) }, uWidth: { value: (EDGE_PX * ratio) / 2 },
+        uClip: { value: this.camera.near * 1.01 },
+      },
+      vertexShader: EDGE_VERTEX, fragmentShader: EDGE_FRAGMENT,
+      transparent: true, depthTest: false, depthWrite: false,
+    });
+    this.edgeLines = new THREE.Mesh(g, mat);
+    this.edgeLines.frustumCulled = false;
+    this.edgeLines.renderOrder = 10;
+    this.scene.add(this.edgeLines);
+    if (!this.reduceMotion && list.some((e) => e.kind === 'time')) {
+      this.edgeAnim = (now) => { mat.uniforms.uTime.value = now / 1000; };
+      this.animations.add(this.edgeAnim);
+    }
+    this.invalidate();
+  }
+
   /** Новые позиции; animate — перетекание из нынешних. */
   setPositions(pos, animate = true) {
     const n = this.model.n;
@@ -337,6 +440,7 @@ export class Scene3D {
     this.points.geometry.attributes.position.needsUpdate = true;
     this.centres = this.model.centers(pos);
     this.refreshHalos();
+    this.refreshEdges();
     if (animate && !this.reduceMotion) {
       this.morph.value = 0;
       this.animate(650, (t) => { this.morph.value = t; });

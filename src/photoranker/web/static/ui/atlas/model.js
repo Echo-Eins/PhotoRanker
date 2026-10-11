@@ -74,6 +74,12 @@ export function fitCell(w, h, cell) {
   return [Math.max(1, round((cell * w) / h)), cell];
 }
 
+/** Рёбра между кадрами в пространстве и их цвета (sRGB): похожие, почти дубликаты, соседи по
+ * времени в событии. */
+export const EDGE_KINDS = ['similar', 'duplicate', 'time'];
+// не цвета рамок решений (зелёный, жёлтый, красный, серый): ребро не спутать с рамкой
+export const EDGE_COLORS = { similar: [0.34, 0.71, 0.91], duplicate: [0.8, 0.47, 0.65], time: [1.0, 0.92, 0.55] };
+
 export class AtlasModel extends Emitter {
   constructor(scope) {
     super();
@@ -122,6 +128,8 @@ export class AtlasModel extends Emitter {
     this.h = Uint16Array.from(p.h);
     this.cell = Int32Array.from(p.cell);
     this.tone = null; // средние цвета миниатюр — по страницам (ingestTones)
+    this.edges = []; // локальные рёбра {a, b, kind, weight} — номера кадров этих данных
+    this.edgeCache = new Map(); // кадр → его рёбра (номера меняются с данными — сброс)
     this.photoGroups = p.groups;
     this.findings = p.findings;
     this.groups = d.groups.map((g, i) => ({ ...g, index: i, members: [] }));
@@ -265,6 +273,52 @@ export class AtlasModel extends Emitter {
     const out = [];
     for (let i = 0; i < this.n; i++) if (this.selected[i]) out.push(i);
     return out;
+  }
+
+  // ---- локальные рёбра (раздел 4): у выделенных и под курсором, не все сразу (F0, а, вывод 5) ----
+  /** Рёбра кадров `indices` из /api/v1/graph/neighbors — только между кадрами Атласа; у рёбер
+   * времени a — раньше b (пунктир бежит в будущее). Ответ на устаревший запрос отбрасывается. */
+  async loadEdges(indices) {
+    const key = indices.join(',');
+    this.edgesKey = key;
+    const lists = await Promise.all(indices.map((i) => this.neighborsOf(i)));
+    if (this.edgesKey !== key) return;
+    const seen = new Set();
+    const out = [];
+    for (const list of lists) {
+      for (const e of list) {
+        let { a, b } = e;
+        if (e.kind === 'time' && this.t[a] > this.t[b]) [a, b] = [b, a];
+        const k = `${Math.min(a, b)}-${Math.max(a, b)}-${e.kind}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        out.push({ a, b, kind: e.kind, weight: e.weight });
+      }
+    }
+    this.edges = out;
+    this.emit('edges');
+  }
+
+  async neighborsOf(i) {
+    const id = this.ids[i];
+    const cached = this.edgeCache.get(id);
+    if (cached) return cached;
+    let list = [];
+    try {
+      const r = await fetch(`/api/v1/graph/neighbors?node=${encodeURIComponent(id)}&hops=1&limit=24`);
+      if (r.ok) {
+        const g = await r.json();
+        list = g.edges
+          .filter((e) => EDGE_KINDS.includes(e.kind))
+          .map((e) => ({ a: this.index.get(e.a), b: this.index.get(e.b), kind: e.kind, weight: e.weight }))
+          .filter((e) => e.a != null && e.b != null);
+      }
+    } catch {
+      return []; // сервер недоступен — без рёбер, не запоминая
+    }
+    this.edgeCache.set(id, list);
+    if (this.edgeCache.size > 300) this.edgeCache.delete(this.edgeCache.keys().next().value);
+    return list;
   }
 
   // ---- поиск: имена групп и язык запросов умных альбомов ----

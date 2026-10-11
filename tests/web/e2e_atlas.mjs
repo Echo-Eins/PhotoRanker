@@ -42,7 +42,8 @@ const waitFor = async (expression, timeoutMs = 20000) => {
 };
 const key = async (code, k = '', mods = {}) => {
   const modifiers = (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.shift ? 8 : 0);
-  await page('Input.dispatchKeyEvent', { type: 'keyDown', code, key: k, modifiers, windowsVirtualKeyCode: k === 'Enter' ? 13 : k === 'Escape' ? 27 : 0 });
+  const vk = k === 'Enter' ? 13 : k === 'Escape' ? 27 : /^Digit\d$/.test(code) ? 48 + Number(code[5]) : 0;
+  await page('Input.dispatchKeyEvent', { type: 'keyDown', code, key: k, modifiers, windowsVirtualKeyCode: vk });
   await page('Input.dispatchKeyEvent', { type: 'keyUp', code, key: k, modifiers });
   await sleep(150);
 };
@@ -82,9 +83,18 @@ try {
   await key('KeyP', 'p');
   await sleep(800);
   out.selectedIds = await evaluate('window.__atlas.model.selectedIndices().map((i) => window.__atlas.model.ids[i])');
+  // рейтинг: Shift + цифра (цифры без Shift — раскладки); раскладка при этом не меняется
+  await key('Digit4', '$', { shift: true });
+  await sleep(800);
+  out.layoutAfterRating = await evaluate('window.__atlas.model.layout');
+  out.ratingsInModel = await evaluate('window.__atlas.model.selectedIndices().map((i) => window.__atlas.model.rating[i])');
 
   // граф выбранного: один кадр
   await evaluate('window.__atlas.model.select([window.__atlas.model.focusGroup.members[0]])');
+  // рёбра в пространстве у выделенного: соседи по времени в событии (пунктир — к позднему)
+  await waitFor('window.__atlas.model.edges.length > 0', 10000);
+  out.edges = await evaluate(`(() => { const m = window.__atlas.model; return m.edges.map((e) => [e.kind, m.t[e.a] <= m.t[e.b]]); })()`);
+  out.edgesDrawn = await evaluate(`(() => { const r = window.__atlas.renderer(); return r.kind === '3d' ? !!r.edgeLines : true; })()`);
   await key('KeyG', 'g');
   await waitFor(`document.querySelectorAll('.atlas-graph .node').length > 1`, 15000);
   out.graphNodes = await evaluate(`document.querySelectorAll('.atlas-graph .node').length`);

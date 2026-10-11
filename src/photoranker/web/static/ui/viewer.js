@@ -4,7 +4,7 @@ import {
   centerOn, clampView, featureText, findingText, fitView, formatNumber, keyAction, levelName, relativeSync,
   syncView, zoomAround,
 } from './core.js';
-import { escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { atlasReturn, escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -645,6 +645,8 @@ export class LoupeView {
       case 'panel': return this.togglePanel();
       case 'grid':
       case 'back':
+        // открыт из Атласа — обратно на место полёта
+        if (atlasReturn.hash) return go(atlasReturn.hash);
         return go(routes.shoot(this.st.id));
       case 'compare': {
         const g = this.st.burstOf(this.path);
@@ -790,6 +792,8 @@ export class CompareView {
       case 'open': return go(routes.photo(this.st.id, entry.path));
       case 'grid':
       case 'back':
+        // открыт из Атласа — обратно на место полёта
+        if (atlasReturn.hash) return go(atlasReturn.hash);
         return go(routes.shoot(this.st.id));
       default:
     }

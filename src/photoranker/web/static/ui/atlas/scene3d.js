@@ -1,0 +1,588 @@
+// Сцена 3D Атласа (docs/ATLAS.md, раздел 4): three.js, карточки кадров — по InstancedMesh на
+// страницу миниатюр (5 вызовов на 20 000 кадров), вдали — точки; ореолы групп, звёздная
+// пыль, туман. Перетекание раскладок — в шейдере (два буфера и доля); прозрачности нет —
+// появление по расстоянию упорядоченным дизерингом, поэтому сортировка не нужна.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/OrbitControls.js';
+
+const BG = 0x07090f;
+const CARD = 1.6; // сторона карточки, единицы сцены
+const NEAR_CARDS = 70; // ближе — карточки, дальше — точки
+const FAR_CARDS = 170;
+
+const DITHER = /* glsl */ `
+  float bayer(vec2 p) {
+    vec2 q = floor(mod(p, 4.0));
+    int i = int(q.x) + int(q.y) * 4;
+    float m[16] = float[16](0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+    return (m[i] + 0.5) / 16.0;
+  }`;
+
+const FOG = /* glsl */ `
+  uniform vec3 uBg; uniform float uFog;
+  vec3 fogged(vec3 c, float depth) { return mix(c, uBg, 1.0 - exp(-uFog * uFog * depth * depth)); }`;
+
+const CARD_VERTEX = /* glsl */ `
+  uniform float uMorph; uniform float uScale; uniform float uNear; uniform float uFar; uniform float uHasHi;
+  attribute vec3 aFrom; attribute vec3 aTo; attribute vec4 aUv; attribute vec3 aColor; attribute vec4 aState;
+  varying vec2 vUv; varying vec2 vLocal; varying vec3 vColor; varying float vAlpha; varying float vSel; varying float vDepth; varying vec2 vAspect;
+  void main() {
+    float t = uMorph; t = t * t * (3.0 - 2.0 * t);
+    vec3 centre = mix(aFrom, aTo, t);
+    vec4 mv = modelViewMatrix * vec4(centre, 1.0);
+    float dist = -mv.z;
+    vec2 span = aUv.zw - aUv.xy;
+    vec2 aspect = span.x >= span.y ? vec2(1.0, span.y / max(span.x, 1e-6)) : vec2(span.x / max(span.y, 1e-6), 1.0);
+    float s = uScale * aState.w * (1.0 + 0.3 * aState.z);
+    mv.xy += position.xy * aspect * s;
+    gl_Position = projectionMatrix * mv;
+    float near = 1.0 - smoothstep(uNear, uFar, dist);
+    float dim = uHasHi > 0.5 ? mix(0.15, 1.0, aState.y) : 1.0;
+    vAlpha = aState.x * near;
+    if (vAlpha < 0.02) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vUv = mix(aUv.xy, aUv.zw, vec2(position.x + 0.5, 0.5 - position.y));
+    vUv.y = 1.0 - vUv.y;
+    vLocal = position.xy + 0.5; vColor = aColor * dim; vSel = aState.z; vDepth = dist; vAspect = aspect;
+  }`;
+
+const CARD_FRAGMENT = /* glsl */ `
+  uniform sampler2D uMap; uniform float uHasHi;
+  varying vec2 vUv; varying vec2 vLocal; varying vec3 vColor; varying float vAlpha; varying float vSel; varying float vDepth; varying vec2 vAspect;
+  ${DITHER}
+  ${FOG}
+  void main() {
+    if (vAlpha < bayer(gl_FragCoord.xy)) discard;
+    vec3 c = texture2D(uMap, vUv).rgb;
+    // рамка цвета решения; у выделенного — шире и светлее
+    vec2 edge = min(vLocal, 1.0 - vLocal) * vAspect;
+    float w = vSel > 0.5 ? 0.08 : 0.028;
+    float frame = 1.0 - step(w, min(edge.x, edge.y));
+    // тонкая рамка цвета решения: снимок важнее рамки; у выделенного — широкая и светлая
+    vec3 border = vSel > 0.5 ? mix(vColor, vec3(1.0), 0.6) : vColor;
+    c = mix(c, border, frame * (vSel > 0.5 ? 1.0 : 0.75));
+    gl_FragColor = vec4(fogged(c, vDepth), 1.0);
+    #include <colorspace_fragment>
+  }`;
+
+const POINT_VERTEX = /* glsl */ `
+  uniform float uMorph; uniform float uNear; uniform float uFar; uniform float uPx; uniform float uHasHi;
+  attribute vec3 aFrom; attribute vec3 aTo; attribute vec3 aColor; attribute vec4 aState; attribute float aCard;
+  varying vec3 vColor; varying float vAlpha; varying float vDepth; varying float vSel;
+  void main() {
+    float t = uMorph; t = t * t * (3.0 - 2.0 * t);
+    vec4 mv = modelViewMatrix * vec4(mix(aFrom, aTo, t), 1.0);
+    float dist = -mv.z;
+    gl_Position = projectionMatrix * mv;
+    // у кадра с карточкой точка гаснет вблизи (там уже карточка)
+    float far = aCard > 0.5 ? smoothstep(uNear, uFar, dist) : 1.0;
+    float dim = uHasHi > 0.5 ? mix(0.15, 1.0, aState.y) : 1.0;
+    vAlpha = aState.x * far;
+    gl_PointSize = clamp(uPx * aState.w * (1.0 + aState.z) / max(dist, 1.0), 1.5, 9.0);
+    if (vAlpha < 0.02) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vColor = aColor * dim; vDepth = dist; vSel = aState.z;
+  }`;
+
+const POINT_FRAGMENT = /* glsl */ `
+  varying vec3 vColor; varying float vAlpha; varying float vDepth; varying float vSel;
+  ${DITHER}
+  ${FOG}
+  void main() {
+    vec2 d = gl_PointCoord - 0.5;
+    if (dot(d, d) > 0.25) discard;
+    if (vAlpha < bayer(gl_FragCoord.xy)) discard;
+    vec3 c = vSel > 0.5 ? mix(vColor, vec3(1.0), 0.5) : vColor;
+    gl_FragColor = vec4(fogged(c, vDepth), 1.0);
+    #include <colorspace_fragment>
+  }`;
+
+const HALO_VERTEX = /* glsl */ `
+  uniform float uPx;
+  attribute vec4 aCentre; attribute vec3 aColor; attribute float aStrength;
+  varying vec3 vColor; varying float vStrength;
+  void main() {
+    vec4 mv = modelViewMatrix * vec4(aCentre.xyz, 1.0);
+    gl_Position = projectionMatrix * mv;
+    gl_PointSize = clamp(uPx * aCentre.w * 2.6 / max(-mv.z, 1.0), 0.0, 900.0);
+    vColor = aColor; vStrength = aStrength;
+  }`;
+
+const HALO_FRAGMENT = /* glsl */ `
+  varying vec3 vColor; varying float vStrength;
+  void main() {
+    float r = length(gl_PointCoord - 0.5) * 2.0;
+    float a = exp(-r * r * 3.5) * vStrength;
+    if (a < 0.003) discard;
+    gl_FragColor = vec4(vColor * a, a);
+  }`;
+
+function easeInOut(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+}
+
+export class Scene3D {
+  constructor(container, model, opts = {}) {
+    this.kind = '3d';
+    this.model = model;
+    this.container = container;
+    this.reduceMotion = opts.reduceMotion ?? false;
+    this.listeners = new Set();
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(this.pixelRatio);
+    this.renderer.setClearColor(BG);
+    container.append(this.renderer.domElement);
+    this.canvas = this.renderer.domElement;
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 4000);
+    this.camera.position.set(0, 40, 170);
+    this.controls = new OrbitControls(this.camera, this.canvas);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.12;
+    this.controls.zoomToCursor = true;
+    this.controls.screenSpacePanning = true;
+    this.controls.maxDistance = 900;
+    this.controls.addEventListener('change', () => this.invalidate());
+    this.morph = { value: 1 };
+    this.common = {
+      uMorph: this.morph,
+      uNear: { value: NEAR_CARDS },
+      uFar: { value: FAR_CARDS },
+      uBg: { value: new THREE.Color(BG) },
+      uFog: { value: 0.0042 },
+      uHasHi: { value: 0 },
+    };
+    this.cards = [];
+    this.dirty = true;
+    this.animations = new Set();
+    this.frameTimes = [];
+    this.onFrame = null;
+    this.buildStars();
+    this.resize();
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(container);
+    this.loop = this.loop.bind(this);
+    this.raf = requestAnimationFrame(this.loop);
+  }
+
+  onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
+
+  invalidate() {
+    this.dirty = true;
+    for (const fn of this.listeners) fn();
+  }
+
+  resize() {
+    const r = this.container.getBoundingClientRect();
+    const w = Math.max(1, r.width);
+    const h = Math.max(1, r.height);
+    this.renderer.setSize(w, h, false);
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.width = w;
+    this.height = h;
+    this.invalidate();
+  }
+
+  setPixelRatio(ratio) {
+    this.pixelRatio = ratio;
+    this.renderer.setPixelRatio(ratio);
+    this.resize();
+  }
+
+  buildStars() {
+    const n = 2500;
+    const pos = new Float32Array(n * 3);
+    let seed = 1234567;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let i = 0; i < n; i++) {
+      const r = 600 + rnd() * 1400;
+      const th = rnd() * Math.PI * 2;
+      const ph = Math.acos(2 * rnd() - 1);
+      pos.set([r * Math.sin(ph) * Math.cos(th), r * Math.cos(ph), r * Math.sin(ph) * Math.sin(th)], i * 3);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    this.stars = new THREE.Points(geo, new THREE.PointsMaterial({ color: 0x8090b0, size: 1.2, sizeAttenuation: false, transparent: true, opacity: 0.35, depthWrite: false }));
+    this.scene.add(this.stars);
+  }
+
+  // ---- данные ----
+  /** Построить сцену заново под данные модели (после загрузки или смены области). */
+  build(textures) {
+    for (const m of this.cards) { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); }
+    this.cards = [];
+    if (this.points) { this.scene.remove(this.points); this.points.geometry.dispose(); this.points.material.dispose(); }
+    if (this.halos) { this.scene.remove(this.halos); this.halos.geometry.dispose(); this.halos.material.dispose(); }
+    const m = this.model;
+    const n = m.n;
+    this.from = new Float32Array(n * 3);
+    this.to = new Float32Array(n * 3);
+    this.state = new Float32Array(n * 4); // видимость, подсветка, выделение, размер
+    // точки — все кадры
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.to, 3)); // для frustum-отсечения не нужна, но обязательна
+    geo.setAttribute('aFrom', new THREE.BufferAttribute(this.from, 3));
+    geo.setAttribute('aTo', new THREE.BufferAttribute(this.to, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(m.colors, 3));
+    geo.setAttribute('aState', new THREE.BufferAttribute(this.state, 4));
+    const hasCard = new Float32Array(n);
+    for (let i = 0; i < n; i++) hasCard[i] = m.cell[i] >= 0 && textures.has(Math.floor(m.cell[i] / (m.texture.per_row ** 2))) ? 1 : 0;
+    geo.setAttribute('aCard', new THREE.BufferAttribute(hasCard, 1));
+    this.points = new THREE.Points(geo, new THREE.ShaderMaterial({
+      uniforms: { ...this.common, uPx: { value: 300 } }, vertexShader: POINT_VERTEX, fragmentShader: POINT_FRAGMENT,
+    }));
+    this.points.frustumCulled = false;
+    this.scene.add(this.points);
+    // карточки — по странице миниатюр
+    const perPage = m.texture.per_row ** 2;
+    const cellUv = m.texture.cell / m.texture.page;
+    const byPage = new Map();
+    for (let i = 0; i < n; i++) {
+      const c = m.cell[i];
+      if (c < 0) continue;
+      const p = Math.floor(c / perPage);
+      if (!textures.has(p)) continue;
+      if (!byPage.has(p)) byPage.set(p, []);
+      byPage.get(p).push(i);
+    }
+    this.instanceOf = new Int32Array(n).fill(-1); // кадр → номер карточки в своей странице
+    this.meshOf = new Int16Array(n).fill(-1);
+    for (const [p, members] of byPage) {
+      const k = members.length;
+      const g = new THREE.InstancedBufferGeometry();
+      const plane = new THREE.PlaneGeometry(CARD, CARD);
+      g.index = plane.index;
+      g.setAttribute('position', plane.getAttribute('position'));
+      g.instanceCount = k;
+      const uv = new Float32Array(k * 4);
+      members.forEach((i, j) => {
+        const local = m.cell[i] - p * perPage;
+        const cx = local % m.texture.per_row;
+        const cy = Math.floor(local / m.texture.per_row);
+        const [fw, fh] = fitCell(m.w[i], m.h[i], m.texture.cell);
+        uv.set([cx * cellUv, cy * cellUv, cx * cellUv + (fw / m.texture.cell) * cellUv, cy * cellUv + (fh / m.texture.cell) * cellUv], j * 4);
+        this.instanceOf[i] = j;
+        this.meshOf[i] = this.cards.length;
+      });
+      const mk = (size) => new THREE.InstancedBufferAttribute(new Float32Array(k * size), size);
+      g.setAttribute('aUv', new THREE.InstancedBufferAttribute(uv, 4));
+      g.setAttribute('aFrom', mk(3));
+      g.setAttribute('aTo', mk(3));
+      g.setAttribute('aColor', mk(3));
+      g.setAttribute('aState', mk(4));
+      const mat = new THREE.ShaderMaterial({
+        uniforms: { ...this.common, uMap: { value: textures.get(p) }, uScale: { value: 1.0 } },
+        vertexShader: CARD_VERTEX, fragmentShader: CARD_FRAGMENT,
+      });
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.frustumCulled = false;
+      mesh.userData.members = members;
+      this.cards.push(mesh);
+      this.scene.add(mesh);
+    }
+    // ореолы групп
+    const hg = new THREE.BufferGeometry();
+    const G = m.groups.length;
+    hg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(G * 3), 3));
+    hg.setAttribute('aCentre', new THREE.BufferAttribute(new Float32Array(G * 4), 4));
+    hg.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(G * 3), 3));
+    hg.setAttribute('aStrength', new THREE.BufferAttribute(new Float32Array(G), 1));
+    this.halos = new THREE.Points(hg, new THREE.ShaderMaterial({
+      uniforms: { uPx: { value: 300 } }, vertexShader: HALO_VERTEX, fragmentShader: HALO_FRAGMENT,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    this.halos.frustumCulled = false;
+    this.scene.add(this.halos);
+    this.refreshColors();
+    this.refreshState();
+    this.invalidate();
+  }
+
+  /** Новые позиции; animate — перетекание из нынешних. */
+  setPositions(pos, animate = true) {
+    const n = this.model.n;
+    if (animate && !this.reduceMotion && this.current) {
+      this.from.set(this.currentPositions());
+    } else {
+      this.from.set(pos);
+    }
+    this.to.set(pos);
+    this.current = pos;
+    this.copyInstances('aFrom', this.from, 3);
+    this.copyInstances('aTo', this.to, 3);
+    this.points.geometry.attributes.aFrom.needsUpdate = true;
+    this.points.geometry.attributes.aTo.needsUpdate = true;
+    this.points.geometry.attributes.position.needsUpdate = true;
+    this.centres = this.model.centers(pos);
+    this.refreshHalos();
+    if (animate && !this.reduceMotion) {
+      this.morph.value = 0;
+      this.animate(650, (t) => { this.morph.value = t; });
+    } else {
+      this.morph.value = 1;
+    }
+    this.positions = pos;
+    void n;
+    this.invalidate();
+  }
+
+  /** Позиции сейчас (посреди перетекания — промежуточные). */
+  currentPositions() {
+    const t = easeSmooth(this.morph.value);
+    if (t >= 1) return this.to;
+    const out = new Float32Array(this.to.length);
+    for (let k = 0; k < out.length; k++) out[k] = this.from[k] + (this.to[k] - this.from[k]) * t;
+    return out;
+  }
+
+  copyInstances(name, src, size) {
+    for (const mesh of this.cards) {
+      const attr = mesh.geometry.attributes[name];
+      const arr = attr.array;
+      mesh.userData.members.forEach((i, j) => {
+        for (let d = 0; d < size; d++) arr[j * size + d] = src[i * size + d];
+      });
+      attr.needsUpdate = true;
+    }
+  }
+
+  refreshColors() {
+    const m = this.model;
+    this.points.geometry.attributes.aColor.array.set(m.colors);
+    this.points.geometry.attributes.aColor.needsUpdate = true;
+    this.copyInstances('aColor', m.colors, 3);
+    this.refreshState();
+  }
+
+  /** Видимость, подсветка поиска, выделение, размер → атрибуты. */
+  refreshState() {
+    const m = this.model;
+    const s = this.state;
+    for (let i = 0; i < m.n; i++) {
+      s[i * 4] = m.visible[i];
+      s[i * 4 + 1] = m.highlight ? m.highlight[i] : 1;
+      s[i * 4 + 2] = m.selected[i];
+      s[i * 4 + 3] = m.sizes[i];
+    }
+    this.common.uHasHi.value = m.highlight ? 1 : 0;
+    this.points.geometry.attributes.aState.needsUpdate = true;
+    this.copyInstances('aState', s, 4);
+    this.refreshHalos();
+    this.invalidate();
+  }
+
+  refreshHalos() {
+    if (!this.halos || !this.centres) return;
+    const m = this.model;
+    const g = this.halos.geometry;
+    const centre = g.attributes.aCentre.array;
+    const color = g.attributes.aColor.array;
+    const strength = g.attributes.aStrength.array;
+    const focus = m.focusGroup;
+    const showKinds = focus ? new Set(['series', 'person', 'place', 'visual']) : new Set(['event', 'visual']);
+    const best = m.decisionNames.indexOf('best');
+    for (const grp of m.groups) {
+      const k = grp.index;
+      centre.set(this.centres.subarray(k * 4, k * 4 + 4), k * 4);
+      g.attributes.position.array.set(this.centres.subarray(k * 4, k * 4 + 3), k * 3);
+      let visible = 0;
+      let bestShare = 0;
+      for (const i of grp.members) { if (m.visible[i]) visible++; if (m.decision[i] === best) bestShare++; }
+      const on = showKinds.has(grp.kind) && visible > 0 && (!focus || grp.members.some((i) => m.visible[i]));
+      strength[k] = on ? 0.06 + 0.14 * (bestShare / Math.max(1, grp.members.length)) : 0;
+      const c = PALETTE_GROUP(k);
+      color.set(c, k * 3);
+    }
+    for (const name of ['aCentre', 'aColor', 'aStrength', 'position']) g.attributes[name].needsUpdate = true;
+    this.invalidate();
+  }
+
+  // ---- камера ----
+  cameraState() {
+    const p = this.camera.position;
+    const t = this.controls.target;
+    return [p.x, p.y, p.z, t.x, t.y, t.z].map((x) => Math.round(x * 10) / 10);
+  }
+
+  setCameraState(s) {
+    if (!s || s.length !== 6) return;
+    this.camera.position.set(s[0], s[1], s[2]);
+    this.controls.target.set(s[3], s[4], s[5]);
+    this.controls.update();
+    this.invalidate();
+  }
+
+  /** Перелёт к сфере (центр, радиус): 400–700 мс по кубической; «уменьшить движение» — сразу. */
+  flyTo(centre, radius, ms = 600) {
+    const target = new THREE.Vector3(...centre);
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+    dir.normalize();
+    const fov = (this.camera.fov * Math.PI) / 180;
+    const dist = Math.max(8, (Math.max(radius, 2) / Math.sin(fov / 2)) * 1.15);
+    const endPos = target.clone().add(dir.multiplyScalar(dist));
+    const startPos = this.camera.position.clone();
+    const startTarget = this.controls.target.clone();
+    if (this.reduceMotion || ms <= 0) {
+      this.camera.position.copy(endPos);
+      this.controls.target.copy(target);
+      this.controls.update();
+      this.invalidate();
+      return Promise.resolve();
+    }
+    return this.animate(ms, (k) => {
+      const e = easeInOut(k);
+      this.camera.position.lerpVectors(startPos, endPos, e);
+      this.controls.target.lerpVectors(startTarget, target, e);
+      this.controls.update();
+    });
+  }
+
+  /** Сфера, охватывающая кадры (по нынешним позициям). */
+  bounds(indices) {
+    const pos = this.positions;
+    if (!pos || !indices.length) return null;
+    let x = 0; let y = 0; let z = 0;
+    for (const i of indices) { x += pos[i * 3]; y += pos[i * 3 + 1]; z += pos[i * 3 + 2]; }
+    x /= indices.length; y /= indices.length; z /= indices.length;
+    let r = 0;
+    for (const i of indices) r = Math.max(r, Math.hypot(pos[i * 3] - x, pos[i * 3 + 1] - y, pos[i * 3 + 2] - z));
+    return { centre: [x, y, z], radius: r + CARD };
+  }
+
+  /** Полёт клавишами: WASD — вперёд, влево…, QE — вниз и вверх. */
+  move(dx, dy, dz) {
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    const right = new THREE.Vector3().crossVectors(forward, this.camera.up).normalize();
+    const up = this.camera.up.clone();
+    const dist = this.camera.position.distanceTo(this.controls.target);
+    const step = Math.max(0.5, dist * 0.04);
+    const delta = forward.multiplyScalar(dz * step).add(right.multiplyScalar(dx * step)).add(up.multiplyScalar(dy * step));
+    this.camera.position.add(delta);
+    this.controls.target.add(delta);
+    this.controls.update();
+    this.invalidate();
+  }
+
+  // ---- проекция и выбор ----
+  /** Экранные координаты всех кадров: Float32Array(N*3) — x, y, видимость (за камерой — 0). */
+  projectAll() {
+    const pos = this.currentPositions();
+    const n = this.model.n;
+    const out = new Float32Array(n * 3);
+    const m = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    const e = m.elements;
+    const w = this.width;
+    const h = this.height;
+    for (let i = 0; i < n; i++) {
+      const x = pos[i * 3]; const y = pos[i * 3 + 1]; const z = pos[i * 3 + 2];
+      const cw = e[3] * x + e[7] * y + e[11] * z + e[15];
+      if (cw <= 0.1 || !this.model.visible[i]) { out[i * 3 + 2] = 0; continue; }
+      const cx = (e[0] * x + e[4] * y + e[8] * z + e[12]) / cw;
+      const cy = (e[1] * x + e[5] * y + e[9] * z + e[13]) / cw;
+      out[i * 3] = (cx * 0.5 + 0.5) * w;
+      out[i * 3 + 1] = (0.5 - cy * 0.5) * h;
+      out[i * 3 + 2] = Math.abs(cx) <= 1.1 && Math.abs(cy) <= 1.1 ? cw : 0;
+    }
+    return out;
+  }
+
+  /** Кадр под точкой экрана (ближайший к камере из попавших в радиус) или −1. */
+  pick(px, py, proj = this.projectAll()) {
+    let best = -1;
+    let bestScore = Infinity;
+    const n = this.model.n;
+    for (let i = 0; i < n; i++) {
+      const depth = proj[i * 3 + 2];
+      if (!depth) continue;
+      // радиус попадания — размер карточки на экране, не меньше 6 px
+      const r = Math.max(6, ((CARD * 0.55) / depth) * this.height * 1.1 * this.model.sizes[i]);
+      const dx = proj[i * 3] - px;
+      const dy = proj[i * 3 + 1] - py;
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= r * r) {
+        const score = depth + Math.sqrt(d2) * 0.01;
+        if (score < bestScore) { bestScore = score; best = i; }
+      }
+    }
+    return best;
+  }
+
+  projectPoint(p) {
+    const v = new THREE.Vector3(...p).project(this.camera);
+    const behind = new THREE.Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse).z > 0;
+    return [(v.x * 0.5 + 0.5) * this.width, (0.5 - v.y * 0.5) * this.height, !behind && Math.abs(v.x) < 1.2 && Math.abs(v.y) < 1.2];
+  }
+
+  depthOf(p) {
+    return new THREE.Vector3(...p).applyMatrix4(this.camera.matrixWorldInverse).z * -1;
+  }
+
+  // ---- анимации и кадр ----
+  animate(ms, step) {
+    return new Promise((resolve) => {
+      const start = performance.now();
+      const anim = (now) => {
+        const k = Math.min(1, (now - start) / ms);
+        step(k);
+        if (k >= 1) { this.animations.delete(anim); resolve(); }
+      };
+      this.animations.add(anim);
+      this.invalidate();
+    });
+  }
+
+  loop(now) {
+    this.raf = requestAnimationFrame(this.loop);
+    for (const a of [...this.animations]) a(now);
+    const moving = this.controls.update();
+    if (!this.dirty && !moving && !this.animations.size) return;
+    this.dirty = false;
+    const t0 = performance.now();
+    this.renderer.render(this.scene, this.camera);
+    this.onFrame?.(t0);
+    for (const fn of this.listeners) fn();
+  }
+
+  destroy() {
+    cancelAnimationFrame(this.raf);
+    this.resizeObserver.disconnect();
+    this.controls.dispose();
+    this.renderer.dispose();
+    this.canvas.remove();
+  }
+}
+
+export function fitCell(w, h, cell) {
+  if (w <= 0 || h <= 0) return [cell, cell];
+  if (w >= h) return [cell, Math.max(1, Math.round((cell * h) / w))];
+  return [Math.max(1, Math.round((cell * w) / h)), cell];
+}
+
+function easeSmooth(t) { return t * t * (3 - 2 * t); }
+
+const GROUP_PALETTE = [
+  [0.9, 0.62, 0.0], [0.34, 0.71, 0.91], [0.0, 0.62, 0.45], [0.94, 0.89, 0.26], [0.0, 0.45, 0.7],
+  [0.84, 0.37, 0.0], [0.8, 0.47, 0.65], [0.55, 0.34, 0.65], [0.36, 0.78, 0.66],
+];
+function PALETTE_GROUP(k) { return GROUP_PALETTE[k % GROUP_PALETTE.length]; }
+
+/** Страницы миниатюр текстурами (готовые; остальные кадры — точками). */
+export async function loadTextures(model, renderer3d) {
+  const loader = new THREE.TextureLoader();
+  const out = new Map();
+  await Promise.all(model.pages.filter((p) => p.ready).map(async (p) => {
+    try {
+      const tex = await loader.loadAsync(`/api/v1/atlas/page/${p.page}?v=${encodeURIComponent(p.version)}`);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = renderer3d?.capabilities?.getMaxAnisotropy?.() ?? 1;
+      out.set(p.page, tex);
+    } catch {
+      /* страница не пришла — её кадры точками */
+    }
+  }));
+  return out;
+}

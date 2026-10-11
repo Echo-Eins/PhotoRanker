@@ -1,8 +1,9 @@
 // Маршрутизатор интерфейса отбора: какой экран показать по адресу.
+import { renderAtlas } from './atlas/atlas.js';
 import { inApp, installDesktop, renderImport, renderLayout } from './desktop.js';
 import { renderLibrary } from './library.js';
 import { renderServer } from './server.js';
-import { escapeHtml, events, jobs, showHelp } from './shell.js';
+import { atlasReturn, escapeHtml, events, jobs, showHelp } from './shell.js';
 import { ShootView, loadShoot } from './shoot.js';
 import { CompareView, LoupeView } from './viewer.js';
 
@@ -12,6 +13,7 @@ const $ = (sel) => document.querySelector(sel);
 // #/                          библиотека
 // #/s/<съёмка>                сетка
 // #/server                    сервер: состояние, устройства, сопряжение
+// #/atlas?…                   Атлас: пространство групп и кадров (docs/ATLAS.md)
 // #/import                    импорт карты или папки (только в окне приложения)
 // #/layout/<съёмка>           раскладка на диск (только в окне приложения)
 // #/s/<съёмка>/p/<путь|id>    кадр
@@ -19,6 +21,7 @@ const $ = (sel) => document.querySelector(sel);
 export function parseRoute(hash) {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'server') return { name: 'server' };
+  if (parts[0]?.startsWith('atlas')) return { name: 'atlas' };
   if (parts[0]?.startsWith('import')) return { name: 'import', params: new URLSearchParams(hash.split('?')[1] ?? '') };
   if (parts[0] === 'layout' && parts[1]) return { name: 'layout', shoot: decodeURIComponent(parts[1]) };
   if (parts[0] !== 's' || !parts[1]) return { name: 'library' };
@@ -44,6 +47,8 @@ async function route() {
       active = await renderLibrary(view);
     } else if (r.name === 'server') {
       active = await renderServer(view);
+    } else if (r.name === 'atlas') {
+      active = await renderAtlas(view, location.hash);
     } else if (r.name === 'import' || r.name === 'layout') {
       if (!inApp) throw new Error('импорт с карты и раскладка на диск — в приложении PhotoRanker на ПК');
       active = r.name === 'import' ? await renderImport(view, r.params) : await renderLayout(view, r.shoot);
@@ -51,6 +56,7 @@ async function route() {
       const state = await loadShoot(r.shoot);
       if (token !== routing) return;
       // кадр — по пути или по photo_id (ссылки ui_path манифеста)
+      if (r.name !== 'photo') atlasReturn.hash = null; // вернуться в Атлас — только из кадра
       if (r.name === 'shoot') {
         active = new ShootView(view, state);
         if (inApp) {

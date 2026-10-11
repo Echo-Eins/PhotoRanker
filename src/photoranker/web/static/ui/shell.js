@@ -255,3 +255,6 @@ export function setCrumbs(items) {
   });
 }
 
+
+/** Вернуться в Атлас на место полёта из просмотра кадра (Esc, «Сетка»). */
+export const atlasReturn = { hash: null };

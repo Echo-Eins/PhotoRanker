@@ -7,6 +7,9 @@
   <title>PhotoRanker</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%235aa9ff'/%3E%3Ccircle cx='8' cy='8' r='3.2' fill='%23111'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/ui/ui.css">
+  <script type="importmap">
+    { "imports": { "three": "/static/vendor/three/three.module.min.js", "three/addons/": "/static/vendor/three/addons/" } }
+  </script>
   <script type="module" src="/static/ui/app.js"></script>
 </head>
 <body>
@@ -15,6 +18,7 @@
     <nav id="crumbs" class="crumbs" aria-label="Где вы"></nav>
     <span class="spacer"></span>
     <div id="jobs" class="jobs" aria-live="polite"></div>
+    <a id="atlas-link" class="icon-btn" href="#/atlas" title="Атлас: пространство групп и кадров" aria-label="Атлас">◈</a>
     <a id="server-link" class="icon-btn" href="#/server" title="Сервер: состояние, устройства, сопряжение" aria-label="Сервер">⚙</a>
     <button type="button" id="help-button" class="icon-btn" title="Клавиши (?)" aria-label="Клавиши">?</button>
   </header>

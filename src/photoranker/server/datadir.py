@@ -49,6 +49,11 @@ class DataDir:
         return self.root / "logs"
 
     @property
+    def atlas(self) -> Path:
+        """Атлас: раскладки пространства, клетки и страницы миниатюр (docs/ATLAS.md)."""
+        return self.root / "atlas"
+
+    @property
     def app_updates(self) -> Path:
         """Подписанные сборки приложения на ПК — сервер раздаёт их сопряжённым устройствам."""
         return self.root / "app-updates"

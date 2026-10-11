@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from photoranker.atlas import data as atlas_data
+from photoranker.atlas.service import AtlasService, photo_source
 from photoranker.domain.photo import ShootId
 from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
@@ -226,7 +228,39 @@ def regroup(
             models_dir=models_dir,
             cancelled=ctx.cancelled,
         )
+        # группы и кадры библиотеки обновлены — Атлас досчитает раскладку и миниатюры
+        jobs.submit(ctx.catalog, JobKind.ATLAS, None, {})
         return {"changed": out}
+
+    return run
+
+
+def atlas_job(library: Library, atlas: AtlasService, workers: int) -> Handler:
+    """Атлас библиотеки: «Сходство» (UMAP — дорого, поэтому в задании), клетки, миниатюры,
+    страницы. Остальные раскладки считаются по запросу."""
+
+    def run(ctx: JobContext) -> Mapping[str, Any]:
+        ctx.say("данные Атласа")
+        a = atlas_data.build(ctx.catalog, library.display, "library", atlas.columns)
+        vec = atlas.vectors(ctx.catalog, library.display, a)
+        changed = atlas.update_similarity(vec, ctx.say)
+        if ctx.cancelled():
+            return {"similarity": changed}
+        pages = atlas.update_pages(
+            ctx.catalog,
+            a,
+            photo_source(library),
+            workers=max(1, workers),
+            say=ctx.say,
+            progress=ctx.progress,
+            cancelled=ctx.cancelled,
+        )
+        return {
+            "similarity": changed,
+            "pages": pages,
+            "photos": len(a.ids),
+            "vectors": vec.stamp.role,
+        }
 
     return run
 
@@ -242,6 +276,7 @@ def handlers(
     sandbox: Sandbox | None = None,
     geo_dir: Path | None = None,
     models_dir: Path | None = None,
+    atlas: AtlasService | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
@@ -251,4 +286,5 @@ def handlers(
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
         JobKind.GROUPS: regroup(library.display, sandbox, geo_dir, models_dir),
+        **({JobKind.ATLAS: atlas_job(library, atlas, workers)} if atlas is not None else {}),
     }

@@ -15,7 +15,14 @@ from typing import Any
 import numpy as np
 
 from photoranker.domain.edits import apply_edits
-from photoranker.domain.photo import CaptureInfo, PhotoId, PhotoRecord, ShootId, TimeSource
+from photoranker.domain.photo import (
+    CaptureInfo,
+    PhotoId,
+    PhotoLocation,
+    PhotoRecord,
+    ShootId,
+    TimeSource,
+)
 from photoranker.domain.subjects import SubjectCategory, Subjects
 from photoranker.geo import (
     EARTH_RADIUS_M,
@@ -61,9 +68,10 @@ ANIMAL_NAMES = {
 def refresh_shoot(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
     """Группы съёмки: события, затем серии (по результату стадии серий, правки в нём уже
     учтены) с родителем — событием; рёбра «почти дубликат» и «похож»."""
-    changed, parents = events(catalog, shoot)
+    rows = catalog.shoot_photos(shoot)  # одно чтение на события и рёбра
+    changed, parents = events(catalog, shoot, rows)
     if display.has("embedding"):
-        changed |= shoot_edges(catalog, shoot, display)
+        changed |= shoot_edges(catalog, shoot, display, photos=rows)
     if display.has("series"):
         artifact = catalog.artifact(shoot_scope(shoot), "series", display.fingerprint("series"))
         digest = hashlib.sha256(
@@ -146,10 +154,15 @@ def _when(rec: PhotoRecord, pid: str) -> tuple[float, str]:
     return (math.inf if key is None else key, pid)
 
 
-def events(catalog: Catalog, shoot: ShootId) -> tuple[bool, dict[str, str]]:
+def events(
+    catalog: Catalog,
+    shoot: ShootId,
+    rows: Sequence[tuple[PhotoLocation, PhotoRecord]] | None = None,
+) -> tuple[bool, dict[str, str]]:
     """События съёмки с правками пользователя (вид «событие»); результат — изменились ли
     группы и событие каждого кадра (родитель его серии)."""
-    rows = catalog.shoot_photos(shoot)
+    if rows is None:
+        rows = catalog.shoot_photos(shoot)
     records: dict[str, PhotoRecord] = {rec.id: rec for _, rec in rows}
     scope = shoot_scope(shoot)
     places: dict[str, Group] = {
@@ -425,25 +438,35 @@ def same_moment_other_file(a: PhotoRecord, b: PhotoRecord, similarity: float) ->
     return False
 
 
-def shoot_edges(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
+def shoot_edges(
+    catalog: Catalog,
+    shoot: ShootId,
+    display: Pipeline,
+    photos: Sequence[tuple[PhotoLocation, PhotoRecord]] | None = None,
+) -> bool:
     """Рёбра съёмки по эмбеддингам DINOv2: «почти дубликат» (другая версия того же снимка →
     duplicate_of) и «похож» (k ближайших со сходством ≥ порога). Пересчёт — только если
     изменились эмбеддинги или состав."""
     from photoranker.domain.series import Embedding
 
     fp = display.fingerprint("embedding")
-    arts = catalog.shoot_artifacts(shoot, "embedding", fp)
-    records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot)}
+    # отпечаток входа — по метаданным результатов: тела (20 000 векторов съёмки — секунды)
+    # читаются, только если пересчёт и правда нужен
+    meta = catalog.shoot_artifacts(shoot, "embedding", fp, payload=False)
+    if photos is None:
+        photos = catalog.shoot_photos(shoot)
+    records = {rec.id: rec for _, rec in photos}
     scope = shoot_scope(shoot)
     marker = hashlib.sha256(
         "|".join(
-            sorted(f"{p}@{a.created_at}" for p, a in arts.items() if a.status == "ok")
+            sorted(f"{p}@{a.created_at}" for p, a in meta.items() if a.status == "ok")
             + sorted(records)
         ).encode()
     ).hexdigest()
     key = f"edges:{scope}"
     if catalog.setting(key) == marker:
         return False
+    arts = catalog.shoot_artifacts(shoot, "embedding", fp)
     ids = sorted(p for p, a in arts.items() if a.status == "ok" and a.payload and p in records)
     vectors = (
         np.stack([decode(Embedding, arts[PhotoId(p)].payload).vector for p in ids])  # type: ignore[arg-type]

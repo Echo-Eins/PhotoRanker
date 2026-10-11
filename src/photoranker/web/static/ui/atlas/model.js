@@ -1,0 +1,356 @@
+// Модель Атласа (docs/ATLAS.md, раздел 1): всё, кроме рисования, — столбцы кадров, раскладки,
+// фильтры, поиск, выделение, уровни, цвет и размер. Сцена 3D и плоский режим — два
+// рисовальщика одной модели: что умеет одна, умеет и другая.
+
+export const LAYOUTS = [
+  ['similarity', 'Сходство'],
+  ['time', 'Время'],
+  ['people', 'Люди'],
+  ['places', 'Места'],
+  ['quality', 'Качество'],
+  ['custom', 'Свои оси'],
+];
+export const DECISION_NAMES = { best: 'лучший', keep: 'оставить', review: 'проверить', reject: 'брак', duplicate: 'дубликат' };
+// цвет рамки решения: зелёный — лучший и оставить, жёлтый — проверить, красный — брак, серый — дубликат
+export const DECISION_COLORS = { best: [0.25, 0.73, 0.31], keep: [0.25, 0.6, 0.35], review: [0.82, 0.6, 0.13], reject: [0.97, 0.32, 0.29], duplicate: [0.5, 0.52, 0.56] };
+// палитра групп, различимая при дальтонизме (Okabe–Ito) и её продолжение
+export const PALETTE = [
+  [0.9, 0.62, 0.0], [0.34, 0.71, 0.91], [0.0, 0.62, 0.45], [0.94, 0.89, 0.26], [0.0, 0.45, 0.7],
+  [0.84, 0.37, 0.0], [0.8, 0.47, 0.65], [0.6, 0.6, 0.6], [0.55, 0.34, 0.65], [0.36, 0.78, 0.66],
+];
+export const KIND_NAMES = {
+  event: 'События', series: 'Серии', place: 'Места', visual: 'Сгустки', person: 'Люди',
+  animal: 'Животные', manual: 'Коллекции', album: 'Альбомы',
+};
+export const FEATURES = {
+  t: 'время', score: 'балл', sharpness: 'резкость цели', exposure: 'экспозиция',
+  rating: 'рейтинг', decision: 'решение',
+};
+
+const DPR_FLOOR = 0.5;
+
+/** Простой источник событий. */
+class Emitter {
+  constructor() { this.handlers = new Map(); }
+  on(type, fn) {
+    if (!this.handlers.has(type)) this.handlers.set(type, new Set());
+    this.handlers.get(type).add(fn);
+    return () => this.handlers.get(type)?.delete(fn);
+  }
+  emit(type, data) {
+    for (const fn of this.handlers.get(type) ?? []) {
+      try { fn(data); } catch (e) { console.warn(e); }
+    }
+  }
+}
+
+export function quantileAxis(values, lo = 2, hi = 98) {
+  const ok = [];
+  for (const v of values) if (Number.isFinite(v)) ok.push(v);
+  ok.sort((a, b) => a - b);
+  const q = (p) => ok[Math.min(ok.length - 1, Math.max(0, Math.round((p / 100) * (ok.length - 1))))];
+  const a = ok.length ? q(lo) : 0;
+  const b = ok.length ? q(hi) : 1;
+  const span = b > a ? b - a : 1;
+  const out = new Float32Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    out[i] = Number.isFinite(v) ? Math.min(1, Math.max(0, (v - a) / span)) * 100 - 50 : -58;
+  }
+  return out;
+}
+
+export class AtlasModel extends Emitter {
+  constructor(scope) {
+    super();
+    this.scope = scope;
+    this.layout = 'similarity';
+    this.layouts = new Map(); // имя → Float32Array(N*3)
+    this.exact = new Map(); // имя → раскладка окончательная (не временная)
+    this.customAxes = ['score', 'sharpness', 't'];
+    this.colorBy = 'decision';
+    this.sizeBy = 'none';
+    this.timeRange = null; // [t0, t1] — фильтр ленты времени
+    this.focus = []; // стек групп: уровни «библиотека › событие › серия»
+    this.highlight = null; // Uint8Array — совпадения поиска (null — поиска нет)
+    this.etag = null;
+  }
+
+  async load() {
+    const headers = this.etag ? { 'If-None-Match': this.etag } : {};
+    const r = await fetch(`/api/v1/atlas?scope=${encodeURIComponent(this.scope)}`, { headers });
+    if (r.status === 304) return false;
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `Атлас: ошибка ${r.status}`);
+    this.etag = r.headers.get('ETag');
+    this.ingest(await r.json());
+    return true;
+  }
+
+  ingest(d) {
+    const p = d.photos;
+    const n = p.id.length;
+    this.n = n;
+    this.revision = d.revision;
+    this.vectors = d.vectors;
+    this.ids = p.id;
+    this.index = new Map(p.id.map((id, i) => [id, i]));
+    this.shoots = d.shoots;
+    this.shoot = Uint16Array.from(p.shoot);
+    this.t = Float64Array.from(p.t, (x) => (x == null ? NaN : x));
+    this.decisionNames = d.decisions;
+    this.decision = Uint8Array.from(p.decision);
+    this.rating = Int8Array.from(p.rating);
+    const f32 = (xs) => Float32Array.from(xs, (x) => (x == null ? NaN : x));
+    this.score = f32(p.score);
+    this.sharpness = f32(p.sharpness);
+    this.exposure = f32(p.exposure);
+    this.w = Uint16Array.from(p.w);
+    this.h = Uint16Array.from(p.h);
+    this.cell = Int32Array.from(p.cell);
+    this.photoGroups = p.groups;
+    this.findings = p.findings;
+    this.groups = d.groups.map((g, i) => ({ ...g, index: i, members: [] }));
+    for (let i = 0; i < n; i++) for (const g of p.groups[i]) this.groups[g].members.push(i);
+    this.byKind = {};
+    for (const g of this.groups) (this.byKind[g.kind] ??= []).push(g);
+    // группа кадра по виду — первая (событие, серия, место, сгусток)
+    this.of = {};
+    for (const kind of ['event', 'series', 'place', 'visual']) {
+      const arr = new Int32Array(n).fill(-1);
+      for (const g of this.byKind[kind] ?? []) for (const i of g.members) if (arr[i] < 0) arr[i] = g.index;
+      this.of[kind] = arr;
+    }
+    this.pages = d.pages;
+    this.texture = d.texture;
+    this.available = new Map(d.layouts.map((l) => [l.name, l]));
+    this.exactAll = d.exact;
+    this.selected = new Uint8Array(n);
+    this.selectedCount = 0;
+    this.visible = new Uint8Array(n).fill(1);
+    this.layouts.clear();
+    this.recolor();
+    this.emit('data');
+  }
+
+  // ---- раскладки ----
+  async positions(name = this.layout) {
+    if (name === 'custom') return this.customPositions();
+    if (this.layouts.has(name)) return this.layouts.get(name);
+    const r = await fetch(`/api/v1/atlas/layout/${name}?scope=${encodeURIComponent(this.scope)}`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `раскладки «${name}» нет`);
+    const pos = new Float32Array(await r.arrayBuffer());
+    this.layouts.set(name, pos);
+    this.exact.set(name, r.headers.get('X-Atlas-Exact') === '1');
+    return pos;
+  }
+
+  feature(name) {
+    const n = this.n;
+    switch (name) {
+      case 't': return Array.from(this.t);
+      case 'score': return Array.from(this.score);
+      case 'sharpness': return Array.from(this.sharpness);
+      case 'exposure': return Array.from(this.exposure);
+      case 'rating': return Array.from(this.rating, (r) => (r < 0 ? NaN : r));
+      case 'decision': return Array.from(this.decision);
+      default: return new Array(n).fill(NaN);
+    }
+  }
+
+  customPositions() {
+    const axes = this.customAxes.map((f) => quantileAxis(this.feature(f)));
+    const out = new Float32Array(this.n * 3);
+    for (let i = 0; i < this.n; i++) {
+      out[i * 3] = axes[0][i];
+      out[i * 3 + 1] = axes[1][i];
+      out[i * 3 + 2] = axes[2][i];
+    }
+    return out;
+  }
+
+  async setLayout(name) {
+    if (name !== 'custom' && this.available.get(name)?.available === false) throw new Error(this.available.get(name).why);
+    const pos = await this.positions(name);
+    this.layout = name;
+    this.emit('layout', { name, pos });
+    return pos;
+  }
+
+  /** Центры групп в раскладке: среднее кадров группы, радиус — 90-й перцентиль. */
+  centers(pos) {
+    const out = new Float32Array(this.groups.length * 4);
+    for (const g of this.groups) {
+      let x = 0; let y = 0; let z = 0;
+      for (const i of g.members) { x += pos[i * 3]; y += pos[i * 3 + 1]; z += pos[i * 3 + 2]; }
+      const m = Math.max(1, g.members.length);
+      x /= m; y /= m; z /= m;
+      const d = g.members.map((i) => Math.hypot(pos[i * 3] - x, pos[i * 3 + 1] - y, pos[i * 3 + 2] - z)).sort((a, b) => a - b);
+      out.set([x, y, z, d.length ? d[Math.floor(d.length * 0.9)] : 1], g.index * 4);
+    }
+    return out;
+  }
+
+  // ---- фильтры и уровни ----
+  setTimeRange(range) {
+    this.timeRange = range;
+    this.refilter();
+  }
+
+  get focusGroup() { return this.focus.length ? this.groups[this.focus[this.focus.length - 1]] : null; }
+
+  enter(groupIndex) {
+    if (this.focus[this.focus.length - 1] === groupIndex) return;
+    this.focus.push(groupIndex);
+    this.refilter();
+    this.emit('focus');
+  }
+
+  up() {
+    if (!this.focus.length) return false;
+    this.focus.pop();
+    this.refilter();
+    this.emit('focus');
+    return true;
+  }
+
+  setFocus(stack) {
+    this.focus = stack.filter((g) => g >= 0 && g < this.groups.length);
+    this.refilter();
+    this.emit('focus');
+  }
+
+  /** Видимые кадры: лента времени и уровень (кадры группы в фокусе). */
+  refilter() {
+    const vis = this.visible;
+    const g = this.focusGroup;
+    const inFocus = g ? new Uint8Array(this.n) : null;
+    if (g) for (const i of g.members) inFocus[i] = 1;
+    const [t0, t1] = this.timeRange ?? [-Infinity, Infinity];
+    for (let i = 0; i < this.n; i++) {
+      const t = this.t[i];
+      const okTime = !this.timeRange || (Number.isFinite(t) && t >= t0 && t <= t1);
+      vis[i] = okTime && (!inFocus || inFocus[i]) ? 1 : 0;
+    }
+    this.emit('visibility');
+  }
+
+  crumbs() {
+    return [{ text: 'Библиотека', level: 0 }, ...this.focus.map((g, k) => ({ text: this.groups[g].name, level: k + 1 }))];
+  }
+
+  // ---- выделение ----
+  select(indices, mode = 'replace') {
+    if (mode === 'replace') this.selected.fill(0);
+    for (const i of indices) this.selected[i] = mode === 'remove' ? 0 : 1;
+    this.selectedCount = this.selected.reduce((a, b) => a + b, 0);
+    this.emit('selection');
+  }
+
+  selectedIndices() {
+    const out = [];
+    for (let i = 0; i < this.n; i++) if (this.selected[i]) out.push(i);
+    return out;
+  }
+
+  // ---- поиск: имена групп и язык запросов умных альбомов ----
+  async search(q) {
+    const query = q.trim();
+    if (!query) {
+      this.highlight = null;
+      this.results = [];
+      this.emit('highlight');
+      return [];
+    }
+    const low = query.toLocaleLowerCase('ru');
+    const words = (name) => name.toLocaleLowerCase('ru').split(/[\s,·()«»"-]+/).filter(Boolean);
+    const groups = this.groups
+      .filter((g) => g.name.toLocaleLowerCase('ru').startsWith(low) || words(g.name).some((w) => w.startsWith(low)))
+      .sort((a, b) => (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || b.size - a.size);
+    const mask = new Uint8Array(this.n);
+    for (const g of groups) for (const i of g.members) mask[i] = 1;
+    let photos = [];
+    if (/[:<>=]/.test(query)) {
+      const r = await fetch(`/api/v1/query?q=${encodeURIComponent(query)}`).then((x) => x.json());
+      if (!r.ok) throw new Error(`запрос: ${r.error} (знак ${r.position + 1})`);
+      photos = r.photos.map((id) => this.index.get(id)).filter((i) => i != null);
+      for (const i of photos) mask[i] = 1;
+    }
+    this.highlight = mask;
+    this.results = [...groups.map((g) => ({ kind: 'group', group: g })), ...(photos.length ? [{ kind: 'photos', photos }] : [])];
+    this.emit('highlight');
+    return this.results;
+  }
+
+  // ---- цвет и размер ----
+  recolor() {
+    const n = this.n;
+    const col = new Float32Array(n * 3);
+    const size = new Float32Array(n).fill(1);
+    const by = this.colorBy;
+    const pal = (k) => PALETTE[((k % PALETTE.length) + PALETTE.length) % PALETTE.length];
+    const ramp = (x) => {
+      // от синего через жёлтый к зелёному: «плохо — хорошо», не только красный/зелёный
+      const v = Math.min(1, Math.max(0, x));
+      return v < 0.5 ? [0.27 + v * 1.1, 0.4 + v * 0.8, 0.85 - v * 1.2] : [0.82 - (v - 0.5) * 1.1, 0.8 - (v - 0.5) * 0.15, 0.25 + (v - 0.5) * 0.1];
+    };
+    const qScore = quantileAxis(Array.from(this.score));
+    for (let i = 0; i < n; i++) {
+      let c;
+      if (by === 'decision') c = DECISION_COLORS[this.decisionNames[this.decision[i]]] ?? [0.6, 0.6, 0.6];
+      else if (by === 'event' || by === 'place' || by === 'visual' || by === 'series') c = this.of[by][i] < 0 ? [0.35, 0.37, 0.42] : pal(this.of[by][i]);
+      else if (by === 'person') {
+        const g = this.photoGroups[i].find((k) => this.groups[k].kind === 'person');
+        c = g == null ? [0.35, 0.37, 0.42] : pal(g);
+      } else if (by === 'finding') c = this.findings[i].length ? pal(FINDING_ORDER(this.findings[i][0])) : [0.35, 0.37, 0.42];
+      else if (by === 'score') c = Number.isFinite(this.score[i]) ? ramp((qScore[i] + 50) / 100) : [0.35, 0.37, 0.42];
+      else if (by === 'rating') c = this.rating[i] < 0 ? DECISION_COLORS.reject : ramp(this.rating[i] / 5);
+      else c = [0.7, 0.72, 0.78];
+      col.set(c, i * 3);
+      if (this.sizeBy === 'score') size[i] = Number.isFinite(this.score[i]) ? 0.6 + (qScore[i] + 50) / 100 : 0.6;
+      else if (this.sizeBy === 'rating') size[i] = this.rating[i] < 0 ? 0.5 : 0.7 + this.rating[i] * 0.12;
+      // уровень «серия»: лучший крупнее, брак мельче
+      const d = this.decisionNames[this.decision[i]];
+      if (d === 'best') size[i] *= 1.35;
+      else if (d === 'reject') size[i] *= 0.7;
+    }
+    this.colors = col;
+    this.sizes = size;
+    this.emit('colors');
+  }
+
+  setColorBy(by) { this.colorBy = by; this.recolor(); }
+  setSizeBy(by) { this.sizeBy = by; this.recolor(); }
+
+  /** Решение для кадров (P/X/U/0–5) — на сервер по съёмкам, сразу и в модели. */
+  async decide(indices, change) {
+    const byShoot = new Map();
+    for (const i of indices) {
+      const sid = this.shoots[this.shoot[i]].id;
+      if (!byShoot.has(sid)) byShoot.set(sid, []);
+      byShoot.get(sid).push({ photo_id: this.ids[i], ...change });
+    }
+    for (const [sid, items] of byShoot) {
+      const r = await fetch(`/api/v1/shoots/${encodeURIComponent(sid)}/decisions`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-PhotoRanker': '1' }, body: JSON.stringify({ items }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `решение: ошибка ${r.status}`);
+    }
+    // в модели — сразу; итог с правилами серий придёт с новой ревизией
+    const code = (v) => this.decisionNames.indexOf(v);
+    for (const i of indices) {
+      if (change.choice === 'reject') { this.decision[i] = code('reject'); this.rating[i] = -1; }
+      else if (change.choice === 'keep' && this.decision[i] === code('reject')) this.decision[i] = code('keep');
+      else if (change.choice === 'best') this.decision[i] = code('best');
+      if (Number.isInteger(change.rating)) this.rating[i] = change.rating;
+    }
+    this.recolor();
+  }
+}
+
+export const KIND_ORDER = { event: 0, place: 1, person: 2, visual: 3, animal: 4, series: 5, manual: 6, album: 7 };
+const FINDING_ORDER = (code) => {
+  let h = 0;
+  for (const ch of code) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h;
+};
+export { DPR_FLOOR };

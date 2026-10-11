@@ -302,3 +302,16 @@ def get_graph(
         )
     except GraphError as e:
         raise HTTPException(400, str(e)) from e
+
+
+@router.get("/graph/neighbors")
+def graph_neighbors(request: Request, node: str, hops: int = 1, limit: int = 60) -> dict[str, Any]:
+    """Соседи кадра или группы на 1–2 шага — локальный граф Атласа."""
+    from photoranker.server.graph import GraphError, neighbors
+
+    if limit < 2 or limit > 400:
+        raise HTTPException(400, "limit — от 2 до 400")
+    try:
+        return neighbors(services(request).db.catalog(), node, hops=hops, limit=limit)
+    except GraphError as e:
+        raise HTTPException(400, str(e)) from e

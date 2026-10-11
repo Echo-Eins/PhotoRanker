@@ -10,6 +10,7 @@
 делает недействительными только её результаты и результаты зависящих от неё стадий.
 """
 
+import functools
 import hashlib
 import sqlite3
 import uuid
@@ -394,6 +395,13 @@ class SchemaMismatchError(RuntimeError):
 
 class MigrationError(RuntimeError):
     pass
+
+
+@functools.lru_cache(maxsize=100_000)
+def _capture(text: str) -> CaptureInfo:
+    """Данные съёмки кадра по их JSON — с кэшем: запись неизменяема, а общий кодек дорог
+    (≈ 0,1 мс на кадр; группы и манифест съёмки в 20 000 кадров читают её не раз)."""
+    return decode(CaptureInfo, Encoded(text, None))
 
 
 class Catalog:
@@ -896,7 +904,7 @@ class Catalog:
             byte_size=row["byte_size"],
             stored_size=Size(row["stored_width"], row["stored_height"]),
             orientation=Orientation(row["orientation"]),
-            capture=decode(CaptureInfo, Encoded(row["capture"], None)),
+            capture=_capture(row["capture"]),
         )
 
     # --- артефакты ---------------------------------------------------------------

@@ -227,3 +227,119 @@ def _photos_level(
                 out_edges.append({"a": a, "b": b, "kind": "time", "weight": round(weight, 4)})
     nxt = cursor + limit if cursor + limit < len(order) else None
     return {"nodes": nodes, "edges": out_edges, "next": nxt, "total": len(order)}
+
+
+NEIGHBOR_KINDS = ("event", "series", "person", "place", "visual", "animal", "manual", "album")
+
+
+def neighbors(catalog: Catalog, node: str, *, hops: int = 1, limit: int = 60) -> dict[str, Any]:
+    """Локальный граф (PLATFORM, 6.4): соседи кадра или группы на 1–2 шага — для панели
+    «граф выбранного» Атласа. Кадр: похожие, почти дубликаты, соседи по времени в событии
+    и его группы; группа: её кадры (лучшие первыми), похожие группы, люди вместе на кадре,
+    родитель."""
+    if hops not in (1, 2):
+        raise GraphError("шагов — 1 или 2")
+    nodes: dict[str, dict[str, Any]] = {}
+    edges: list[dict[str, Any]] = []
+    seen_edges: set[tuple[str, str, str]] = set()
+
+    def add_edge(a: str, b: str, kind: str, weight: float) -> None:
+        key = (min(a, b), max(a, b), kind)
+        if key not in seen_edges and len(edges) < limit * 3:
+            seen_edges.add(key)
+            edges.append({"a": a, "b": b, "kind": kind, "weight": round(float(weight), 4)})
+
+    def add_photo(pid: str) -> bool:
+        if pid in nodes or len(nodes) >= limit:
+            return pid in nodes
+        nodes[pid] = {
+            "id": pid,
+            "type": "photo",
+            "kind": "photo",
+            "name": pid,
+            "size": 1,
+            "cover": pid,
+        }
+        return True
+
+    def add_group(g: Group) -> bool:
+        if g.id in nodes or len(nodes) >= limit:
+            return g.id in nodes
+        nodes[g.id] = {**_group_node(g)}
+        return True
+
+    def photo_hop(pid: str) -> list[str]:
+        out: list[str] = []
+        rows = catalog.fetch(
+            "SELECT kind, a, b, weight FROM edges WHERE kind IN ('similar', 'duplicate')"
+            " AND (a = ? OR b = ?) ORDER BY weight DESC LIMIT ?",
+            (pid, pid, limit),
+        )
+        for r in rows:
+            other = r["b"] if r["a"] == pid else r["a"]
+            if add_photo(other):
+                add_edge(pid, other, r["kind"], r["weight"])
+                out.append(other)
+        for g in library_groups_for(catalog, [pid]) + _shoot_groups_of(catalog, pid):
+            if g.kind.value in NEIGHBOR_KINDS and add_group(g):
+                add_edge(pid, g.id, "member", 1.0)
+            if g.kind is GroupKind.EVENT:
+                ordered = _by_time(catalog, list(g.members))
+                if pid in ordered:
+                    k = ordered.index(pid)
+                    for j in (k - 1, k + 1):
+                        if 0 <= j < len(ordered) and add_photo(ordered[j]):
+                            add_edge(pid, ordered[j], "time", 1.0)
+                            out.append(ordered[j])
+        return out
+
+    g = group(catalog, node)
+    if g is not None:
+        add_group(g)
+        # кадры группы — лучшие первыми (по решению системы нет: по порядку состава)
+        for pid in g.members[: max(1, limit // 3)]:
+            if add_photo(pid):
+                add_edge(g.id, pid, "member", 1.0)
+        rows = catalog.fetch(
+            "SELECT kind, a, b, weight FROM edges WHERE scope = 'library'"
+            " AND kind IN ('group_similar', 'cooccur') AND (a = ? OR b = ?)"
+            " ORDER BY weight DESC LIMIT ?",
+            (g.id, g.id, limit),
+        )
+        for r in rows:
+            other = group(catalog, r["b"] if r["a"] == g.id else r["a"])
+            if other is not None and add_group(other):
+                add_edge(g.id, other.id, r["kind"], r["weight"])
+        if g.parent:
+            parent = group(catalog, g.parent)
+            if parent is not None and add_group(parent):
+                add_edge(g.id, parent.id, "contains", 1.0)
+    elif catalog.photo(PhotoId(node)) is not None:
+        add_photo(node)
+        first = photo_hop(node)
+        if hops == 2:
+            for nxt in first:
+                if len(nodes) >= limit:
+                    break
+                photo_hop(nxt)
+    else:
+        raise GraphError(f"нет кадра или группы {node}")
+    return {"nodes": list(nodes.values()), "edges": edges, "center": node}
+
+
+def _shoot_groups_of(catalog: Catalog, photo: str) -> list[Group]:
+    """Группы съёмок (события, серии), где есть кадр."""
+    out: list[Group] = []
+    for r in catalog.fetch(
+        "SELECT DISTINCT shoot_id FROM photo_locations WHERE photo_id = ?", (photo,)
+    ):
+        for kind in (GroupKind.EVENT, GroupKind.SERIES):
+            out += [g for g in groups(catalog, ShootId(r["shoot_id"]), kind) if photo in g.members]
+    return out
+
+
+def _by_time(catalog: Catalog, ids: list[str]) -> list[str]:
+    """Кадры по времени съёмки (без времени — в конце) одним запросом."""
+    rows = _in(catalog, "SELECT id, capture_sort FROM photos WHERE id IN ({})", ids)
+    when = {r["id"]: r["capture_sort"] for r in rows}
+    return sorted(ids, key=lambda p: (when.get(p) is None, when.get(p) or 0.0, p))

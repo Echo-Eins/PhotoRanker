@@ -1,0 +1,91 @@
+// Мини-карта (PLATFORM, 6.4): проекция сверху и рамка обзора; щелчок — перелёт.
+
+export class Minimap {
+  constructor(canvas, model, getRenderer) {
+    this.canvas = canvas;
+    this.model = model;
+    this.getRenderer = getRenderer;
+    this.ctx = canvas.getContext('2d');
+    this.size = 168;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = this.size * dpr;
+    canvas.height = this.size * dpr;
+    canvas.style.width = `${this.size}px`;
+    canvas.style.height = `${this.size}px`;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvas.addEventListener('click', (e) => {
+      const r = canvas.getBoundingClientRect();
+      const [x, z] = this.unmap(e.clientX - r.left, e.clientY - r.top);
+      const rend = this.getRenderer();
+      if (rend.kind === '2d') rend.flyTo([x, z, 0], 30 / (rend.view.scale / 3));
+      else {
+        const t = rend.controls.target;
+        rend.flyTo([x, t.y, z], Math.max(10, rend.camera.position.distanceTo(t) * 0.35));
+      }
+    });
+  }
+
+  /** Точки — заново при смене раскладки; рамка — каждый кадр. */
+  rebuild() {
+    const r = this.getRenderer();
+    const pts = this.coords(r);
+    if (!pts) return;
+    let max = 1;
+    for (let k = 0; k < pts.length; k++) max = Math.max(max, Math.abs(pts[k]));
+    this.scale = (this.size / 2 - 6) / max;
+    const off = document.createElement('canvas');
+    off.width = this.size;
+    off.height = this.size;
+    const c = off.getContext('2d');
+    c.fillStyle = '#0b0f18';
+    c.fillRect(0, 0, this.size, this.size);
+    const col = this.model.colors;
+    for (let i = 0; i < this.model.n; i++) {
+      if (!this.model.visible[i]) continue;
+      const [x, y] = this.map(pts[i * 2], pts[i * 2 + 1]);
+      c.fillStyle = `rgb(${col[i * 3] * 255 | 0},${col[i * 3 + 1] * 255 | 0},${col[i * 3 + 2] * 255 | 0})`;
+      c.fillRect(x, y, 1, 1);
+    }
+    this.background = off;
+    this.draw();
+  }
+
+  coords(r) {
+    if (r.kind === '2d') return r.currentFlat();
+    if (!r.positions) return null;
+    const p = r.positions;
+    const out = new Float32Array((p.length / 3) * 2);
+    for (let i = 0; i < p.length / 3; i++) { out[i * 2] = p[i * 3]; out[i * 2 + 1] = p[i * 3 + 2]; }
+    return out;
+  }
+
+  map(x, z) { return [this.size / 2 + x * this.scale, this.size / 2 + z * this.scale]; }
+  unmap(px, py) { return [(px - this.size / 2) / this.scale, (py - this.size / 2) / this.scale]; }
+
+  draw() {
+    if (!this.background) return;
+    const { ctx } = this;
+    ctx.drawImage(this.background, 0, 0);
+    const r = this.getRenderer();
+    ctx.strokeStyle = '#5aa9ff';
+    ctx.lineWidth = 1.5;
+    if (r.kind === '2d') {
+      const w = r.width / r.view.scale;
+      const h = r.height / r.view.scale;
+      const [x, y] = this.map(r.view.x - w / 2, r.view.y - h / 2);
+      ctx.strokeRect(x, y, w * this.scale, h * this.scale);
+    } else {
+      const t = r.controls.target;
+      const p = r.camera.position;
+      const dist = p.distanceTo(t);
+      const reach = Math.tan(((r.camera.fov / 2) * Math.PI) / 180) * dist;
+      const [cx, cy] = this.map(t.x, t.z);
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(3, reach * this.scale), 0, Math.PI * 2);
+      ctx.stroke();
+      const [px, py] = this.map(p.x, p.z);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(px - 2, py - 2, 4, 4);
+    }
+  }
+}

@@ -25,6 +25,7 @@ dependencies = [
     "rawpy>=0.27",        # RAW: превью и проявка LibRaw (MIT; LibRaw LGPL-2.1/CDDL)
     "exiv2>=0.19",        # метаданные RAW, объектив по таблицам производителей (GPL-3+)
     "scikit-learn>=1.7",  # сгустки: DBSCAN мест, HDBSCAN эмбеддингов, BallTree (BSD-3)
+    "umap-learn>=0.5.12",  # раскладка Атласа (BSD-3; numba BSD-2, pynndescent BSD-2)
 ]
 
 [project.optional-dependencies]
@@ -50,7 +51,7 @@ photoranker = "photoranker.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"photoranker.web" = ["static/*", "static/ui/*"]
+"photoranker.web" = ["static/*", "static/ui/*", "static/ui/atlas/*", "static/vendor/three/*", "static/vendor/three/addons/*"]
 "photoranker.server" = ["schemas/*.json"]
 
 [tool.pytest.ini_options]

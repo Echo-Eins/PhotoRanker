@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from photoranker.atlas.service import AtlasService
 from photoranker.domain.photo import ShootId
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.pipeline import Pipeline
@@ -40,6 +41,7 @@ class Services:
     objects: ObjectStore
     uploads: Uploads
     sandbox: Sandbox
+    atlas: AtlasService
     setup_override: Callable[[], AnalysisSetup] | None = None
     started_at: float = field(default_factory=time.time)
 
@@ -103,6 +105,7 @@ def start(
     )
     sandbox = Sandbox(max_memory=config.sandbox_memory_bytes)
     analysis = setup or (lambda: _setup(config, people=people_enabled(db.catalog())))
+    atlas = AtlasService(data.atlas)
     runner = JobRunner(
         db,
         handlers(
@@ -115,6 +118,7 @@ def start(
             sandbox=sandbox,
             geo_dir=config.geo_dir,
             models_dir=config.models_dir,
+            atlas=atlas,
         ),
         notify,
     )
@@ -152,6 +156,7 @@ def start(
         objects,
         uploads,
         sandbox,
+        atlas,
         setup,
     )
     watcher.start()

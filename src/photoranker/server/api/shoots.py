@@ -205,6 +205,7 @@ _KIND = {
     JobKind.EXPORT: "экспорт",
     JobKind.GC: "очистка хранилища",
     JobKind.GROUPS: "пересчёт групп",
+    JobKind.ATLAS: "Атлас: раскладка и миниатюры",
 }
 
 

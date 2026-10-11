@@ -28,6 +28,7 @@ from photoranker.atlas import textures as T
 from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.domain.series import Embedding
 from photoranker.pipeline.pipeline import Pipeline
+from photoranker.server import albums
 from photoranker.storage.catalog import Catalog
 from photoranker.storage.codec import decode
 
@@ -534,6 +535,10 @@ class AtlasService:
             first = catalog()
             if first.shoots() and "library" not in self._snaps:
                 self.rebuild(first, display, "library")
+            # и факты поиска по библиотеке (язык запросов): обычно — с диска за доли секунды;
+            # столбцы Атласа на диске есть, а фактов нет (их ещё не писали) — сборка один раз
+            if first.shoots():
+                albums.library_facts(first, display)
         except Exception:
             log.exception("прогрев Атласа")
         while not self._stop.is_set():

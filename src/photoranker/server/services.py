@@ -12,7 +12,7 @@ from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
-from photoranker.server import jobs
+from photoranker.server import albums, jobs
 from photoranker.server.config import ServerConfig
 from photoranker.server.db import Database
 from photoranker.server.events import EventBus, RevisionWatcher
@@ -59,6 +59,7 @@ class Services:
         if self.warmer is not None:
             self.warmer.close()
         self.previews.close()
+        albums.set_facts_dir(None)
         self.runner.stop()
         self.watcher.stop()
         self.sandbox.close()
@@ -112,6 +113,7 @@ def start(
     sandbox = Sandbox(max_memory=config.sandbox_memory_bytes)
     analysis = setup or (lambda: _setup(config, people=people_enabled(db.catalog())))
     atlas = AtlasService(data.atlas)
+    albums.set_facts_dir(data.atlas / "facts")  # факты поиска по библиотеке между запусками
     runner = JobRunner(
         db,
         handlers(

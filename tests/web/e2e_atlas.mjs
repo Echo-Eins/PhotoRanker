@@ -64,7 +64,15 @@ try {
   await evaluate(`document.querySelector('.atlas-search').focus()`);
   await page('Input.insertText', { text: eventName });
   await key('Enter', 'Enter');
-  await sleep(1200);
+  await sleep(600);
+  // перелёт закончен: камера стоит (под нагрузкой перелёт дольше, чем пауза)
+  let still = null;
+  for (let k = 0; k < 60; k++) {
+    const cam = await evaluate('JSON.stringify(window.__atlas.renderer().cameraState())');
+    if (cam === still) break;
+    still = cam;
+    await sleep(250);
+  }
   out.focus = await evaluate('window.__atlas.model.focusGroup?.name ?? null');
   out.crumbs = await evaluate(`[...document.querySelectorAll('#crumbs a, #crumbs .here')].map((e) => e.textContent)`);
   const centre = await evaluate(`(() => { const a = window.__atlas; const g = a.model.focusGroup; const b = a.renderer().bounds(g.members); return [b.centre, b.radius]; })()`);

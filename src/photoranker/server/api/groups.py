@@ -7,7 +7,7 @@
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from photoranker.domain.photo import ShootId
@@ -78,8 +78,13 @@ def get_group(group_id: str, request: Request) -> dict[str, Any]:
 
 
 @router.get("/query")
-def check_query(request: Request, q: str) -> dict[str, Any]:
-    """Проверить запрос альбома: ошибка с местом или число найденных кадров библиотеки."""
+def check_query(
+    request: Request,
+    q: str,
+    limit: int = Query(500, ge=0, description="кадров в ответе; 0 — все (подсветка в Атласе)"),
+) -> dict[str, Any]:
+    """Проверить запрос альбома: ошибка с местом или число найденных кадров библиотеки.
+    Факты кадров — из кэша по ревизиям съёмок: запрос при наборе — миллисекунды."""
     from photoranker.server.query import QueryError
 
     s = services(request)
@@ -87,7 +92,7 @@ def check_query(request: Request, q: str) -> dict[str, Any]:
         photos = albums.evaluate(s.db.catalog(), s.library.display, q)
     except QueryError as e:
         return {"ok": False, "error": e.message, "position": e.position}
-    return {"ok": True, "count": len(photos), "photos": photos[:500]}
+    return {"ok": True, "count": len(photos), "photos": photos[:limit] if limit else photos}
 
 
 class GroupPatch(BaseModel):

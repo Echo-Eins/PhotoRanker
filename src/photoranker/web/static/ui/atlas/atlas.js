@@ -660,7 +660,13 @@ export async function renderAtlas(view, hash) {
     return frameSelection();
   }
 
-  search.addEventListener('input', () => { searchIndex = 0; runSearch(false); });
+  // имена групп — сразу; запрос к серверу (язык альбомов) — после паузы в наборе
+  let searchTimer = null;
+  search.addEventListener('input', () => {
+    searchIndex = 0;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => runSearch(false), /[:<>=]/.test(search.value) ? 160 : 0);
+  });
   search.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -921,6 +927,7 @@ export async function renderAtlas(view, hash) {
       clearTimeout(edgesTimer);
       clearTimeout(urlTimer); // ушли из Атласа — его адрес не записывать поверх нового
       clearTimeout(hoverPrefetch);
+      clearTimeout(searchTimer);
       window.removeEventListener('keyup', keyup);
       tour.stop();
       offs.forEach((f) => f());

@@ -19,6 +19,7 @@ from typing import Any
 
 from photoranker.domain.photo import ShootId
 from photoranker.pipeline.pipeline import Pipeline
+from photoranker.server import albums
 from photoranker.server import manifest as mf
 from photoranker.storage.catalog import Catalog
 
@@ -172,8 +173,13 @@ def shoot_columns(
     found = _cache.get(after)
     if found is None:
         requester = mf.Requester("local", "", True)
-        built = mf.build(catalog, fresh, display=display, requester=requester, server={})
+        facts: dict[Any, Any] = {}
+        built = mf.build(
+            catalog, fresh, display=display, requester=requester, server={}, facts_out=facts
+        )
         found = columns(built)
+        # тот же манифест — факты поиска по библиотеке (язык запросов): прогрев без своей сборки
+        albums.remember_facts(catalog, fresh.id, fresh.revision, shown, facts)
         _cache.put(after, found)
         if cache_dir is not None:
             _save_disk(_disk_path(cache_dir, fresh.id, fresh.revision, shown), found)

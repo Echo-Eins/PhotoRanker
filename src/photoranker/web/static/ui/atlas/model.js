@@ -381,8 +381,11 @@ export class AtlasModel extends Emitter {
     const mask = new Uint8Array(this.n);
     for (const g of groups) for (const i of g.members) mask[i] = 1;
     let photos = [];
+    const token = (this.searchToken = (this.searchToken ?? 0) + 1);
     if (/[:<>=]/.test(query)) {
-      const r = await fetch(`/api/v1/query?q=${encodeURIComponent(query)}`).then((x) => x.json());
+      // все совпадения (а не первые 500): подсветка — по всем кадрам области
+      const r = await fetch(`/api/v1/query?limit=0&q=${encodeURIComponent(query)}`).then((x) => x.json());
+      if (token !== this.searchToken) return this.results; // набрали дальше — этот ответ устарел
       if (!r.ok) throw new Error(`запрос: ${r.error} (знак ${r.position + 1})`);
       photos = r.photos.map((id) => this.index.get(id)).filter((i) => i != null);
       for (const i of photos) mask[i] = 1;

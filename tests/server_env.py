@@ -6,6 +6,7 @@ https://testserver:8767: приложение различает их по по�
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 
@@ -27,9 +28,15 @@ def server(
     catalog: Path | None = None,
     network: bool = False,
     workers: int = 0,
+    **overrides: Any,
 ) -> Iterator[tuple[Services, TestClient]]:
+    """overrides — поля ServerConfig (пределы загрузки и прочее)."""
     config = ServerConfig(
-        data=DataDir(root / "data", catalog), network=network, workers=workers, name="Тест-ПК"
+        data=DataDir(root / "data", catalog),
+        network=network,
+        workers=workers,
+        name="Тест-ПК",
+        **overrides,
     )
     services = start(config, setup=setup, previews_dir=root / "previews")
     app = create_app(services, local_hosts=["testserver"])

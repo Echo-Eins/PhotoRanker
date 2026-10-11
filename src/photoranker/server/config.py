@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
+from photoranker.imaging import MAX_PIXELS
 from photoranker.server.datadir import DataDir, default_data_dir
 
 LOCAL_PORT = 8766
@@ -24,7 +25,15 @@ class ServerConfig:
     max_object_bytes: int = 1 << 30
     max_chunk_bytes: int = 64 << 20
     max_batch_files: int = 100_000
-    # анализ
+    max_pixels: int = MAX_PIXELS
+    min_free_bytes: int = 1 << 30  # запас на диске: забитый диск роняет и каталог
+    # предел адресного пространства процесса, проверяющего загруженные файлы (Linux, macOS):
+    # декодирование кадра 400 Мп — 1,2 ГБ, с переводом цвета через Pillow — вдвое больше
+    sandbox_memory_bytes: int = 4 << 30
+    # анализ: рабочие процессы читают и загруженные по сети кадры — с пределом адресного
+    # пространства (кадр 96 Мп — пик 3,5 ГиБ, 400 Мп — с запасом) и сроком на кадр
+    worker_memory_bytes: int | None = 12 << 30
+    task_timeout_s: float | None = 600.0
     workers: int = 2
     sharpness_mp: float | None = DEFAULT_MAX_MEGAPIXELS
     models_dir: Path | None = None

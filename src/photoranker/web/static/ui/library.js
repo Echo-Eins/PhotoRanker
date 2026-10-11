@@ -93,8 +93,7 @@ function shootCard(s, env) {
     <div class="body">
       <h3 title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</h3>
       <div class="meta"><span>${plural(s.photos, 'кадр', 'кадра', 'кадров')}</span><span>${dates}</span></div>
-      <div class="meta" title="${escapeHtml(s.root)}"><span class="faint">${escapeHtml(shortPath(s.root))}</span>
-        ${s.rootExists ? '' : '<span class="warn">папка не найдена</span>'}</div>
+      ${placeLine(s)}
       <div class="bar"><span>анализ</span><span class="progress"><i style="width:${pct}%"></i></span><span>${done}/${s.photos}</span></div>
       <div class="counts">
         <span class="pick" title="оставлено">✓ ${s.picks}</span>
@@ -130,6 +129,15 @@ function shootCard(s, env) {
     actions.append(go);
   }
   return card;
+}
+
+/** Где лежат файлы съёмки: папка этого компьютера или загрузка с устройств (папку сервера
+ * устройствам сети не показывают — root приходит пустым). */
+function placeLine(s) {
+  if (s.kind === 'upload') return '<div class="meta"><span class="faint">загружена с устройств</span></div>';
+  if (!s.root) return '<div class="meta"><span class="faint">папка на компьютере сервера</span></div>';
+  return `<div class="meta" title="${escapeHtml(s.root)}"><span class="faint">${escapeHtml(shortPath(s.root))}</span>
+        ${s.rootExists ? '' : '<span class="warn">папка не найдена</span>'}</div>`;
 }
 
 function shortPath(p) {

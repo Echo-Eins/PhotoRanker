@@ -27,6 +27,7 @@ from photoranker.labels.check import check_labels
 from photoranker.labels.csvio import read_labels, template_rows, write_rows
 from photoranker.labels.model import RULES_VERSION, Issue
 from photoranker.pipeline.defaults import default_pipeline
+from photoranker.pipeline.limits import parse_size
 from photoranker.pipeline.models import (
     ModelsUnavailableError,
     WorkerDiedError,
@@ -35,6 +36,7 @@ from photoranker.pipeline.models import (
 from photoranker.pipeline.runner import Runner, default_workers
 from photoranker.pipeline.setup import analysis_setup
 from photoranker.server.config import ServerConfig
+from photoranker.server.datadir import DataDir
 from photoranker.storage.catalog import Catalog
 
 
@@ -298,14 +300,15 @@ def cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
-def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
-    from photoranker.server.datadir import DataDir
-
+def data_dir(args: argparse.Namespace) -> DataDir:
     # Каталог данных — рядом с каталогом съёмок (--library), если не задан явно (--data).
     if args.data is not None:
-        data = DataDir(args.data, args.library if args.library_explicit else None)
-    else:
-        data = DataDir(args.library.parent, args.library)
+        return DataDir(args.data, args.library if args.library_explicit else None)
+    return DataDir(args.library.parent, args.library)
+
+
+def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
+    data = data_dir(args)
     extra = {"name": args.name} if getattr(args, "name", None) else {}
     return ServerConfig(
         data=data,
@@ -318,6 +321,7 @@ def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
         models_dir=args.models_dir,
         device=args.device,
         no_models=args.no_models,
+        worker_memory_bytes=args.worker_memory,
         **extra,
     )
 
@@ -368,6 +372,41 @@ def cmd_devices(args: argparse.Namespace) -> int:
                     print(e.args[0], file=sys.stderr)
                     return 1
                 print(f"{args.id} отозвано")
+    return 0
+
+
+def cmd_gc(args: argparse.Namespace) -> int:
+    """Очистка хранилища объектов. Можно и при работающем сервере: убирается только то, на
+    что не ссылается ни съёмка, ни открытый пакет, и куски старше недели."""
+    from photoranker.server.objects import ObjectStore
+
+    data = data_dir(args).ensure()
+    store = ObjectStore(data, max_object_bytes=1 << 30, max_chunk_bytes=64 << 20)
+    with Catalog(data.catalog, backup_dir=data.backups) as catalog:
+        r = store.collect_garbage(catalog)
+    print(
+        f"удалено объектов: {r['objects']}, кусков: {r['parts']}, лишних файлов: {r['strays']},"
+        f" освобождено {r['bytes'] / 2**20:.1f} МБ; брошенных пакетов закрыто:"
+        f" {r['abandoned_batches']}"
+    )
+    return 0
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    """Онлайн-копия каталога (решения, разметка, устройства) — и при работающем сервере."""
+    from datetime import datetime
+
+    from photoranker.storage.catalog import SCHEMA_VERSION
+
+    data = data_dir(args)
+    if not data.catalog.exists():
+        print(f"нет каталога {data.catalog}", file=sys.stderr)
+        return 1
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    target = args.to or data.backups / f"catalog-v{SCHEMA_VERSION}-{stamp}.db"
+    with Catalog(data.catalog, backup_dir=data.backups) as catalog:
+        catalog.backup(target)
+    print(f"копия каталога: {target}")
     return 0
 
 
@@ -488,7 +527,26 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--models-dir", type=Path, help="каталог моделей")
         p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
         p.add_argument("--no-models", action="store_true", help="без процесса моделей")
+        p.add_argument(
+            "--worker-memory",
+            type=parse_size,
+            default=12 << 30,
+            help="предел памяти процесса анализа (Linux, macOS), например 12G",
+        )
         p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("gc", help="очистка хранилища загруженных объектов")
+    p.add_argument(
+        "--data", type=Path, help="каталог данных сервера (по умолчанию рядом с --library)"
+    )
+    p.set_defaults(func=cmd_gc)
+
+    p = sub.add_parser("backup", help="копия каталога (решения, разметка, устройства)")
+    p.add_argument(
+        "--data", type=Path, help="каталог данных сервера (по умолчанию рядом с --library)"
+    )
+    p.add_argument("--to", type=Path, help="файл копии (по умолчанию — в backups/ каталога данных)")
+    p.set_defaults(func=cmd_backup)
 
     p = sub.add_parser("devices", help="устройства сервера: список, код сопряжения, отзыв")
     dsub = p.add_subparsers(dest="action", required=True)

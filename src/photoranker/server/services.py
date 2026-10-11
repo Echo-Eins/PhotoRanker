@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from photoranker.domain.photo import ShootId
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
@@ -13,9 +14,12 @@ from photoranker.server import jobs
 from photoranker.server.config import ServerConfig
 from photoranker.server.db import Database
 from photoranker.server.events import EventBus, RevisionWatcher
-from photoranker.server.jobs import JobRunner
+from photoranker.server.jobs import JobKind, JobRunner
+from photoranker.server.objects import ObjectStore
+from photoranker.server.sandbox import Sandbox
 from photoranker.server.tasks import handlers
 from photoranker.server.tls import Certificate, ensure_certificate
+from photoranker.server.uploads import Uploads
 from photoranker.web.library import Library
 from photoranker.web.previews import PreviewCache, default_cache_dir
 
@@ -32,6 +36,9 @@ class Services:
     runner: JobRunner
     watcher: RevisionWatcher
     certificate: Certificate | None
+    objects: ObjectStore
+    uploads: Uploads
+    sandbox: Sandbox
     setup_override: Callable[[], AnalysisSetup] | None = None
     started_at: float = field(default_factory=time.time)
 
@@ -43,6 +50,7 @@ class Services:
         каталог."""
         self.runner.stop()
         self.watcher.stop()
+        self.sandbox.close()
         self.library.close()
         self.db.close()
 
@@ -82,10 +90,48 @@ def start(
     def notify(job: jobs.Job) -> None:
         events.publish("job", job.json())
 
+    objects = ObjectStore(
+        data,
+        max_object_bytes=config.max_object_bytes,
+        max_chunk_bytes=config.max_chunk_bytes,
+        min_free_bytes=config.min_free_bytes,
+    )
     analysis = setup or (lambda: _setup(config))
-    runner = JobRunner(db, handlers(analysis, library, workers=config.workers), notify)
+    runner = JobRunner(
+        db,
+        handlers(
+            analysis,
+            library,
+            objects,
+            workers=config.workers,
+            memory_limit=config.worker_memory_bytes,
+            task_timeout_s=config.task_timeout_s,
+        ),
+        notify,
+    )
     watcher = RevisionWatcher(db, events)
     certificate = ensure_certificate(data.tls, config.name) if config.network else None
+    sandbox = Sandbox(max_memory=config.sandbox_memory_bytes)
+
+    def analyze(shoot: ShootId, closing: bool) -> None:
+        """Анализ загружаемой съёмки: идущий сам заметит новые кадры, пока пакет открыт;
+        закрытие пакета ставит проход, который точно увидит всё (идущий мог уже решить
+        закончиться)."""
+        catalog = db.catalog()
+        if not closing and jobs.active(catalog, JobKind.ANALYZE, shoot) is not None:
+            return
+        jobs.submit(catalog, JobKind.ANALYZE, shoot, {}, merge_running=not closing)
+        runner.wake()
+
+    uploads = Uploads(
+        db,
+        objects,
+        sandbox,
+        max_batch_files=config.max_batch_files,
+        max_pixels=config.max_pixels,
+        publish=events.publish,
+        analyze=analyze,
+    )
     services = Services(
         config,
         db,
@@ -95,6 +141,9 @@ def start(
         runner,
         watcher,
         certificate,
+        objects,
+        uploads,
+        sandbox,
         setup,
     )
     watcher.start()

@@ -8,15 +8,18 @@
 
 import time
 from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from photoranker.domain.photo import ShootId
 from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
-from photoranker.pipeline.runner import Runner, RunReport
+from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server.jobs import Handler, JobContext, JobKind
+from photoranker.server.objects import ObjectStore
+from photoranker.server.uploads import BATCH_IDLE_S
 from photoranker.storage.catalog import Catalog
 from photoranker.web.library import Library, Which, copy_selection
 
@@ -26,8 +29,14 @@ IDLE_POLL_S = 1.0
 
 
 def open_batches(catalog: Catalog, shoot: ShootId) -> int:
+    """Открытые пакеты съёмки, по которым что-то приходило последние BATCH_IDLE_S. Молчащий
+    пакет (телефон ушёл из сети) не держит анализ — и с ним очередь заданий: анализ
+    досчитывает имеющееся и заканчивается, а следующий кусок загрузки поставит его снова."""
+    since = (datetime.now(UTC) - timedelta(seconds=BATCH_IDLE_S)).isoformat()
     row = catalog.fetch_one(
-        "SELECT count(*) FROM batches WHERE shoot_id = ? AND state = 'open'", (shoot,)
+        "SELECT count(*) FROM batches WHERE shoot_id = ? AND state = 'open'"
+        " AND coalesce(updated_at, created_at) >= ?",
+        (shoot, since),
     )
     return int(row[0]) if row is not None else 0
 
@@ -60,7 +69,13 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
     }
 
 
-def analyze(setup: Callable[[], AnalysisSetup], workers: int) -> Handler:
+def analyze(
+    setup: Callable[[], AnalysisSetup],
+    workers: int,
+    *,
+    memory_limit: int | None = None,
+    task_timeout_s: float | None = None,
+) -> Handler:
     def run(ctx: JobContext) -> Mapping[str, Any]:
         s = setup()
         catalog = ctx.catalog
@@ -68,7 +83,15 @@ def analyze(setup: Callable[[], AnalysisSetup], workers: int) -> Handler:
         force = bool(ctx.job.params.get("force", False))
         totals = RunReport()
         device = None
-        with Runner(catalog, s.pipeline, workers=workers, models=s.runtime, keep_models=True) as r:
+        with Runner(
+            catalog,
+            s.pipeline,
+            workers=workers,
+            models=s.runtime,
+            keep_models=True,
+            memory_limit=memory_limit,
+            task_timeout_s=task_timeout_s,
+        ) as r:
             while True:
                 shoot = catalog.shoot_by_id(shoot_id)
                 if shoot is None:
@@ -81,6 +104,8 @@ def analyze(setup: Callable[[], AnalysisSetup], workers: int) -> Handler:
                     )
                 except (ModelsUnavailableError, WorkerDiedError) as e:
                     raise RuntimeError(f"модели: {e}") from e
+                except WorkersBrokenError as e:
+                    raise RuntimeError(str(e)) from e
                 force = False
                 totals.computed += report.computed
                 totals.cached += report.cached
@@ -103,23 +128,35 @@ def analyze(setup: Callable[[], AnalysisSetup], workers: int) -> Handler:
     return run
 
 
+def others_waiting(catalog: Catalog, job_id: int) -> bool:
+    """В очереди есть другое задание: ожидающий кадров анализ ему уступает."""
+    row = catalog.fetch_one(
+        "SELECT 1 FROM jobs WHERE state = 'queued' AND id != ? LIMIT 1", (job_id,)
+    )
+    return row is not None
+
+
 def _wait_for_more(ctx: JobContext, catalog: Catalog, shoot: ShootId, seen: int) -> bool:
-    """Ждать новых кадров, пока открыт пакет загрузки: True — есть порция для анализа,
-    False — пакет закрыт и всё посчитано."""
+    """Ждать новых кадров, пока пакет загрузки открыт и жив: True — есть порция для анализа,
+    False — закончить (пакет закрыт или замолчал, либо очередь ждёт другое задание: загрузка
+    с телефона идёт часами, и экспорт другой съёмки не должен ждать её конца — следующий
+    загруженный кадр поставит анализ снова)."""
     first_new: float | None = None
     while True:
         ctx.check()
         count = photo_count(catalog, shoot)
         still_open = open_batches(catalog, shoot) > 0
+        yielding = others_waiting(catalog, ctx.job.id)
         if count > seen:
             first_new = first_new or time.monotonic()
             if (
                 count - seen >= PORTION
                 or not still_open
+                or yielding
                 or time.monotonic() - first_new >= PORTION_WAIT_S
             ):
                 return True
-        elif not still_open:
+        elif not still_open or yielding:
             return False
         else:
             ctx.say("ждёт новых кадров")
@@ -132,21 +169,39 @@ def export(library: Library) -> Handler:
         shoot = library.shoot(str(ctx.job.shoot_id))
         which: Which = p.get("which", "picks")
         items = library.selection(shoot.id, which, int(p.get("min_rating", 1)))
-        ctx.say(f"копирование {len(items)} файлов")
+        files = library.export_files(shoot, items, device_id=ctx.job.device_id)
+        ctx.say(f"копирование {len(files)} файлов")
         dest = Path(str(p["dest"]))
         report = copy_selection(
-            items, shoot.root, dest, progress=ctx.progress, cancelled=ctx.cancelled
+            files, shoot.root, dest, progress=ctx.progress, cancelled=ctx.cancelled
         )
         return {"dest": str(dest.expanduser().resolve()), "total": len(items), **report.as_json()}
 
     return run
 
 
+def gc(objects: ObjectStore) -> Handler:
+    def run(ctx: JobContext) -> Mapping[str, Any]:
+        ctx.say("очистка хранилища")
+        return objects.collect_garbage(ctx.catalog, cancelled=ctx.cancelled)
+
+    return run
+
+
 def handlers(
-    setup: Callable[[], AnalysisSetup], library: Library, *, workers: int
+    setup: Callable[[], AnalysisSetup],
+    library: Library,
+    objects: ObjectStore,
+    *,
+    workers: int,
+    memory_limit: int | None = None,
+    task_timeout_s: float | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
-        JobKind.ANALYZE: analyze(setup, workers),
+        JobKind.ANALYZE: analyze(
+            setup, workers, memory_limit=memory_limit, task_timeout_s=task_timeout_s
+        ),
         JobKind.EXPORT: export(library),
+        JobKind.GC: gc(objects),
     }

@@ -275,6 +275,19 @@ _MIGRATIONS: tuple[str, ...] = (
     DROP TABLE decisions;
     ALTER TABLE decisions_by_photo RENAME TO decisions;
     """,
+    # 5: загрузка (docs/SERVER.md, раздел 6): вид объекта по первым байтам и ошибка его
+    # импорта; какой объект загружается за файл (у RAW со встроенным превью — превью, а
+    # кадр — хэш RAW); время последней активности пакета — по нему анализ перестаёт ждать
+    # брошенный пакет, а очистка закрывает его
+    """
+    ALTER TABLE objects ADD COLUMN kind TEXT;
+    ALTER TABLE objects ADD COLUMN error TEXT;
+    ALTER TABLE batch_files ADD COLUMN object_id TEXT;
+    ALTER TABLE batch_files ADD COLUMN object_size INTEGER;
+    ALTER TABLE batches ADD COLUMN updated_at TEXT;
+    CREATE INDEX batch_files_by_object ON batch_files(object_id);
+    CREATE INDEX batches_by_state ON batches(state, shoot_id);
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -736,6 +749,27 @@ class Catalog:
             WHERE l.shoot_id = ? AND l.rel_path = ?
             """,
             (shoot, rel_path),
+        ).fetchone()
+        if r is None:
+            return None
+        loc = PhotoLocation(
+            ShootId(r["shoot_id"]), r["rel_path"], PhotoId(r["photo_id"]),
+            r["loc_byte_size"], r["mtime_ns"],
+        )  # fmt: skip
+        return loc, self._photo(r)
+
+    def shoot_photo_by_id(
+        self, shoot: ShootId, photo: PhotoId
+    ) -> tuple[PhotoLocation, PhotoRecord] | None:
+        """Кадр съёмки по photo_id; у побайтных копий — первый по пути файл."""
+        r = self._conn.execute(
+            """
+            SELECT l.shoot_id, l.rel_path, l.photo_id, l.byte_size AS loc_byte_size, l.mtime_ns,
+                   p.*
+            FROM photo_locations AS l JOIN photos AS p ON p.id = l.photo_id
+            WHERE l.shoot_id = ? AND l.photo_id = ? ORDER BY l.rel_path LIMIT 1
+            """,
+            (shoot, photo),
         ).fetchone()
         if r is None:
             return None

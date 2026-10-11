@@ -22,6 +22,7 @@
 следующем запуске работа продолжится с того же места.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -30,8 +31,10 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from concurrent.futures import TimeoutError as FutureTimeout
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -41,6 +44,7 @@ import cv2
 import photoranker
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
 from photoranker.pipeline.context import LocalPhotoContext, LocalShootContext
+from photoranker.pipeline.limits import limit_memory
 from photoranker.pipeline.models import ModelExecutor, ModelRuntime, ModelsUnavailableError
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import Role, Scope
@@ -175,13 +179,26 @@ def execute_photo_task(task: PhotoTask, pipeline: Pipeline, catalog: Catalog) ->
 _worker_state: tuple[Pipeline, Catalog] | None = None
 
 
-def _worker_init(pipeline: Pipeline, catalog_path: str) -> None:
+def _worker_init(pipeline: Pipeline, catalog_path: str, memory_limit: int | None = None) -> None:
     # Ctrl+C обрабатывает главный процесс: он отменяет очередь, а начатые кадры дорабатываются
     # и сохраняются, а не теряются посередине.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    limit_memory(memory_limit)
     cv2.setNumThreads(1)  # параллелизм — процессами; потоки OpenCV внутри только мешали бы
     global _worker_state
     _worker_state = (pipeline, Catalog(Path(catalog_path), readonly=True))
+
+
+class WorkersBrokenError(RuntimeError):
+    """Рабочие процессы анализа не запускаются вовсе — сбой среды, а не кадра."""
+
+
+def _worker_ping() -> int:
+    return os.getpid()
+
+
+def _succeeded(fut: Future[TaskResult]) -> bool:
+    return fut.done() and not fut.cancelled() and fut.exception() is None
 
 
 def _worker_run(task: PhotoTask) -> TaskResult:
@@ -199,15 +216,24 @@ class Runner:
         workers: int | None = None,
         models: ModelRuntime | None = None,
         keep_models: bool = False,
+        memory_limit: int | None = None,
+        task_timeout_s: float | None = None,
     ) -> None:
         """keep_models — не закрывать процесс моделей после run: сервер считает загружаемые
         кадры порциями, и запуск моделей (секунды) не должен ложиться на каждую порцию.
-        Тогда процесс закрывает close()."""
+        Тогда процесс закрывает close().
+
+        memory_limit — предел адресного пространства рабочего процесса (RLIMIT_AS);
+        task_timeout_s — сколько пул может не отдавать ни одного кадра, прежде чем зависший
+        процесс убивается. Упавший или зависший процесс не валит анализ: подозреваемые кадры
+        считаются по одному в отдельном процессе, и виновник получает ошибку в каталоге."""
         self.catalog = catalog
         self.pipeline = pipeline
         self.workers = default_workers() if workers is None else workers
         self.models = models
         self.keep_models = keep_models
+        self.memory_limit = memory_limit
+        self.task_timeout_s = task_timeout_s
         self.flush_every = 16  # результатов кадров на одну транзакцию записи
         self._executor: ModelExecutor | None = None
 
@@ -420,40 +446,128 @@ class Runner:
         finally:
             self._store(pending, report)
 
+    def _pool(self, workers: int) -> ProcessPoolExecutor:
+        return ProcessPoolExecutor(
+            max_workers=workers,
+            initializer=_worker_init,
+            initargs=(self.pipeline, str(self.catalog.path), self.memory_limit),
+        )
+
     def _execute_pool(
         self,
         tasks: list[PhotoTask],
         collect: Callable[[TaskResult], None],
         drain: Callable[[], None],
     ) -> None:
+        """Задачи — в пул окном 2 × workers. Пул сломался (процесс упал или завис) —
+        задачи, бывшие в работе, идут в карантин: по одной, каждая в своём процессе; та,
+        что роняет процесс и там, получает ошибку. Остальное — снова в общий пул."""
+        remaining = list(tasks)
+        while remaining:
+            suspects, remaining = self._pool_pass(remaining, collect, drain)
+            if suspects:
+                self._check_workers()
+            for task in suspects:
+                collect(self._isolated(task))
+                drain()
+
+    def _check_workers(self) -> None:
+        """Пустой вызов в свежем процессе. Не прошёл — дело не в кадрах, а в среде (процесс
+        не импортирует модули, предел памяти меньше самого интерпретатора): кадры нельзя
+        помечать ошибкой — они бы больше не пересчитывались."""
+        pool = self._pool(1)
+        try:
+            pool.submit(_worker_ping).result(timeout=120)
+        except (BrokenProcessPool, FutureTimeout) as e:
+            raise WorkersBrokenError(
+                "рабочие процессы анализа не запускаются (импорт модулей, предел памяти?)"
+            ) from e
+        finally:
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                pool.kill_workers()
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    def _pool_pass(
+        self,
+        tasks: list[PhotoTask],
+        collect: Callable[[TaskResult], None],
+        drain: Callable[[], None],
+    ) -> tuple[list[PhotoTask], list[PhotoTask]]:
+        """Один заход пула: ([], []) — всё готово; иначе (бывшие в работе, не начатые)."""
         window = 2 * self.workers
         queue_iter = iter(tasks)
-        with ProcessPoolExecutor(
-            max_workers=self.workers,
-            initializer=_worker_init,
-            initargs=(self.pipeline, str(self.catalog.path)),
-        ) as pool:
-            running: set[Future[TaskResult]] = set()
-            try:
-                exhausted = False
-                while running or not exhausted:
-                    while not exhausted and len(running) < window:
-                        task = next(queue_iter, None)
-                        if task is None:
-                            exhausted = True
-                        else:
-                            running.add(pool.submit(_worker_run, task))
-                    if running:
-                        finished, running = wait(running, timeout=0.05, return_when=FIRST_COMPLETED)
-                        for fut in finished:
-                            collect(fut.result())
-                    drain()
-            except BaseException:
-                pool.shutdown(wait=True, cancel_futures=True)
-                for fut in running:
-                    if fut.done() and not fut.cancelled() and fut.exception() is None:
-                        collect(fut.result())
-                raise
+        pool = self._pool(self.workers)
+        running: dict[Future[TaskResult], PhotoTask] = {}
+        last_done = time.monotonic()
+        try:
+            exhausted = False
+            while running or not exhausted:
+                while not exhausted and len(running) < window:
+                    task = next(queue_iter, None)
+                    if task is None:
+                        exhausted = True
+                    else:
+                        running[pool.submit(_worker_run, task)] = task
+                if running:
+                    finished, _ = wait(running, timeout=0.05, return_when=FIRST_COMPLETED)
+                    for fut in finished:
+                        try:
+                            result = fut.result()
+                        except BrokenProcessPool:
+                            return self._broken(pool, running, queue_iter, collect)
+                        del running[fut]
+                        collect(result)
+                        last_done = time.monotonic()
+                    timeout = self.task_timeout_s
+                    if not finished and timeout and time.monotonic() - last_done > timeout:
+                        return self._broken(pool, running, queue_iter, collect)
+                drain()
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            for fut in running:
+                if fut.done() and not fut.cancelled() and fut.exception() is None:
+                    collect(fut.result())
+            raise
+        pool.shutdown(wait=True)
+        return [], []
+
+    @staticmethod
+    def _broken(
+        pool: ProcessPoolExecutor,
+        running: dict[Future[TaskResult], PhotoTask],
+        rest: Iterator[PhotoTask],
+        collect: Callable[[TaskResult], None],
+    ) -> tuple[list[PhotoTask], list[PhotoTask]]:
+        """Пул сломан: готовое — сохранить, бывшее в работе — в подозреваемые."""
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            pool.kill_workers()
+        pool.shutdown(wait=True, cancel_futures=True)
+        suspects = []
+        for fut, task in running.items():
+            if _succeeded(fut):
+                collect(fut.result())
+            else:
+                suspects.append(task)
+        return suspects, list(rest)
+
+    def _isolated(self, task: PhotoTask) -> TaskResult:
+        """Одна задача в своём процессе: упала или зависла и здесь — значит, дело в кадре."""
+        pool = self._pool(1)
+        future = pool.submit(_worker_run, task)
+        try:
+            return future.result(timeout=self.task_timeout_s)
+        except BrokenProcessPool:
+            message = "рабочий процесс упал на этом кадре (декодер или предел памяти)"
+        except FutureTimeout:
+            message = f"кадр считается дольше {self.task_timeout_s:.0f} с — остановлен"
+        finally:
+            with contextlib.suppress(ProcessLookupError, ValueError):
+                if not future.done():
+                    pool.kill_workers()
+            pool.shutdown(wait=True, cancel_futures=True)
+        return TaskResult(
+            task.record.id, tuple(StageResult(r, "error", None, message, 0.0) for r in task.roles)
+        )
 
     def _store(self, results: Sequence[TaskResult], report: RunReport) -> None:
         artifacts = []

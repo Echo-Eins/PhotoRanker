@@ -23,7 +23,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from photoranker.pipeline.runner import code_version
 from photoranker.server import auth
 from photoranker.server.auth import Device
+from photoranker.server.objects import Busy, ObjectError, WrongOffset
 from photoranker.server.services import Services
+from photoranker.server.uploads import Incomplete, UploadError
 from photoranker.web.library import NotFound
 from photoranker.web.statics import RevalidatedStaticFiles
 
@@ -33,6 +35,8 @@ SESSION_COOKIE = "pr_session"
 _SAFE = frozenset({"GET", "HEAD", "OPTIONS"})
 # без входа в сети: здоровье, сопряжение, страница и её файлы (она сама покажет вход)
 _OPEN = frozenset({"/api/v1/health", "/api/v1/pair", "/", "/pair", "/about"})
+# JSON-запросы: пакет на 100 000 файлов — около 30 МБ; куски объектов — свой предел
+MAX_BODY_BYTES = 64 << 20
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +92,10 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         path = request.url.path
+        if request.method not in _SAFE and not path.startswith("/api/v1/objects/"):
+            declared = request.headers.get("content-length", "0")
+            if not declared.isdigit() or int(declared) > MAX_BODY_BYTES:
+                return _error(413, f"тело запроса больше {MAX_BODY_BYTES >> 20} МБ")
         network = is_network(request)
         bearer = request.headers.get("authorization", "")
         token = bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
@@ -110,6 +118,20 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
                 return _error(403, "нужен заголовок X-PhotoRanker")
         request.state.principal = Principal(not network, device, bool(cookie and not token))
         return await call_next(request)
+
+    @app.exception_handler(ObjectError)
+    async def object_error(_: Request, exc: ObjectError) -> JSONResponse:
+        headers = {"Upload-Offset": str(exc.received)} if isinstance(exc, WrongOffset) else None
+        if isinstance(exc, Busy):
+            headers = {"Retry-After": "5"}
+        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=headers)
+
+    @app.exception_handler(UploadError)
+    async def upload_error(_: Request, exc: UploadError) -> JSONResponse:
+        body: dict[str, object] = {"error": str(exc)}
+        if isinstance(exc, Incomplete):
+            body["missing"] = exc.missing
+        return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(NotFound)
     async def not_found(_: Request, exc: NotFound) -> JSONResponse:
@@ -149,9 +171,9 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
             "<p><a href='/'>← к библиотеке</a></p>"
         )
 
-    from photoranker.server.api import devices, events, jobs, media, shoots, system
+    from photoranker.server.api import devices, events, jobs, media, shoots, system, uploads
 
-    for module in (system, devices, shoots, jobs, media, events):
+    for module in (system, devices, shoots, jobs, media, events, uploads):
         app.include_router(module.router)
     app.include_router(devices.page)
     return app

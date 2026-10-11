@@ -12,9 +12,6 @@ from PIL import Image, ImageCms
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import Orientation
 
-# Защита Pillow от «бомб» срабатывает на 89 Мп, а среднеформатные камеры дают 100–150 Мп.
-Image.MAX_IMAGE_PIXELS = 400_000_000
-
 _SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 
 # Коэффициенты яркости Rec. 709: основные цвета sRGB совпадают с Rec. 709.

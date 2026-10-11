@@ -16,6 +16,7 @@ analyze` без параметров): отпечаток — функция н�
 import io
 import math
 import os
+import re
 import shutil
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -434,6 +435,7 @@ class Library:
                 {
                     "id": shoot.id,
                     "name": shoot.name,
+                    "kind": shoot.kind.value,
                     "root": str(shoot.root),
                     "rootExists": shoot.root.is_dir(),
                     "photos": len(items),
@@ -467,6 +469,7 @@ class Library:
             }
         series = self._series(shoot.id)
         ranked = self._ranking(shoot.id)
+        names = self.client_names(shoot)
         photos = []
         for item in items:
             pid = item.record.id
@@ -474,7 +477,7 @@ class Library:
             st = {role: statuses[role].get(pid) for role in DISPLAY_ROLES}
             photos.append(
                 {
-                    **self._base(item),
+                    **self._base(item, names.get(pid)),
                     **decision_json(d),
                     "analysis": _analysis_state([st[r] for r in STATUS_ROLES]),
                     "series": None if series is None else series[1].get(pid),
@@ -483,7 +486,12 @@ class Library:
                 }
             )
         return {
-            "shoot": {"id": shoot.id, "name": shoot.name, "root": str(shoot.root)},
+            "shoot": {
+                "id": shoot.id,
+                "name": shoot.name,
+                "kind": shoot.kind.value,
+                "root": str(shoot.root),
+            },
             "photos": photos,
             "series": None if series is None else {"count": series[0]},
             "ranking": None
@@ -498,12 +506,25 @@ class Library:
             },
         }
 
+    def client_names(self, shoot: Shoot) -> dict[PhotoId, str]:
+        """Пути кадров загруженной съёмки у клиента (первый по алфавиту файл primary): адрес
+        объекта в хранилище человеку ничего не говорит."""
+        if shoot.kind is ShootKind.PATH:
+            return {}
+        with self._lock:
+            rows = self._catalog.fetch(
+                "SELECT photo_id, min(client_path) AS path FROM client_files"
+                " WHERE shoot_id = ? AND role = 'primary' GROUP BY photo_id",
+                (shoot.id,),
+            )
+        return {PhotoId(r["photo_id"]): r["path"] for r in rows}
+
     @staticmethod
-    def _base(item: Item) -> dict[str, Any]:
+    def _base(item: Item, name: str | None = None) -> dict[str, Any]:
         rec = item.record
         c = rec.capture
         return {
-            "path": item.location.rel_path,
+            "path": name or item.location.rel_path,
             "id": rec.id,
             "w": rec.size.width,
             "h": rec.size.height,
@@ -597,10 +618,12 @@ class Library:
     def item(self, shoot_id: str, photo_id: str) -> Item:
         """Кадр съёмки по photo_id; у побайтных копий — первый по пути файл."""
         shoot = self.shoot(shoot_id)
-        found = next((i for i in self.items(shoot) if i.record.id == photo_id), None)
+        with self._lock:
+            found = self._catalog.shoot_photo_by_id(shoot.id, PhotoId(photo_id))
         if found is None:
             raise NotFound(f"в съёмке нет кадра {photo_id!r}")
-        return found
+        loc, rec = found
+        return Item(loc, rec, shoot.root / loc.rel_path)
 
     def display_path(self, shoot: Shoot, item: Item) -> str:
         """Путь, понятный человеку: у папки — файл на диске; у загруженной съёмки — путь у
@@ -615,9 +638,49 @@ class Library:
             )
         return str(row["client_path"]) if row is not None else item.location.rel_path
 
+    def export_files(
+        self, shoot: Shoot, items: Sequence[Item], *, device_id: str | None = None
+    ) -> list[ExportFile]:
+        """Что и под какими именами копировать. Папка — те же относительные пути. Загруженная
+        съёмка — пути у клиента (сначала устройства, которое просит, затем любого), без
+        «..» и корня; совпавшие имена разных кадров получают « (2)», « (3)»…"""
+        if shoot.kind is ShootKind.PATH:
+            return [ExportFile(i.path, i.location.rel_path, i.record.id) for i in items]
+        with self._lock:
+            rows = self._catalog.fetch(
+                "SELECT photo_id, device_id, client_path FROM client_files"
+                " WHERE shoot_id = ? AND role = 'primary' ORDER BY client_path",
+                (shoot.id,),
+            )
+        names: dict[str, str] = {}  # кадр → первый по алфавиту путь, свой — прежде чужих
+        own: set[str] = set()
+        for r in rows:
+            pid = r["photo_id"]
+            mine = device_id is not None and r["device_id"] == device_id
+            if pid not in names or (mine and pid not in own):
+                names[pid] = r["client_path"]
+                if mine:
+                    own.add(pid)
+        taken: set[str] = set()
+        out = []
+        for i in items:
+            ext = ".png" if i.record.format.value == "png" else ".jpg"
+            name = safe_relative(names.get(i.record.id, "")) or f"{i.record.id}{ext}"
+            stem, dot, suffix = name.rpartition(".")
+            if not dot:
+                stem, suffix = name, ""
+            n = 2
+            while name.lower() in taken:  # регистр: папка назначения может быть на NTFS
+                name = f"{stem} ({n}).{suffix}" if suffix else f"{stem} ({n})"
+                n += 1
+            taken.add(name.lower())
+            out.append(ExportFile(i.path, name, i.path.name))
+        return out
+
     def photo(self, shoot_id: str, photo_id: str) -> dict[str, Any]:
         item = self.item(shoot_id, photo_id)
         pid = item.record.id
+        name = self.client_names(self.shoot(shoot_id)).get(pid)
         with self._lock:
             decision = self._catalog.decisions(ShootId(shoot_id)).get(pid, Decision())
             stored = {
@@ -633,7 +696,7 @@ class Library:
             for r, a in stored.items()
         }
         out: dict[str, Any] = {
-            **self._base(item),
+            **self._base(item, name),
             **decision_json(decision),
             "file": {
                 "exists": item.path.exists(),
@@ -783,6 +846,27 @@ def _analysis_state(arts: Iterable[Any]) -> Literal["none", "partial", "done", "
     return "none" if all(s is None for s in statuses) else "partial"
 
 
+@dataclass(frozen=True, slots=True)
+class ExportFile:
+    source: Path
+    name: str  # путь в папке назначения: относительный, через «/», без «..»
+    content: str  # хэш источника: такой же файл в папке назначения — пропуск
+
+
+_WINDOWS_RESERVED = re.compile(r'[<>:"|?*]')
+
+
+def safe_relative(client_path: str) -> str:
+    """Путь клиента → безопасный относительный путь в папке экспорта: без корня, диска,
+    «.», «..» и знаков, которые не примет Windows. Путь приходит из сети — из него
+    нельзя позволить выйти за папку назначения."""
+    parts = [p for p in re.split(r"[\\/]+", client_path) if p not in ("", ".", "..")]
+    if parts and re.fullmatch(r"[A-Za-z]:", parts[0]):
+        parts = parts[1:]
+    clean = [_WINDOWS_RESERVED.sub("_", p).rstrip(" .") or "_" for p in parts]
+    return "/".join(clean)
+
+
 @dataclass(slots=True)
 class CopyReport:
     copied: int = 0
@@ -800,43 +884,42 @@ class CopyReport:
 
 
 def copy_selection(
-    items: Sequence[Item],
+    files: Sequence[ExportFile],
     shoot_root: Path,
     dest: Path,
     *,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> CopyReport:
-    """Скопировать файлы в dest с теми же относительными путями. Ничего не перезаписывает:
-    такой же файл (по содержимому) пропускается, другой с тем же именем — в conflicts.
-    Копия пишется во временный файл и переименовывается: оборванное копирование не
-    оставляет полфайла под настоящим именем."""
+    """Скопировать файлы в dest под их именами. Ничего не перезаписывает: такой же файл (по
+    содержимому) пропускается, другой с тем же именем — в conflicts. Копия пишется во
+    временный файл и переименовывается: оборванное копирование не оставляет полфайла под
+    настоящим именем."""
     dest = dest.expanduser().resolve()
     root = shoot_root.resolve()
     if dest == root or root in dest.parents:
         raise ValueError("папка экспорта не может лежать внутри съёмки")
     report = CopyReport(conflicts=[], missing=[])
     assert report.conflicts is not None and report.missing is not None
-    for n, item in enumerate(items):
+    for n, f in enumerate(files):
         if cancelled():
             break
-        target = dest / item.location.rel_path
-        if not item.path.exists():
-            report.missing.append(item.location.rel_path)
+        target = dest / f.name
+        if dest not in target.parents:  # имена готовит safe_relative; это — последний рубеж
+            raise ValueError(f"имя выходит за папку экспорта: {f.name}")
+        if not f.source.exists():
+            report.missing.append(f.name)
         elif target.exists():
-            if (
-                target.stat().st_size == item.record.byte_size
-                and content_id(target) == item.record.id
-            ):
+            if target.stat().st_size == f.source.stat().st_size and content_id(target) == f.content:
                 report.same += 1
             else:
-                report.conflicts.append(item.location.rel_path)
+                report.conflicts.append(f.name)
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_name(f".{target.name}.part")
-            shutil.copy2(item.path, tmp)
+            shutil.copy2(f.source, tmp)
             os.replace(tmp, target)
             report.copied += 1
         if progress is not None:
-            progress(n + 1, len(items))
+            progress(n + 1, len(files))
     return report

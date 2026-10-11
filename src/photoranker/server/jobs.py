@@ -122,14 +122,17 @@ def submit(
     params: Mapping[str, Any] | None = None,
     *,
     device_id: str | None = None,
+    merge_running: bool = True,
 ) -> Job:
     """Поставить задание. Такое же уже в очереди или идёт (вид и съёмка) — вернуть его:
-    второй анализ той же съёмки ничего бы не добавил."""
+    второй анализ той же съёмки ничего бы не добавил. merge_running=False — склеивать только
+    с ожидающим: идущее могло уже пройти точку, где заметило бы новые кадры (загрузка)."""
+    states = ("queued", "running") if merge_running else ("queued",)
     with catalog.transaction() as conn:
         same = conn.execute(
-            "SELECT * FROM jobs WHERE kind = ? AND shoot_id IS ? AND state IN ('queued', 'running')"
-            " ORDER BY id LIMIT 1",
-            (kind.value, shoot_id),
+            f"SELECT * FROM jobs WHERE kind = ? AND shoot_id IS ?"
+            f" AND state IN ({','.join('?' * len(states))}) ORDER BY id LIMIT 1",
+            (kind.value, shoot_id, *states),
         ).fetchone()
         if same is not None and kind is not JobKind.EXPORT:
             return _job(same)
@@ -350,7 +353,8 @@ class JobRunner:
         if ctx is not None:
             ctx.cancel_event.set()
         self._wake.set()
-        self._thread.join(timeout)
+        if self._thread.is_alive():
+            self._thread.join(timeout)
 
     def _loop(self) -> None:
         while not self._stop.is_set():

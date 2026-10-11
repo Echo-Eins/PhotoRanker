@@ -78,9 +78,14 @@ class Warmer:
 warmer = Warmer()
 
 
+def _visible(request: Request, shoot: dict[str, Any]) -> dict[str, Any]:
+    """Папки на диске сервера устройствам сети не показываются (docs/SERVER.md, раздел 9)."""
+    return shoot if principal(request).local else {**shoot, "root": None}
+
+
 @router.get("/shoots")
 def list_shoots(request: Request) -> dict[str, Any]:
-    return {"shoots": services(request).library.shoots()}
+    return {"shoots": [_visible(request, s) for s in services(request).library.shoots()]}
 
 
 @router.post("/shoots")
@@ -104,6 +109,7 @@ def add_path_shoot(body: PathShootIn, request: Request, _: LocalOnly) -> dict[st
 def photos(shoot_id: str, request: Request, warm: bool = True) -> dict[str, Any]:
     s = services(request)
     data = s.library.photos(shoot_id)
+    data["shoot"] = _visible(request, data["shoot"])
     if warm:
         warmer.warm(s.previews, s.library.items(s.library.shoot(shoot_id)))
     return data
@@ -167,9 +173,14 @@ def export_list(
     min_rating: int = Query(default=1, ge=1, le=MAX_RATING),
 ) -> PlainTextResponse:
     library = services(request).library
+    who = principal(request)
     shoot = library.shoot(shoot_id)
     items = library.selection(shoot_id, which, min_rating)
-    text = "".join(f"{library.display_path(shoot, i)}\n" for i in items)
+    if who.local:  # полные пути: список для скриптов на этом компьютере
+        lines = [library.display_path(shoot, i) for i in items]
+    else:  # устройству — имена, как при экспорте (путь сервера не раскрывается)
+        lines = [f.name for f in library.export_files(shoot, items, device_id=who.device_id)]
+    text = "".join(f"{line}\n" for line in lines)
     name = f"{shoot.name}-{which}.txt".replace('"', "")
     return PlainTextResponse(
         text,
@@ -181,6 +192,10 @@ def job_json(request: Request, job: jobs.Job) -> dict[str, Any]:
     """Задание для страницы: с заголовком словами (вид и съёмка)."""
     out = job.json()
     out["title"] = job_title(request, job)
+    if not principal(request).local:  # пути на диске сервера — только этому компьютеру
+        out["params"] = {k: v for k, v in out["params"].items() if k not in ("path", "dest")}
+        if isinstance(out.get("result"), dict):
+            out["result"] = {k: v for k, v in out["result"].items() if k != "dest"}
     return out
 
 

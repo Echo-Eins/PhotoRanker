@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request
 from photoranker.pipeline.runner import code_version
 from photoranker.server import jobs
 from photoranker.server.api import services
-from photoranker.server.app import principal
+from photoranker.server.app import LocalOnly, principal
 
 router = APIRouter(prefix="/api/v1", tags=["система"])
 
@@ -87,29 +87,58 @@ def _gpu() -> list[dict[str, Any]]:
 @router.get("/status")
 def status(request: Request) -> dict[str, Any]:
     """Страница «Состояние»: очередь, видеокарта, место, размеры, последние ошибки."""
+    from photoranker.server.api.shoots import job_json
+
     s = services(request)
     data = s.config.data
     catalog = s.db.catalog()
     disk = shutil.disk_usage(data.root)
     recent = jobs.recent(catalog, 50)
     setup = s.setup()
+
+    def one(sql: str) -> int:
+        row = catalog.fetch_one(sql)
+        return int(row[0]) if row is not None else 0
+
     return {
         "uptime_s": round(time.time() - s.started_at),
         "version": code_version(),
         "jobs": {
             "queued": sum(j.state is jobs.JobState.QUEUED for j in recent),
-            "running": [j.json() for j in recent if j.state is jobs.JobState.RUNNING],
-            "failed": [j.json() for j in recent if j.state is jobs.JobState.FAILED][:20],
+            "running": [job_json(request, j) for j in recent if j.state is jobs.JobState.RUNNING],
+            "failed": [job_json(request, j) for j in recent if j.state is jobs.JobState.FAILED][
+                :20
+            ],
         },
         "models": {"available": setup.runtime is not None, "warnings": list(setup.warnings)},
         "gpu": _gpu(),
-        "disk": {"path": str(data.root), "free_bytes": disk.free, "total_bytes": disk.total},
+        "disk": {
+            "path": str(data.root) if principal(request).local else None,
+            "free_bytes": disk.free,
+            "total_bytes": disk.total,
+            "reserve_bytes": s.objects.min_free_bytes,
+        },
         "sizes": {
             "catalog_bytes": data.catalog.stat().st_size if data.catalog.exists() else 0,
             # по каталогу, а не обходом диска: объектов бывают десятки тысяч
-            "objects_bytes": int(
-                (catalog.fetch_one("SELECT coalesce(sum(byte_size), 0) FROM objects") or [0])[0]
-            ),
+            "objects_bytes": one("SELECT coalesce(sum(byte_size), 0) FROM objects"),
+            "parts_bytes": one("SELECT coalesce(sum(received), 0) FROM object_parts"),
+        },
+        "uploads": {
+            "objects": one("SELECT count(*) FROM objects"),
+            "unreadable": one("SELECT count(*) FROM objects WHERE error IS NOT NULL"),
+            "open_batches": one("SELECT count(*) FROM batches WHERE state = 'open'"),
         },
         "events": {"last_id": s.events.last_id},
     }
+
+
+@router.post("/gc")
+def collect_garbage(request: Request, _: LocalOnly) -> dict[str, Any]:
+    """Очистка хранилища объектов — заданием (по одному с анализом: обе работы — диск)."""
+    from photoranker.server.api.shoots import job_json
+
+    s = services(request)
+    job = jobs.submit(s.db.catalog(), jobs.JobKind.GC, None, {})
+    s.runner.wake()
+    return {"job": job_json(request, job)}

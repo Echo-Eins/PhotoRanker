@@ -31,7 +31,7 @@ from PIL import Image
 from photoranker.analysis import findings
 from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.sharpness.render import tile_rgba
-from photoranker.domain.decisions import MAX_RATING, Decision, Flag
+from photoranker.domain.decisions import MAX_RATING, Choice, Decision
 from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.geometry import Box, BoxMask, Disk, Region
 from photoranker.domain.photo import (
@@ -74,6 +74,25 @@ DISPLAY_ROLES = (
 STATUS_ROLES = ("sharpness_map", "faces", "detections", "focus")  # «проанализирован ли кадр»
 
 type Which = Literal["picks", "not_rejected", "rated"]
+
+
+def flag_of(d: Decision) -> str:
+    """Флаг страницы отбора (P / X / U, как в Lightroom): лучший и «оставить» — pick."""
+    if d.choice is Choice.REJECT:
+        return "reject"
+    return "pick" if d.choice in (Choice.BEST, Choice.KEEP) else "none"
+
+
+def choice_of(flag: str, old: Decision) -> Choice | None:
+    """Обратно: pick не понижает выбранный лучшим кадр до «оставить»."""
+    match flag:
+        case "pick":
+            return old.choice if old.choice is Choice.BEST else Choice.KEEP
+        case "reject":
+            return Choice.REJECT
+        case "none":
+            return None
+    raise ValueError(f"неизвестный флаг {flag!r}")
 
 
 class NotFound(KeyError):
@@ -428,8 +447,8 @@ class Library:
                     "errors": sum(
                         a.status == "error" for arts in done.values() for a in arts.values()
                     ),
-                    "picks": sum(d.flag is Flag.PICK for d in decisions.values()),
-                    "rejects": sum(d.flag is Flag.REJECT for d in decisions.values()),
+                    "picks": sum(flag_of(d) == "pick" for d in decisions.values()),
+                    "rejects": sum(flag_of(d) == "reject" for d in decisions.values()),
                     "rated": sum(d.rating > 0 for d in decisions.values()),
                     "cover": items[len(items) // 2].record.id if items else None,
                 }
@@ -452,12 +471,12 @@ class Library:
         photos = []
         for item in items:
             pid = item.record.id
-            d = decisions.get(item.location.rel_path, Decision())
+            d = decisions.get(pid, Decision())
             st = {role: statuses[role].get(pid) for role in DISPLAY_ROLES}
             photos.append(
                 {
                     **self._base(item),
-                    "flag": d.flag.value,
+                    "flag": flag_of(d),
                     "rating": d.rating,
                     "analysis": _analysis_state([st[r] for r in STATUS_ROLES]),
                     "series": None if series is None else series[1].get(pid),
@@ -590,7 +609,7 @@ class Library:
         item = self.item(shoot_id, rel_path)
         pid = item.record.id
         with self._lock:
-            decision = self._catalog.decisions(ShootId(shoot_id)).get(rel_path, Decision())
+            decision = self._catalog.decisions(ShootId(shoot_id)).get(pid, Decision())
             stored = {
                 r: self._catalog.artifact(photo_scope(pid), r, self._fp[r]) for r in DISPLAY_ROLES
             }
@@ -605,7 +624,7 @@ class Library:
         }
         out: dict[str, Any] = {
             **self._base(item),
-            "flag": decision.flag.value,
+            "flag": flag_of(decision),
             "rating": decision.rating,
             "file": {
                 "exists": item.path.exists(),
@@ -702,19 +721,23 @@ class Library:
     ) -> list[dict[str, Any]]:
         """changes: [{path, flag?, rating?}] — недостающее берётся из текущего решения."""
         shoot = self.shoot(shoot_id)
+        by_path = {i.location.rel_path: i.record.id for i in self.items(shoot)}
         with self._lock:
             current = self._catalog.decisions(shoot.id)
-            updated = []
+            updated: list[tuple[str, PhotoId, Decision]] = []
             for c in changes:
-                old = current.get(c["path"], Decision())
-                flag = Flag(c["flag"]) if c.get("flag") is not None else old.flag
+                path = str(c["path"])
+                if path not in by_path:
+                    raise NotFound(f"в съёмке нет файла {path!r}")
+                pid = by_path[path]
+                old = current.get(pid, Decision())
+                choice = choice_of(c["flag"], old) if c.get("flag") is not None else old.choice
                 rating = int(c["rating"]) if c.get("rating") is not None else old.rating
-                updated.append((str(c["path"]), Decision(flag, rating)))
-            try:
-                self._catalog.set_decisions(shoot.id, updated)
-            except KeyError as e:
-                raise NotFound(e.args[0]) from e
-        return [{"path": p, "flag": d.flag.value, "rating": d.rating} for p, d in updated]
+                new = Decision(choice, rating, old.color)
+                current[pid] = new  # копии одного кадра в одном запросе — одно решение
+                updated.append((path, pid, new))
+            self._catalog.set_decisions(shoot.id, [(pid, d) for _, pid, d in updated])
+        return [{"path": p, "flag": flag_of(d), "rating": d.rating} for p, _, d in updated]
 
     # -- экспорт --
 
@@ -726,15 +749,13 @@ class Library:
         def chosen(d: Decision) -> bool:
             match which:
                 case "picks":
-                    return d.flag is Flag.PICK
+                    return flag_of(d) == "pick"
                 case "not_rejected":
-                    return d.flag is not Flag.REJECT
+                    return flag_of(d) != "reject"
                 case "rated":
                     return d.rating >= max(1, min(min_rating, MAX_RATING))
 
-        return [
-            i for i in self.items(shoot) if chosen(decisions.get(i.location.rel_path, Decision()))
-        ]
+        return [i for i in self.items(shoot) if chosen(decisions.get(i.record.id, Decision()))]
 
 
 def _analysis_state(arts: Iterable[Any]) -> Literal["none", "partial", "done", "error"]:

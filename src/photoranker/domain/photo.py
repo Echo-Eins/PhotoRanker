@@ -93,15 +93,23 @@ class PhotoRecord:
         return self.orientation.oriented_size(self.stored_size)
 
 
+class ShootKind(StrEnum):
+    PATH = "path"  # папка на диске сервера: файлы — root / rel_path
+    UPLOAD = "upload"  # загружена по сети: root — хранилище объектов, rel_path — адрес объекта
+
+
 @dataclass(frozen=True, slots=True)
 class Shoot:
-    """Съёмка — папка с фотографиями, которую отбирают за один раз. Разметку и проверку
-    качества делим по целым съёмкам."""
+    """Съёмка — кадры, которые отбирают за один раз. Разметку и проверку качества делим по
+    целым съёмкам. Ревизия растёт при любом изменении того, что видно в манифесте
+    (docs/SERVER.md, раздел 4)."""
 
     id: ShootId
     name: str
     root: Path
     created_at: datetime
+    kind: ShootKind = ShootKind.PATH
+    revision: int = 0
 
 
 @dataclass(frozen=True, slots=True)

@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
-from photoranker.domain.decisions import UNDECIDED, Decision, Flag
+from photoranker.domain.decisions import UNDECIDED, Choice, ColorLabel, Decision
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import (
     CaptureInfo,
@@ -30,6 +30,7 @@ from photoranker.domain.photo import (
     PhotoRecord,
     Shoot,
     ShootId,
+    ShootKind,
 )
 from photoranker.storage.codec import Encoded, decode, encode
 
@@ -110,6 +111,170 @@ _MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE artifacts ADD COLUMN inputs TEXT;
     """,
+    # 4: сервер (docs/SERVER.md, раздел 3): вид и ревизия съёмки, журнал ревизий, устройства,
+    # сопряжение, объекты и пакеты загрузки, файлы снимков у клиентов, задания, группы;
+    # решения — по кадру, а не по пути (побайтные копии — один кадр)
+    """
+    ALTER TABLE shoots ADD COLUMN kind TEXT NOT NULL DEFAULT 'path'
+        CHECK (kind IN ('path', 'upload'));
+    ALTER TABLE shoots ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE shoots ADD COLUMN device_id TEXT;
+    ALTER TABLE shoots ADD COLUMN preset TEXT;
+
+    CREATE TABLE settings (
+        key     TEXT PRIMARY KEY,
+        value   TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE changes (
+        shoot_id    TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        entity      TEXT NOT NULL CHECK (entity IN ('photo', 'group')),
+        entity_id   TEXT NOT NULL,
+        revision    INTEGER NOT NULL,      -- последняя ревизия, в которой сущность менялась
+        deleted     INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+        PRIMARY KEY (shoot_id, entity, entity_id)
+    ) STRICT;
+    CREATE INDEX changes_by_revision ON changes(shoot_id, revision);
+
+    CREATE TABLE devices (
+        id              TEXT PRIMARY KEY,
+        name            TEXT NOT NULL,
+        kind            TEXT NOT NULL CHECK (kind IN ('app', 'browser')),
+        token_sha256    TEXT NOT NULL UNIQUE,
+        created_at      TEXT NOT NULL,
+        last_seen_at    TEXT,
+        revoked_at      TEXT
+    ) STRICT;
+
+    CREATE TABLE pairings (
+        id              INTEGER PRIMARY KEY,
+        code_sha256     TEXT NOT NULL,
+        created_at      TEXT NOT NULL,
+        expires_at      TEXT NOT NULL,
+        attempts        INTEGER NOT NULL DEFAULT 0,
+        used_at         TEXT
+    ) STRICT;
+    CREATE TABLE pairing_failures (
+        at  TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE objects (
+        id          TEXT PRIMARY KEY,      -- BLAKE2b-128 содержимого = photo_id
+        byte_size   INTEGER NOT NULL,
+        created_at  TEXT NOT NULL,
+        device_id   TEXT
+    ) STRICT;
+    CREATE TABLE object_parts (
+        id              TEXT PRIMARY KEY,
+        declared_size   INTEGER NOT NULL,
+        received        INTEGER NOT NULL,
+        updated_at      TEXT NOT NULL
+    ) STRICT;
+
+    CREATE TABLE batches (
+        id              TEXT PRIMARY KEY,
+        shoot_id        TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        device_id       TEXT,
+        state           TEXT NOT NULL CHECK (state IN ('open', 'committed', 'aborted')),
+        created_at      TEXT NOT NULL,
+        committed_at    TEXT
+    ) STRICT;
+    CREATE TABLE batch_files (
+        batch_id        TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+        client_path     TEXT NOT NULL,
+        byte_size       INTEGER NOT NULL,
+        mtime           TEXT,
+        content_id      TEXT NOT NULL,     -- хэш самого файла
+        photo_id        TEXT NOT NULL,     -- кадр, к которому файл относится (у raw — хэш primary)
+        role            TEXT NOT NULL CHECK (role IN ('primary', 'raw', 'copy')),
+        PRIMARY KEY (batch_id, client_path)
+    ) STRICT;
+    CREATE INDEX batch_files_by_content ON batch_files(content_id);
+
+    CREATE TABLE client_files (
+        shoot_id        TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        device_id       TEXT NOT NULL,
+        client_path     TEXT NOT NULL,
+        photo_id        TEXT NOT NULL,
+        content_id      TEXT NOT NULL,
+        role            TEXT NOT NULL CHECK (role IN ('primary', 'raw', 'copy')),
+        byte_size       INTEGER NOT NULL,
+        mtime           TEXT,
+        PRIMARY KEY (shoot_id, device_id, client_path)
+    ) STRICT;
+    CREATE INDEX client_files_by_photo ON client_files(shoot_id, photo_id);
+
+    CREATE TABLE jobs (
+        id                  INTEGER PRIMARY KEY,
+        kind                TEXT NOT NULL,
+        shoot_id            TEXT REFERENCES shoots(id) ON DELETE CASCADE,
+        params              TEXT NOT NULL,
+        state               TEXT NOT NULL
+                            CHECK (state IN ('queued', 'running', 'done', 'failed', 'cancelled')),
+        done                INTEGER NOT NULL DEFAULT 0,
+        total               INTEGER NOT NULL DEFAULT 0,
+        message             TEXT NOT NULL DEFAULT '',
+        result              TEXT,
+        error               TEXT,
+        cancel_requested    INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
+        device_id           TEXT,
+        created_at          TEXT NOT NULL,
+        started_at          TEXT,
+        finished_at         TEXT
+    ) STRICT;
+    CREATE INDEX jobs_by_state ON jobs(state, id);
+
+    CREATE TABLE groups (
+        id          TEXT PRIMARY KEY,      -- префикс вида + постоянная часть: ser_…, evt_…
+        shoot_id    TEXT REFERENCES shoots(id) ON DELETE CASCADE,  -- NULL — группа библиотеки
+        kind        TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        name_source TEXT NOT NULL CHECK (name_source IN ('auto', 'user')),
+        parent      TEXT,
+        extra       TEXT,                  -- поля вида (geo, rule, …), JSON
+        created_at  TEXT NOT NULL,
+        deleted_at  TEXT
+    ) STRICT;
+    CREATE INDEX groups_by_shoot ON groups(shoot_id, kind);
+    CREATE TABLE group_members (
+        group_id    TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        photo_id    TEXT NOT NULL,
+        position    INTEGER,
+        PRIMARY KEY (group_id, photo_id)
+    ) STRICT;
+    CREATE INDEX group_members_by_photo ON group_members(photo_id);
+
+    CREATE TABLE keywords (
+        shoot_id    TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        photo_id    TEXT NOT NULL,
+        keyword     TEXT NOT NULL,
+        PRIMARY KEY (shoot_id, photo_id, keyword)
+    ) STRICT;
+
+    CREATE TABLE decisions_by_photo (
+        shoot_id    TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        photo_id    TEXT NOT NULL,
+        choice      TEXT CHECK (choice IN ('best', 'keep', 'reject')),
+        rating      INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 5),
+        color       TEXT CHECK (color IN ('red', 'yellow', 'green', 'blue', 'purple')),
+        device_id   TEXT,
+        updated_at  TEXT NOT NULL,
+        PRIMARY KEY (shoot_id, photo_id)
+    ) STRICT;
+    -- прежние решения — по файлу; у побайтных копий одного кадра берётся последнее
+    INSERT INTO decisions_by_photo (shoot_id, photo_id, choice, rating, updated_at)
+        SELECT d.shoot_id, l.photo_id,
+               CASE d.flag WHEN 'pick' THEN 'keep' WHEN 'reject' THEN 'reject' END,
+               d.rating, d.updated_at
+        FROM decisions AS d
+        JOIN photo_locations AS l ON l.shoot_id = d.shoot_id AND l.rel_path = d.rel_path
+        WHERE true
+        ORDER BY d.updated_at
+    ON CONFLICT (shoot_id, photo_id) DO UPDATE SET
+        choice = excluded.choice, rating = excluded.rating, updated_at = excluded.updated_at;
+    DROP TABLE decisions;
+    ALTER TABLE decisions_by_photo RENAME TO decisions;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -127,12 +292,29 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _stamp() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+
+
 def capture_sort_key(capture: CaptureInfo) -> float | None:
     """Время по часам камеры в секундах; пояс отбрасывается, чтобы кадры одной съёмки
     с поясом и без него сортировались одинаково."""
     if capture.captured_at is None:
         return None
     return capture.captured_at.replace(tzinfo=UTC).timestamp()
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    entity: Literal["photo", "group"]
+    entity_id: str
+    revision: int
+    deleted: bool
+
+
+def _chunks[T](items: Sequence[T], size: int) -> Iterator[Sequence[T]]:
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,10 +335,19 @@ class SchemaMismatchError(RuntimeError):
     pass
 
 
+class MigrationError(RuntimeError):
+    pass
+
+
 class Catalog:
-    def __init__(self, path: Path, *, readonly: bool = False) -> None:
+    def __init__(
+        self, path: Path, *, readonly: bool = False, backup_dir: Path | None = None
+    ) -> None:
+        """backup_dir — куда класть копию перед миграцией схемы (по умолчанию — backups/
+        рядом с каталогом)."""
         self.path = path
         self.readonly = readonly
+        self.backup_dir = backup_dir or path.parent / "backups"
         if readonly:
             self._conn = sqlite3.connect(
                 f"{path.resolve().as_uri()}?mode=ro",
@@ -201,31 +392,67 @@ class Catalog:
         self._conn.execute("COMMIT")
 
     def _migrate(self) -> None:
+        """Довести схему до текущей. Перед миграцией непустого каталога — онлайн-копия в
+        backup_dir; после каждой миграции, ещё в её транзакции, — проверка целостности и
+        внешних ключей: не прошла — откат, каталог остаётся прежним, копия — тоже."""
         version = self._conn.execute("PRAGMA user_version").fetchone()[0]
         if version > SCHEMA_VERSION:
             raise SchemaMismatchError(
                 f"каталог создан более новой версией программы (схема {version} > {SCHEMA_VERSION})"
             )
+        if version == SCHEMA_VERSION:
+            return
+        if version > 0:
+            self.backup(self.backup_dir / f"catalog-v{version}-{_stamp()}.db")
         for number in range(version, SCHEMA_VERSION):
-            script = (
-                f"BEGIN IMMEDIATE;\n{_MIGRATIONS[number]}\n"
-                f"PRAGMA user_version = {number + 1};\nCOMMIT;"
-            )
             try:
-                self._conn.executescript(script)
+                self._conn.executescript(
+                    f"BEGIN IMMEDIATE;\n{_MIGRATIONS[number]}\nPRAGMA user_version = {number + 1};"
+                )
+                integrity = self._conn.execute("PRAGMA integrity_check").fetchone()[0]
+                orphans = self._conn.execute("PRAGMA foreign_key_check").fetchall()
+                if integrity != "ok" or orphans:
+                    raise MigrationError(
+                        f"миграция {number + 1}: целостность {integrity!r}, "
+                        f"нарушений внешних ключей {len(orphans)}"
+                    )
+                self._conn.execute("COMMIT")
             except BaseException:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK")
                 raise
 
+    def backup(self, target: Path) -> Path:
+        """Онлайн-копия каталога (sqlite3 backup): согласованная, даже если идёт запись."""
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(target) as dst:
+            self._conn.backup(dst)
+        dst.close()
+        return target
+
     # --- съёмки -----------------------------------------------------------------
 
-    def create_shoot(self, name: str, root: Path) -> Shoot:
-        shoot = Shoot(ShootId(uuid.uuid4().hex), name, root, datetime.now(UTC))
+    def create_shoot(
+        self,
+        name: str,
+        root: Path,
+        *,
+        kind: ShootKind = ShootKind.PATH,
+        device_id: str | None = None,
+    ) -> Shoot:
+        shoot = Shoot(ShootId(uuid.uuid4().hex), name, root, datetime.now(UTC), kind)
         with self.transaction() as conn:
             conn.execute(
-                "INSERT INTO shoots (id, name, root, created_at) VALUES (?, ?, ?, ?)",
-                (shoot.id, shoot.name, str(shoot.root), shoot.created_at.isoformat()),
+                "INSERT INTO shoots (id, name, root, created_at, kind, device_id)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    shoot.id,
+                    shoot.name,
+                    str(shoot.root),
+                    shoot.created_at.isoformat(),
+                    kind.value,
+                    device_id,
+                ),
             )
         return shoot
 
@@ -248,12 +475,15 @@ class Catalog:
             row["name"],
             Path(row["root"]),
             datetime.fromisoformat(row["created_at"]),
+            ShootKind(row["kind"]),
+            int(row["revision"]),
         )
 
     # --- фотографии и их расположение ------------------------------------------
 
     def put_photos(self, items: Iterable[tuple[PhotoRecord, PhotoLocation]]) -> None:
         """Добавить или обновить фотографии вместе с их расположением, одной транзакцией."""
+        touched: dict[ShootId, set[str]] = {}
         with self.transaction() as conn:
             for record, loc in items:
                 if loc.photo != record.id:
@@ -291,13 +521,41 @@ class Catalog:
                     """,
                     (loc.shoot, loc.rel_path, loc.photo, loc.byte_size, loc.mtime_ns),
                 )
+                touched.setdefault(loc.shoot, set()).add(record.id)
+            for shoot, ids in touched.items():
+                self.mark_changes(conn, shoot, photos=ids)
 
     def remove_locations(self, shoot: ShootId, rel_paths: Sequence[str]) -> None:
+        """Убрать файлы из съёмки. Кадр, у которого в съёмке не осталось ни одного файла,
+        уходит из неё вместе с решением и ключевыми словами (в манифесте — removed)."""
         with self.transaction() as conn:
+            photos = {
+                r["photo_id"]
+                for p in rel_paths
+                for r in conn.execute(
+                    "SELECT photo_id FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
+                    (shoot, p),
+                )
+            }
             conn.executemany(
                 "DELETE FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
                 [(shoot, p) for p in rel_paths],
             )
+            gone = [
+                pid
+                for pid in sorted(photos)
+                if conn.execute(
+                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
+                    (shoot, pid),
+                ).fetchone()
+                is None
+            ]
+            for table in ("decisions", "keywords"):
+                conn.executemany(
+                    f"DELETE FROM {table} WHERE shoot_id = ? AND photo_id = ?",
+                    [(shoot, pid) for pid in gone],
+                )
+            self.mark_changes(conn, shoot, removed_photos=gone)
 
     def paths_of(self, photo: PhotoId) -> list[Path]:
         """Где лежит файл с этим содержимым: во всех съёмках, по порядку импорта."""
@@ -311,42 +569,101 @@ class Catalog:
         ).fetchall()
         return [Path(r["root"]) / r["rel_path"] for r in rows]
 
-    def decisions(self, shoot: ShootId) -> dict[str, Decision]:
-        """Решения отбора съёмки: путь → решение; файлов без решения в словаре нет."""
+    def decisions(self, shoot: ShootId) -> dict[PhotoId, Decision]:
+        """Решения отбора съёмки: кадр → решение; кадров без решения в словаре нет."""
         rows = self._conn.execute(
-            "SELECT rel_path, flag, rating FROM decisions WHERE shoot_id = ?", (shoot,)
+            "SELECT photo_id, choice, rating, color FROM decisions WHERE shoot_id = ?", (shoot,)
         ).fetchall()
-        return {r["rel_path"]: Decision(Flag(r["flag"]), r["rating"]) for r in rows}
+        return {
+            PhotoId(r["photo_id"]): Decision(
+                Choice(r["choice"]) if r["choice"] else None,
+                r["rating"],
+                ColorLabel(r["color"]) if r["color"] else None,
+            )
+            for r in rows
+        }
 
-    def set_decisions(self, shoot: ShootId, items: Iterable[tuple[str, Decision]]) -> None:
-        """Записать решения одной транзакцией. Решение «без флага и звёзд» удаляет запись.
-        Путь, которого нет в съёмке, — ошибка (KeyError), и ничего не записывается."""
+    def decision_times(self, shoot: ShootId) -> dict[PhotoId, tuple[str, str | None]]:
+        """Когда и каким устройством записано решение (для манифеста: decision.user.at)."""
+        rows = self._conn.execute(
+            "SELECT photo_id, updated_at, device_id FROM decisions WHERE shoot_id = ?", (shoot,)
+        )
+        return {PhotoId(r["photo_id"]): (r["updated_at"], r["device_id"]) for r in rows}
+
+    def set_decisions(
+        self,
+        shoot: ShootId,
+        items: Iterable[tuple[PhotoId, Decision]],
+        *,
+        device_id: str | None = None,
+    ) -> int | None:
+        """Записать решения одной транзакцией. Решение по умолчанию (ни выбора, ни звёзд,
+        ни метки) удаляет запись. Кадр, которого нет в съёмке, — ошибка (KeyError), и ничего
+        не записывается. Возвращает новую ревизию съёмки (None — ничего не изменилось)."""
         items = list(items)
         now = _now()
         with self.transaction() as conn:
-            for rel_path, d in items:
+            for photo, d in items:
                 exists = conn.execute(
-                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
-                    (shoot, rel_path),
+                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
+                    (shoot, photo),
                 ).fetchone()
                 if exists is None:
-                    raise KeyError(f"в съёмке нет файла {rel_path!r}")
+                    raise KeyError(f"в съёмке нет кадра {photo!r}")
                 if d == UNDECIDED:
                     conn.execute(
-                        "DELETE FROM decisions WHERE shoot_id = ? AND rel_path = ?",
-                        (shoot, rel_path),
+                        "DELETE FROM decisions WHERE shoot_id = ? AND photo_id = ?", (shoot, photo)
                     )
                 else:
                     conn.execute(
                         """
-                        INSERT INTO decisions (shoot_id, rel_path, flag, rating, updated_at)
-                        VALUES (?, ?, ?, ?, ?)
-                        ON CONFLICT (shoot_id, rel_path) DO UPDATE SET
-                            flag = excluded.flag, rating = excluded.rating,
+                        INSERT INTO decisions
+                            (shoot_id, photo_id, choice, rating, color, device_id, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (shoot_id, photo_id) DO UPDATE SET
+                            choice = excluded.choice, rating = excluded.rating,
+                            color = excluded.color, device_id = excluded.device_id,
                             updated_at = excluded.updated_at
                         """,
-                        (shoot, rel_path, d.flag.value, d.rating, now),
+                        (
+                            shoot,
+                            photo,
+                            None if d.choice is None else d.choice.value,
+                            d.rating,
+                            None if d.color is None else d.color.value,
+                            device_id,
+                            now,
+                        ),
                     )
+            return self.mark_changes(conn, shoot, photos=[p for p, _ in items])
+
+    def keywords(self, shoot: ShootId) -> dict[PhotoId, tuple[str, ...]]:
+        rows = self._conn.execute(
+            "SELECT photo_id, keyword FROM keywords WHERE shoot_id = ? ORDER BY keyword", (shoot,)
+        )
+        out: dict[PhotoId, list[str]] = {}
+        for r in rows:
+            out.setdefault(PhotoId(r["photo_id"]), []).append(r["keyword"])
+        return {k: tuple(v) for k, v in out.items()}
+
+    def set_keywords(self, shoot: ShootId, photo: PhotoId, keywords: Sequence[str]) -> int | None:
+        """Заменить ключевые слова кадра (пустые и повторы отбрасываются)."""
+        clean = sorted({k.strip() for k in keywords if k.strip()})
+        with self.transaction() as conn:
+            if (
+                conn.execute(
+                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
+                    (shoot, photo),
+                ).fetchone()
+                is None
+            ):
+                raise KeyError(f"в съёмке нет кадра {photo!r}")
+            conn.execute("DELETE FROM keywords WHERE shoot_id = ? AND photo_id = ?", (shoot, photo))
+            conn.executemany(
+                "INSERT INTO keywords (shoot_id, photo_id, keyword) VALUES (?, ?, ?)",
+                [(shoot, photo, k) for k in clean],
+            )
+            return self.mark_changes(conn, shoot, photos=[photo])
 
     def locations(self, shoot: ShootId) -> list[PhotoLocation]:
         rows = self._conn.execute(
@@ -513,6 +830,93 @@ class Catalog:
                         a.inputs,
                     ),
                 )
+            self._mark_artifacts(conn, [a.scope for a in items])
+
+    def _mark_artifacts(self, conn: sqlite3.Connection, scopes: Sequence[str]) -> None:
+        """Покадровый результат меняет кадр во всех съёмках, где он есть; результат уровня
+        съёмки (серии, оценка) — все кадры съёмки."""
+        photos = {s.removeprefix("photo:") for s in scopes if s.startswith("photo:")}
+        by_shoot: dict[ShootId, set[str]] = {}
+        for chunk in _chunks(sorted(photos), 500):
+            marks = ",".join("?" * len(chunk))
+            for row in conn.execute(
+                "SELECT DISTINCT shoot_id, photo_id FROM photo_locations"
+                f" WHERE photo_id IN ({marks})",
+                chunk,
+            ):
+                by_shoot.setdefault(ShootId(row["shoot_id"]), set()).add(row["photo_id"])
+        for scope in {s for s in scopes if s.startswith("shoot:")}:
+            shoot = ShootId(scope.removeprefix("shoot:"))
+            rows = conn.execute(
+                "SELECT DISTINCT photo_id FROM photo_locations WHERE shoot_id = ?", (shoot,)
+            )
+            by_shoot.setdefault(shoot, set()).update(r["photo_id"] for r in rows)
+        for shoot, ids in by_shoot.items():
+            self.mark_changes(conn, shoot, photos=ids)
+
+    # --- ревизии -----------------------------------------------------------------
+
+    def mark_changes(
+        self,
+        conn: sqlite3.Connection,
+        shoot: ShootId,
+        *,
+        photos: Iterable[str] = (),
+        groups: Iterable[str] = (),
+        removed_photos: Iterable[str] = (),
+        removed_groups: Iterable[str] = (),
+    ) -> int | None:
+        """Поднять ревизию съёмки и пометить изменённое — в транзакции вызывающего
+        (docs/SERVER.md, раздел 4). Нечего помечать — ревизия не меняется (None)."""
+        rows = [
+            *(("photo", p, 0) for p in photos),
+            *(("photo", p, 1) for p in removed_photos),
+            *(("group", g, 0) for g in groups),
+            *(("group", g, 1) for g in removed_groups),
+        ]
+        if not rows:
+            return None
+        bumped = conn.execute(
+            "UPDATE shoots SET revision = revision + 1 WHERE id = ? RETURNING revision", (shoot,)
+        ).fetchone()
+        if bumped is None:
+            return None  # съёмку удалили в той же транзакции
+        revision = int(bumped[0])
+        conn.executemany(
+            """
+            INSERT INTO changes (shoot_id, entity, entity_id, revision, deleted)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (shoot_id, entity, entity_id) DO UPDATE SET
+                revision = excluded.revision, deleted = excluded.deleted
+            """,
+            [(shoot, entity, eid, revision, deleted) for entity, eid, deleted in rows],
+        )
+        return revision
+
+    def revision(self, shoot: ShootId) -> int:
+        row = self._conn.execute("SELECT revision FROM shoots WHERE id = ?", (shoot,)).fetchone()
+        if row is None:
+            raise KeyError(f"нет съёмки {shoot}")
+        return int(row[0])
+
+    def revisions(self) -> dict[ShootId, int]:
+        """Ревизии всех съёмок — для опроса изменений сервером."""
+        return {
+            ShootId(r["id"]): int(r["revision"])
+            for r in self._conn.execute("SELECT id, revision FROM shoots")
+        }
+
+    def changes(self, shoot: ShootId, since: int = 0) -> list[Change]:
+        """Что менялось после ревизии since: последняя ревизия каждой сущности."""
+        rows = self._conn.execute(
+            "SELECT entity, entity_id, revision, deleted FROM changes"
+            " WHERE shoot_id = ? AND revision > ? ORDER BY revision, entity, entity_id",
+            (shoot, since),
+        ).fetchall()
+        return [
+            Change(r["entity"], r["entity_id"], int(r["revision"]), bool(r["deleted"]))
+            for r in rows
+        ]
 
     # --- запуски -----------------------------------------------------------------
 

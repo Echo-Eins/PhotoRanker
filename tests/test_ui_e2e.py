@@ -14,7 +14,7 @@ import pytest
 import uvicorn
 
 from photoranker.assets import FACE_ASSETS, missing
-from photoranker.domain.decisions import Decision, Flag
+from photoranker.domain.decisions import Choice, Decision
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
@@ -179,12 +179,14 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     assert "скопировано 1" in report["exportToast"]
 
     with Catalog(path, readonly=True) as catalog:
-        stored = catalog.decisions(shoot.id)
+        by_photo = catalog.decisions(shoot.id)
+        stored = {loc.rel_path: by_photo[loc.photo] for loc in catalog.locations(shoot.id)
+                  if loc.photo in by_photo}  # fmt: skip
     assert stored == {
-        "astro_1.jpg": Decision(Flag.PICK, 0),
-        "astro_2.jpg": Decision(Flag.REJECT, 0),
-        "upside.jpg": Decision(Flag.NONE, 2),
-        "coffee.jpg": Decision(Flag.NONE, 2),
+        "astro_1.jpg": Decision(Choice.KEEP, 0),
+        "astro_2.jpg": Decision(Choice.REJECT, 0),
+        "upside.jpg": Decision(None, 2),
+        "coffee.jpg": Decision(None, 2),
     }
     assert (export / "astro_1.jpg").read_bytes() == (shoot_dir / "astro_1.jpg").read_bytes()
     assert sorted(p.name for p in export.iterdir()) == ["astro_1.jpg"]

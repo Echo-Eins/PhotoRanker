@@ -17,7 +17,9 @@ from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
 from photoranker.server.jobs import JobKind
 from photoranker.web.library import Item
-from photoranker.web.previews import PREVIEW_SIZES, PreviewCache
+from photoranker.web.previews import PreviewCache
+
+GRID_THUMB = 320  # миниатюра сетки отбора (shoot.js) — её и прогревать
 
 router = APIRouter(prefix="/api/v1", tags=["съёмки"])
 
@@ -69,7 +71,7 @@ class Warmer:
                 if self._generation != generation:
                     return
                 try:
-                    previews.get(item.record, item.path, PREVIEW_SIZES[0])
+                    previews.get(item.record, item.path, GRID_THUMB)
                 except Exception:  # битый или исчезнувший файл покажется ошибкой на странице
                     continue
 

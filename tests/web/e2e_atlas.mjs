@@ -1,4 +1,4 @@
-// Сквозной сценарий Атласа в Chrome без окна (docs/ATLAS.md, раздел 7) — один и тот же в
+// Сквозной сценарий Атласа в Chrome без окна (docs/ATLAS.md, раздел 8) — один и тот же в
 // 3D и в плоском режиме: «плоский режим умеет всё то же».
 //   node e2e_atlas.mjs <порт DevTools> <адрес сервера> <режим 3d|2d> <имя события для поиска>
 // Печатает JSON наблюдений; проверяет tests/test_atlas_e2e.py.
@@ -160,6 +160,14 @@ try {
   out.views = await evaluate(`fetch('/api/v1/atlas/views').then((r) => r.json()).then((d) => d.views.map((v) => v.name))`);
 } catch (e) {
   out.failure = String(e.stack ?? e);
+  // что делала страница: статус, метки загрузки, ответы сервера (долгие — видно)
+  out.page = await evaluate(`({
+    status: document.querySelector('.atlas-status')?.textContent ?? null,
+    atlas: Boolean(window.__atlas), mode: window.__atlas?.mode?.() ?? null,
+    marks: performance.getEntriesByType('mark').map((m) => [m.name, Math.round(m.startTime)]),
+    api: performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/')).map((r) => [r.name.replace(location.origin, '').slice(0, 70), Math.round(r.startTime), Math.round(r.duration)]),
+    view: document.querySelector('#view')?.innerText.slice(0, 160) ?? null,
+  })`).catch((x) => String(x));
 }
 out.errors = errors;
 console.log(JSON.stringify(out));

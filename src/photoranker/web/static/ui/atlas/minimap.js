@@ -17,7 +17,7 @@ export class Minimap {
       const r = canvas.getBoundingClientRect();
       const [x, z] = this.unmap(e.clientX - r.left, e.clientY - r.top);
       const rend = this.getRenderer();
-      if (rend.kind === '2d') rend.flyTo([x, z, 0], 30 / (rend.view.scale / 3));
+      if (rend.view) rend.flyTo([x, z, 0], Math.min(rend.width, rend.height) / (2 * rend.view.scale));
       else {
         const t = rend.controls.target;
         rend.flyTo([x, t.y, z], Math.max(10, rend.camera.position.distanceTo(t) * 0.35));
@@ -30,9 +30,17 @@ export class Minimap {
     const r = this.getRenderer();
     const pts = this.coords(r);
     if (!pts) return;
-    let max = 1;
-    for (let k = 0; k < pts.length; k++) max = Math.max(max, Math.abs(pts[k]));
-    this.scale = (this.size / 2 - 6) / max;
+    // центр и размах — по фактическим границам (раскладки рядами лежат не вокруг нуля)
+    let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+    for (let k = 0; k < pts.length; k += 2) {
+      const x = pts[k]; const y = pts[k + 1];
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (!Number.isFinite(x0)) { x0 = -1; x1 = 1; y0 = -1; y1 = 1; }
+    this.cx = (x0 + x1) / 2;
+    this.cy = (y0 + y1) / 2;
+    this.scale = (this.size - 12) / Math.max(x1 - x0, y1 - y0, 1e-6);
     const off = document.createElement('canvas');
     off.width = this.size;
     off.height = this.size;
@@ -41,7 +49,7 @@ export class Minimap {
     c.fillRect(0, 0, this.size, this.size);
     const col = this.model.colors;
     for (let i = 0; i < this.model.n; i++) {
-      if (!this.model.visible[i]) continue;
+      if (!this.model.visible[i] || !Number.isFinite(pts[i * 2])) continue;
       const [x, y] = this.map(pts[i * 2], pts[i * 2 + 1]);
       c.fillStyle = `rgb(${col[i * 3] * 255 | 0},${col[i * 3 + 1] * 255 | 0},${col[i * 3 + 2] * 255 | 0})`;
       c.fillRect(x, y, 1, 1);
@@ -51,7 +59,7 @@ export class Minimap {
   }
 
   coords(r) {
-    if (r.kind === '2d') return r.currentFlat();
+    if (r.view) return r.currentFlat();
     if (!r.positions) return null;
     const p = r.positions;
     const out = new Float32Array((p.length / 3) * 2);
@@ -59,8 +67,8 @@ export class Minimap {
     return out;
   }
 
-  map(x, z) { return [this.size / 2 + x * this.scale, this.size / 2 + z * this.scale]; }
-  unmap(px, py) { return [(px - this.size / 2) / this.scale, (py - this.size / 2) / this.scale]; }
+  map(x, z) { return [this.size / 2 + (x - (this.cx ?? 0)) * this.scale, this.size / 2 + (z - (this.cy ?? 0)) * this.scale]; }
+  unmap(px, py) { return [(px - this.size / 2) / this.scale + (this.cx ?? 0), (py - this.size / 2) / this.scale + (this.cy ?? 0)]; }
 
   draw() {
     if (!this.background) return;
@@ -69,7 +77,7 @@ export class Minimap {
     const r = this.getRenderer();
     ctx.strokeStyle = '#5aa9ff';
     ctx.lineWidth = 1.5;
-    if (r.kind === '2d') {
+    if (r.view) {
       const w = r.width / r.view.scale;
       const h = r.height / r.view.scale;
       const [x, y] = this.map(r.view.x - w / 2, r.view.y - h / 2);

@@ -431,7 +431,118 @@ export class AtlasModel extends Emitter {
     this.colors = col;
     this.frames = frame;
     this.sizes = size;
+    this.colorsVersion = (this.colorsVersion ?? 0) + 1;
+    this.legend = this.makeLegend(col);
     this.emit('colors');
+  }
+
+  /** Что значат цвета сейчас: [{ label, color, count, test(i) }] — для легенды (щелчок —
+   * подсветить эти кадры). Группы — крупнейшие десять и «прочие». */
+  makeLegend(col) {
+    const by = this.colorBy;
+    const n = this.n;
+    const out = [];
+    const grey = [0.35, 0.37, 0.42];
+    const count = (test) => { let c = 0; for (let i = 0; i < n; i++) if (test(i)) c++; return c; };
+    if (by === 'decision') {
+      this.decisionNames.forEach((d, k) => {
+        const test = (i) => this.decision[i] === k;
+        out.push({ label: DECISION_NAMES[d] ?? d, color: DECISION_COLORS[d] ?? grey, count: count(test), test });
+      });
+    } else if (['event', 'place', 'visual', 'series', 'person'].includes(by)) {
+      const kind = by;
+      const groups = (this.byKind[kind] ?? []).filter((g) => g.members.length).sort((a, b) => b.members.length - a.members.length);
+      for (const g of groups.slice(0, 10)) {
+        const k = g.index;
+        const at = (i) => (kind === 'person' ? this.photoGroups[i].find((x) => this.groups[x].kind === 'person') === k : this.of[kind][i] === k);
+        const i0 = g.members[0];
+        out.push({ label: g.name, color: Array.from(col.subarray(i0 * 3, i0 * 3 + 3)), count: g.members.length, test: at, group: k });
+      }
+      if (groups.length > 10) {
+        const top = new Set(groups.slice(0, 10).map((g) => g.index));
+        const rest = (i) => {
+          const g = kind === 'person' ? this.photoGroups[i].find((x) => this.groups[x].kind === 'person') : this.of[kind][i];
+          return g != null && g >= 0 && !top.has(g);
+        };
+        out.push({ label: `ещё ${groups.length - 10}`, color: null, count: count(rest), test: rest });
+      }
+      const none = kind === 'person'
+        ? (i) => !this.photoGroups[i].some((x) => this.groups[x].kind === 'person')
+        : (i) => this.of[kind][i] < 0;
+      const c = count(none);
+      if (c) out.push({ label: 'нет', color: grey, count: c, test: none });
+    } else if (by === 'score' || by === 'rating') {
+      const q = by === 'score' ? quantileAxis(Array.from(this.score)) : null;
+      const value = (i) => (by === 'score' ? (Number.isFinite(this.score[i]) ? (q[i] + 50) / 100 : NaN) : (this.rating[i] > 0 ? this.rating[i] / 5 : NaN));
+      const bins = [[0, 0.34, 'низкий'], [0.34, 0.67, 'средний'], [0.67, 1.01, 'высокий']];
+      for (const [lo, hi, label] of bins) {
+        const test = (i) => { const v = value(i); return v >= lo && v < hi; };
+        const i0 = [...Array(n).keys()].find(test);
+        out.push({ label, color: i0 != null ? Array.from(col.subarray(i0 * 3, i0 * 3 + 3)) : grey, count: count(test), test });
+      }
+      const none = (i) => Number.isNaN(value(i));
+      const c = count(none);
+      if (c) out.push({ label: by === 'score' ? 'без балла' : 'без звёзд', color: grey, count: c, test: none });
+    } else if (by === 'finding') {
+      const codes = new Map();
+      for (let i = 0; i < n; i++) if (this.findings[i].length) codes.set(this.findings[i][0], (codes.get(this.findings[i][0]) ?? 0) + 1);
+      for (const [code, c] of [...codes].sort((a, b) => b[1] - a[1]).slice(0, 10)) {
+        const test = (i) => this.findings[i][0] === code;
+        const i0 = [...Array(n).keys()].find(test);
+        out.push({ label: code, color: Array.from(col.subarray(i0 * 3, i0 * 3 + 3)), count: c, test });
+      }
+      const none = (i) => !this.findings[i].length;
+      out.push({ label: 'без находок', color: grey, count: count(none), test: none });
+    }
+    return out;
+  }
+
+  /** Подсветить кадры по проверке (легенда); null — снять. */
+  highlightBy(test) {
+    if (!test) { this.highlight = null; this.emit('highlight'); return; }
+    const mask = new Uint8Array(this.n);
+    for (let i = 0; i < this.n; i++) if (test(i)) mask[i] = 1;
+    this.highlight = mask;
+    this.emit('highlight');
+  }
+
+  /** Есть ли что показать признаком (цвет и размер): пункт без данных — недоступен. */
+  hasFeature(name) {
+    switch (name) {
+      case 'rating': return this.rating.some((r) => r > 0);
+      case 'score': return this.score.some((v) => Number.isFinite(v));
+      case 'person': case 'place': case 'event': case 'visual': case 'series':
+        return (this.byKind[name] ?? []).some((g) => g.members.length);
+      case 'finding': return this.findings.some((f) => f.length);
+      default: return true;
+    }
+  }
+
+  /** Связи групп (сходство сгустков, люди вместе на кадре) — для узлов графа; по снимку. */
+  async groupEdges() {
+    if (this.groupEdgesFor === this.seq && this.groupEdgesCache) return this.groupEdgesCache;
+    const out = [];
+    try {
+      const index = new Map(this.groups.map((g) => [g.id, g.index]));
+      let cursor = 0;
+      for (let page = 0; page < 20; page++) {
+        const r = await fetch(`/api/v1/graph?level=groups&scope=${encodeURIComponent(this.scope)}&limit=5000&cursor=${cursor}`);
+        if (!r.ok) break;
+        const d = await r.json();
+        for (const e of d.edges ?? []) {
+          const a = index.get(e.a ?? e.source);
+          const b = index.get(e.b ?? e.target);
+          // сходство сгустков — косинус центров не ниже 0,8: на 0…1 растягивается этот отрезок
+          const w = e.kind === 'group_similar' ? Math.max(0, Math.min(1, ((e.weight ?? 0.9) - 0.78) / 0.22)) : Math.max(0, Math.min(1, e.weight ?? 0.5));
+          if (a !== undefined && b !== undefined) out.push({ a, b, w, kind: e.kind });
+        }
+        if (d.next == null) break;
+        cursor = d.next;
+      }
+    } catch { /* без связей — узлы всё равно разложатся */ }
+    this.groupEdgesFor = this.seq;
+    this.groupEdgesCache = out;
+    return out;
   }
 
   setColorBy(by) { this.colorBy = by; this.recolor(); }

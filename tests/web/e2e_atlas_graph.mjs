@@ -1,0 +1,153 @@
+// Граф Атласа в браузере (docs/ATLAS.md, раздел 5) — то, на что жаловались в 3D:
+// кадры не накладываются, масштаб колесом не вязнет у цели, крупный кадр — превью своего
+// размера (не растянутая миниатюра), подпись группы — над её кадрами, цвет и размер меняют вид
+// заметно и с легендой, экскурсия показывает снимок.
+//   node e2e_atlas_graph.mjs <порт DevTools> <адрес сервера>
+// Печатает JSON наблюдений; проверяет tests/test_atlas_e2e.py.
+const [debugPort, base] = process.argv.slice(2);
+const version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
+const ws = new WebSocket(version.webSocketDebuggerUrl);
+await new Promise((ok) => ws.addEventListener('open', ok));
+let nextId = 1;
+const pending = new Map();
+const errors = [];
+ws.addEventListener('message', (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.id && pending.has(msg.id)) {
+    const { ok, fail } = pending.get(msg.id);
+    pending.delete(msg.id);
+    if (msg.error) fail(new Error(JSON.stringify(msg.error)));
+    else ok(msg.result);
+  }
+  if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
+  if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' ').slice(0, 600));
+});
+const send = (method, params = {}, sessionId) => new Promise((ok, fail) => {
+  const id = nextId++;
+  pending.set(id, { ok, fail });
+  ws.send(JSON.stringify({ id, method, params, sessionId }));
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+const page = (method, params) => send(method, params, sessionId);
+await page('Runtime.enable');
+await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+const evaluate = async (expression) => (await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+const waitFor = async (expression, timeoutMs = 20000) => {
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    if (await evaluate(expression)) return true;
+    await sleep(100);
+  }
+  throw new Error(`не дождались: ${expression}`);
+};
+
+/** Наложения на экране: прямоугольники видимых кадров (клетка × размер) не пересекаются. */
+const OVERLAPS = `(() => {
+  const r = window.__atlas.renderer(); const m = window.__atlas.model;
+  const proj = r.projectAll(); const size = r.sizeFactors(); const boxes = [];
+  for (let i = 0; i < m.n; i++) {
+    if (!proj[i * 3 + 2]) continue;
+    const h = 0.5 * r.view.scale * size[i] * 0.92;
+    boxes.push([proj[i * 3] - h, proj[i * 3 + 1] - h, proj[i * 3] + h, proj[i * 3 + 1] + h]);
+  }
+  let hits = 0;
+  for (let a = 0; a < boxes.length; a++) for (let b = a + 1; b < boxes.length; b++) {
+    const A = boxes[a]; const B = boxes[b];
+    if (A[0] < B[2] - 0.01 && B[0] < A[2] - 0.01 && A[1] < B[3] - 0.01 && B[1] < A[3] - 0.01) hits++;
+  }
+  return { shown: boxes.length, hits, cell: r.view.scale };
+})()`;
+
+const out = {};
+try {
+  await page('Page.navigate', { url: `${base}/#/atlas?mode=graph&layout=time` });
+  await waitFor(`window.__atlas && window.__atlas.mode() === 'graph' && window.__atlas.layout()`, 30000);
+  await sleep(800);
+  out.overview = await evaluate(OVERLAPS);
+
+  // подписи событий — над своими кадрами, по ширине — над ними
+  out.labels = await evaluate(`(() => {
+    const r = window.__atlas.renderer(); const L = r.layout; const res = [];
+    for (const el of document.querySelectorAll('.atlas-label.graph:not([hidden]):not(.pinned)')) {
+      const h = L.hubs[Number(el.dataset.hub)]; const box = el.getBoundingClientRect(); const st = document.querySelector('.atlas-stage').getBoundingClientRect();
+      let top = Infinity; let x0 = Infinity; let x1 = -Infinity;
+      for (const i of h.members) { const [sx, sy] = r.toScreen(L.pos[i * 2], L.pos[i * 2 + 1]); top = Math.min(top, sy - r.view.scale / 2); x0 = Math.min(x0, sx); x1 = Math.max(x1, sx); }
+      res.push({ name: h.name, gap: top - (box.bottom - st.top), centre: (box.left + box.right) / 2 - st.left, x0, x1 });
+    }
+    return res;
+  })()`);
+
+  // масштаб колесом к курсору: каждый шаг — то же умножение, до предела, без «вязкости»
+  const stage = await evaluate(`(() => { const b = document.querySelector('.atlas-stage').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+  const scales = [];
+  for (let k = 0; k < 60; k++) {
+    await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: stage[0], y: stage[1], deltaX: 0, deltaY: -120 });
+    await sleep(90);
+    scales.push(await evaluate('window.__atlas.renderer().view.scale'));
+  }
+  out.zoom = { first: scales[0], last: scales[scales.length - 1], max: await evaluate("import('/static/ui/atlas/graph2d.js').then((m) => m.MAX_SCALE)") };
+  const ratios = [];
+  for (let k = 1; k < 12; k++) ratios.push(scales[k] / scales[k - 1]);
+  out.zoom.minRatio = Math.min(...ratios);
+
+  // крупно: под курсором — превью не мельче экранного размера (а не растянутая миниатюра 64 px)
+  await evaluate(`(async () => { const r = window.__atlas.renderer(); const i = window.__atlas.layout().hubs[0].members[0]; await r.flyTo([r.layout.pos[i * 2], r.layout.pos[i * 2 + 1], 0], 1.0, 0); })()`);
+  await waitFor('window.__atlas.renderer().tiles.shown.length > 0', 20000);
+  await sleep(300);
+  out.sharp = await evaluate(`(() => {
+    const r = window.__atlas.renderer(); const t = r.tiles; const size = r.sizeFactors(); const res = [];
+    for (const mesh of t.pool) {
+      if (!mesh.visible) continue;
+      const i = mesh.userData.photo; const img = mesh.material.uniforms.uMap.value.image;
+      res.push({ need: r.view.scale * size[i] * 0.92 * r.dpr, have: Math.max(img.width, img.height), original: Math.max(r.model.w[i], r.model.h[i]) });
+    }
+    return res;
+  })()`);
+  out.close = await evaluate(OVERLAPS);
+
+  // раскладка «Сходство» и средний масштаб — без наложений
+  await evaluate(`document.querySelector('[data-layout=similarity]').click()`);
+  await sleep(1200);
+  await evaluate(`(async () => { const r = window.__atlas.renderer(); const h = r.layout.hubs.reduce((a, b) => (b.members.length > a.members.length ? b : a)); await r.flyTo([h.x, h.y, 0], h.r + 2, 0); })()`);
+  out.middle = await evaluate(OVERLAPS);
+
+  // цвет: «решение» — легенда из пяти решений, щелчок подсвечивает их; размер «балл» — заметно
+  await evaluate(`(() => { const s = document.querySelector('[data-color]'); s.value = 'decision'; s.dispatchEvent(new Event('change')); })()`);
+  await sleep(300);
+  out.legend = await evaluate(`[...document.querySelectorAll('.atlas-legend li')].map((li) => li.textContent.replace(/\\s+/g, ' ').trim())`);
+  await evaluate(`document.querySelector('.atlas-legend button').click()`);
+  await sleep(200);
+  out.highlighted = await evaluate('window.__atlas.model.highlight ? window.__atlas.model.highlight.reduce((a, b) => a + b, 0) : null');
+  await evaluate(`(() => { const s = document.querySelector('[data-size]'); s.value = 'score'; s.dispatchEvent(new Event('change')); })()`);
+  await sleep(200);
+  out.sizes = await evaluate(`(() => { const s = window.__atlas.renderer().sizeFactors(); return [Math.min(...s), Math.max(...s)]; })()`);
+  out.personOption = await evaluate(`(() => { const o = [...document.querySelector('[data-color]').options].find((x) => x.value === 'person'); return [o.disabled, o.textContent]; })()`);
+
+  // наведение на подпись узла — он и соседи ярко, остальное приглушено
+  out.hoverDim = await evaluate(`(() => {
+    const r = window.__atlas.renderer(); if (r.layout.hubs.length < 2) return 'один узел';
+    r.setHoverHub(0); const d = Array.from(r.hubMesh.geometry.attributes.aDim.array); r.setHoverHub(-1);
+    return d;
+  })()`);
+
+  // экскурсия: снимок на экране, остановок не больше 60
+  await evaluate(`(() => { const a = window.__atlas; const ev = a.model.groups.find((g) => g.kind === 'event'); a.tour.start(ev); })()`);
+  await waitFor(`document.querySelector('.atlas-tour .tour-frame img') && document.querySelector('.atlas-tour .tour-frame img').naturalWidth > 0`, 20000);
+  out.tour = await evaluate(`(() => { const img = document.querySelector('.atlas-tour .tour-frame img'); const b = img.getBoundingClientRect(); return { w: b.width, h: b.height, natural: img.naturalWidth, text: document.querySelector('.atlas-tour figcaption').textContent }; })()`);
+  await evaluate('window.__atlas.tour.stop()');
+} catch (e) {
+  out.failure = String(e.stack ?? e);
+  // что делала страница: статус, метки загрузки, ответы сервера (долгие — видно)
+  out.page = await evaluate(`({
+    status: document.querySelector('.atlas-status')?.textContent ?? null,
+    atlas: Boolean(window.__atlas), mode: window.__atlas?.mode?.() ?? null,
+    marks: performance.getEntriesByType('mark').map((m) => [m.name, Math.round(m.startTime)]),
+    api: performance.getEntriesByType('resource').filter((r) => r.name.includes('/api/')).map((r) => [r.name.replace(location.origin, '').slice(0, 70), Math.round(r.startTime), Math.round(r.duration)]),
+    view: document.querySelector('#view')?.innerText.slice(0, 160) ?? null,
+  })`).catch((x) => String(x));
+}
+out.errors = errors;
+console.log(JSON.stringify(out));
+ws.close();

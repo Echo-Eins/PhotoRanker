@@ -19,7 +19,7 @@ from photoranker.domain.photo import Orientation, PhotoRecord
 from photoranker.imaging.decode import has_foreign_profile, load_rgb
 from photoranker.imaging.sniff import Kind, kind_of
 
-PREVIEW_SIZES = (320, 1280, 1920, 2560, 3840)
+PREVIEW_SIZES = (128, 256, 320, 640, 1280, 1920, 2560, 3840)
 """Размеры по длинной стороне. Запрос округляется вверх до ближайшего: так кэш не
 плодит десятки вариантов под каждое окно браузера."""
 

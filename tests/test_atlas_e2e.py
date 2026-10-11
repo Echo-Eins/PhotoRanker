@@ -1,4 +1,4 @@
-"""Атлас в настоящем браузере (Ф4; docs/ATLAS.md, раздел 7): Chrome без окна, один и тот же
+"""Атлас в настоящем браузере (Ф4; docs/ATLAS.md, раздел 8): Chrome без окна, один и тот же
 сценарий в 3D и в плоском режиме — «плоский режим умеет всё то же»: поиск и перелёт одной
 клавишей, рамка и решение, граф, экскурсия, уровень вверх, лента времени, мини-карта,
 раскладка с перетеканием, адрес вида после перезагрузки, сохранённый вид.
@@ -50,6 +50,7 @@ from tests.test_web_e2e import CHROME, NODE, free_port, wait_http
 pytestmark = pytest.mark.slow
 SCRIPT = Path(__file__).parent / "web" / "e2e_atlas.mjs"
 LIVE = Path(__file__).parent / "web" / "e2e_atlas_live.mjs"
+GRAPH = Path(__file__).parent / "web" / "e2e_atlas_graph.mjs"
 COLORS = {"red": (200, 40, 40), "green": (40, 180, 60), "blue": (40, 60, 200)}
 
 
@@ -185,7 +186,7 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
         target = events[0]["name"]
         assert NODE is not None
         reports = {}
-        for mode in ("3d", "2d"):
+        for mode in ("graph", "3d", "2d"):
             run = subprocess.run(
                 [NODE, str(SCRIPT), str(debug_port), f"http://127.0.0.1:{port}", mode, target],
                 capture_output=True,
@@ -236,7 +237,7 @@ def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
     with served(tmp_path) as it:
         assert NODE is not None
         extra = 0
-        for mode in ("3d", "2d"):
+        for mode in ("graph", "3d", "2d"):
             proc = subprocess.Popen(
                 [NODE, str(LIVE), str(it.debug_port), f"http://127.0.0.1:{it.port}", mode],
                 stdout=subprocess.PIPE,
@@ -249,7 +250,7 @@ def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
             # пополнение: три новых кадра того же утра — анализ, фон Атласа
             for i in range(3):
                 # своё содержимое в каждой фазе: id кадра — хэш содержимого
-                tint = 90 if mode == "3d" else 160
+                tint = {"graph": 40, "3d": 90, "2d": 160}[mode]
                 img = np.full((96, 128, 3), (180 + 20 * i, tint, 30), np.uint8)
                 img[: 30 + 10 * i, :40] = 20
                 write_jpeg(
@@ -276,3 +277,50 @@ def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
             assert r["drawn"] == r["n1"], mode  # новые кадры — в сцене
             assert r["visible"] == r["n1"], mode
             assert "пополнилось" in r["status"] or r["n1"] == r["n0"], (mode, r["status"])
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_graph_view_in_browser(tmp_path: Path) -> None:
+    """Граф (основной вид Атласа): без наложений на любом масштабе, масштаб колесом не вязнет,
+    крупный кадр — превью не мельче экранного размера, подписи — над своими кадрами, цвет и
+    размер — с легендой и заметной разницей, экскурсия показывает снимок."""
+    with served(tmp_path) as it:
+        assert NODE is not None
+        run = subprocess.run(
+            [NODE, str(GRAPH), str(it.debug_port), f"http://127.0.0.1:{it.port}"],
+            capture_output=True,
+            text=True,
+            timeout=240,
+            check=False,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        r = json.loads(run.stdout.strip().splitlines()[-1])
+    assert "failure" not in r, f"{r.get('failure')}\n{json.dumps(r, ensure_ascii=False)[:3000]}"
+    assert r["errors"] == [], r["errors"]
+    for view in ("overview", "middle", "close"):
+        assert r[view]["shown"] > 0 and r[view]["hits"] == 0, (view, r[view])
+    # подписи: вплотную над верхним рядом своих кадров и по ширине — над ними
+    assert len(r["labels"]) == 3, r["labels"]
+    for lab in r["labels"]:
+        assert -2 <= lab["gap"] <= 30, lab
+        assert lab["x0"] - 40 <= lab["centre"] <= lab["x1"] + 40, lab
+    # колесо: каждый шаг — то же умножение (не мельчает у цели), предел достигается
+    assert r["zoom"]["minRatio"] > 1.1, r["zoom"]  # плавно, но каждый шаг — заметно ближе
+    assert r["zoom"]["last"] == r["zoom"]["max"], r["zoom"]
+    # крупно: превью не мельче экранного размера снимка (и не больше оригинала: крупнее
+    # его превью не бывает), с допуском на ступени размеров
+    assert r["sharp"] and all(
+        s["have"] >= min(s["need"], s["original"], 1280) * 0.8 for s in r["sharp"]
+    ), r["sharp"]
+    assert any(s["need"] > 64 * 1.5 for s in r["sharp"])  # и правда крупнее миниатюры атласа
+    # легенда решений и подсветка по щелчку
+    assert len(r["legend"]) == 5 and r["legend"][0].startswith("лучший"), r["legend"]
+    assert r["highlighted"] and r["highlighted"] > 0
+    assert r["sizes"][0] < 0.8 < r["sizes"][1] + 1e-6, r["sizes"]  # размер по баллу — заметно
+    # пункт без данных (людей нет) — недоступен и объясняет почему, а не «ничего не меняет»
+    assert r["personOption"][0] and "людей нет" in r["personOption"][1], r["personOption"]
+    assert isinstance(r["hoverDim"], list) and min(r["hoverDim"]) < 1 <= max(r["hoverDim"])
+    # экскурсия: снимок на экране — крупно, но не растянут больше натуральной величины
+    assert r["tour"]["w"] >= min(300, r["tour"]["natural"]) - 1 and "из" in r["tour"]["text"], r[
+        "tour"
+    ]

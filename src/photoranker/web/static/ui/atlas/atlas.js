@@ -1,19 +1,24 @@
 // Экран Атласа (docs/ATLAS.md): пространство групп и кадров. Модель одна (model.js), рисует
-// её сцена 3D или плоский режим 2D; панели, клавиши, адрес вида — здесь.
+// её граф (graph2d.js — основной вид: узлы-группы дисками кадров, без наложений), сцена 3D или
+// запасной плоский режим без WebGL; панели, клавиши, адрес вида — здесь.
 import { plural } from '../core.js';
 import { atlasReturn, escapeHtml, events, go, openDialog, reportError, setCrumbs, toast } from '../shell.js';
 import { Flat2D } from './flat2d.js';
+import { Graph2D, loadPageTexture } from './graph2d.js';
+import { graphLayout } from './graphlayout.js';
 import { showGraph } from './graph.js';
 import { Labels } from './labels.js';
 import { Minimap } from './minimap.js';
 import { PageStore, loadImage } from './pages.js';
-import { AtlasModel, DECISION_NAMES, FEATURES, KIND_NAMES, LAYOUTS } from './model.js';
+import { AtlasModel, DECISION_NAMES, FEATURES, KIND_NAMES, LAYOUTS, quantileAxis } from './model.js';
 import { Quality, softwareRenderer } from './quality.js';
 import { bindSelection } from './select.js';
 import { Timeline } from './timeline.js';
 import { Tour } from './tour.js';
 
-const PREFS = 'photoranker.atlas.v1';
+// v2: основной вид — граф; прежний выбор «3D» по привычке не переносится
+const PREFS = 'photoranker.atlas.v2';
+const MODE_TITLES = { graph: '◉ граф', '3d': '◈ 3D', '2d': '▦ плоский' };
 const KEY_LAYOUT = { Digit1: 'similarity', Digit2: 'time', Digit3: 'people', Digit4: 'places', Digit5: 'quality', Digit6: 'custom' };
 const COLOR_BY = { photo: 'снимок', decision: 'решение', event: 'событие', person: 'человек', place: 'место', visual: 'сгусток', finding: 'находка', score: 'балл', rating: 'рейтинг' };
 const SIZE_BY = { none: 'одинаково', score: 'балл', rating: 'рейтинг' };
@@ -55,13 +60,16 @@ export async function renderAtlas(view, hash) {
   const saved = prefs();
   const reduceMotion = saved.reduceMotion ?? window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const soft = softwareRenderer();
-  let mode = params.mode ?? saved.mode ?? (soft ? '2d' : '3d');
+  // граф дёшев и для программного WebGL; плоский режим на холсте — когда WebGL нет вовсе
+  const noWebgl = soft === 'WebGL недоступен';
+  let mode = params.mode ?? saved.mode ?? (noWebgl ? '2d' : 'graph');
 
   view.innerHTML = `
     <div class="atlas" tabindex="-1">
       <aside class="atlas-left">
         <div class="atlas-groups"></div>
         <label>Цвет <select data-color>${Object.entries(COLOR_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <ul class="atlas-legend" aria-label="Легенда цвета: щелчок — подсветить"></ul>
         <label>Размер <select data-size>${Object.entries(SIZE_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
         <label class="check"><input type="checkbox" data-reduce> уменьшить движение</label>
       </aside>
@@ -79,7 +87,7 @@ export async function renderAtlas(view, hash) {
         <div class="atlas-actions">
           <button type="button" data-act="tour" title="Экскурсия по событию (T)">▶ экскурсия</button>
           <button type="button" data-act="views" title="Сохранённые виды">★ виды</button>
-          <button type="button" data-act="mode" title="3D / плоский режим (V)"></button>
+          <button type="button" data-act="mode" title="Граф / 3D (V)"></button>
         </div>
       </footer>
     </div>`;
@@ -134,7 +142,22 @@ export async function renderAtlas(view, hash) {
     renderer?.destroy();
     store?.close();
     store = null;
-    if (kind === '3d') {
+    if (kind === 'graph') {
+      try {
+        renderer = new Graph2D(stage, model, { reduceMotion: $('[data-reduce]').checked });
+      } catch (e) {
+        toast(`Граф недоступен (${e.message}) — плоский режим`, 'warn');
+        return makeRenderer('2d');
+      }
+      const rg = renderer;
+      store = new PageStore(model, {
+        load: (url) => loadPageTexture(url, rg.renderer),
+        dispose: (t) => t.dispose(),
+        onSwap: (page, t) => rg.setPage(page, t),
+        image: (t) => t.image,
+      });
+      quality = null; // плотность пикселей не снижается: резкость важнее (дешевле — точки)
+    } else if (kind === '3d') {
       const { Scene3D, loadTexture } = await import('./scene3d.js');
       try {
         renderer = new Scene3D(stage, model, { reduceMotion: $('[data-reduce]').checked });
@@ -164,17 +187,85 @@ export async function renderAtlas(view, hash) {
     store.upgrading?.then(() => performance.mark('atlas:full'));
     stage.prepend(renderer.canvas);
     mode = kind;
-    $('[data-act=mode]').textContent = kind === '3d' ? '▦ плоский' : '◈ 3D';
-    labels = new Labels($('.atlas-labels'), model, renderer, (g, enter) => flyToGroup(model.groups[g], enter));
+    $('[data-act=mode]').textContent = MODE_TITLES[nextMode()];
+    labels = new Labels($('.atlas-labels'), model, renderer, (target, enter) => pickLabel(target, enter));
     renderer.onChange(() => { minimap.draw(); pickProj = null; syncUrlSoon(); });
-    const pos = await model.positions(model.layout);
-    renderer.setPositions(pos, false);
+    if (kind === 'graph') {
+      renderer.setLayout(await computeGraph(), false);
+    } else {
+      const pos = await model.positions(model.layout);
+      renderer.setPositions(pos, false);
+    }
     renderer.refreshEdges();
     if (cam) renderer.setCameraState(cam);
     else frameAll(0);
     minimap.rebuild();
     savePrefs({ mode: kind });
     return renderer;
+  }
+
+  /** Следующий вид по V: граф ↔ 3D; без WebGL — только плоский. */
+  function nextMode() {
+    if (noWebgl) return '2d';
+    return mode === 'graph' ? '3d' : 'graph';
+  }
+
+  /** Раскладка графа по нынешним раскладке, фильтрам и данным (graphlayout.js). */
+  async function computeGraph() {
+    const sim = model.layout === 'similarity' ? await model.positions('similarity').catch(() => null) : null;
+    const hubEdges = ['similarity', 'people'].includes(model.layout) ? await model.groupEdges() : [];
+    const axes = model.layout === 'custom'
+      ? model.customAxes.slice(0, 2).map((f) => Array.from(quantileAxis(model.feature(f)), (v) => (v + 50) / 100))
+      : null;
+    return graphLayout({
+      n: model.n,
+      visible: model.visible,
+      groups: model.groups,
+      photoGroups: model.photoGroups,
+      decision: model.decision,
+      decisionNames: model.decisionNames,
+      score: model.score,
+      t: model.t,
+      sim,
+      gps: model.raw?.photos?.gps ?? null,
+      hubEdges,
+      customAxes: axes,
+    }, model.layout);
+  }
+
+  // фильтры (вход в группу, лента времени) меняют состав графа: раскладка заново, перетеканием
+  let relayoutTimer = null;
+  let relayoutRun = 0;
+  let relayoutDone = Promise.resolve();
+  function relayoutSoon(delay = 120) {
+    if (renderer?.kind !== 'graph') return relayoutDone;
+    clearTimeout(relayoutTimer);
+    relayoutDone = new Promise((resolve) => {
+      relayoutTimer = setTimeout(async () => {
+        const run = ++relayoutRun;
+        try {
+          const L = await computeGraph();
+          if (run !== relayoutRun || renderer?.kind !== 'graph') return;
+          renderer.setLayout(L, true);
+          minimap.rebuild();
+          labels?.schedule();
+        } finally {
+          resolve();
+        }
+      }, delay);
+    });
+    return relayoutDone;
+  }
+
+  /** Подпись узла: группа — перелёт к ней (двойной щелчок — вход); узел без группы
+   * (решение, «без сгустка») — перелёт к его кадрам. */
+  function pickLabel(target, enter) {
+    const t = typeof target === 'number' ? { group: target, hub: -1 } : target;
+    if (t.group >= 0 && model.groups[t.group]) return flyToGroup(model.groups[t.group], enter, t.hub);
+    const hub = renderer.layout?.hubs?.[t.hub];
+    if (!hub) return undefined;
+    const b = renderer.bounds(hub.members);
+    return b ? renderer.flyTo(b.centre, b.radius, 600) : undefined;
   }
 
   function status(text) {
@@ -189,15 +280,31 @@ export async function renderAtlas(view, hash) {
     return Promise.resolve();
   }
 
-  async function flyToGroup(g, enter = true) {
-    if (enter) model.enter(g.index);
-    const b = renderer.bounds(g.members);
+  async function flyToGroup(g, enter = true, hubIndex = -1) {
+    if (enter) {
+      model.enter(g.index);
+      // граф раскладывает заново только её кадры — лететь к новым местам, а не к прежним
+      if (renderer.kind === 'graph') await relayoutSoon(0);
+    }
+    // в графе — к диску узла (у сгустка в нём и соседи по смыслу), а не к рамке всех кадров
+    const hub = renderer.kind === 'graph' && !enter ? renderer.layout?.hubs?.[hubIndex >= 0 ? hubIndex : -1] : null;
+    const b = renderer.bounds(hub ? hub.members : g.members);
     if (b) await renderer.flyTo(b.centre, b.radius, 600);
     renderSelection();
   }
 
   async function setLayout(name) {
     try {
+      if (renderer.kind === 'graph') {
+        if (name !== 'custom' && model.available.get(name)?.available === false) throw new Error(model.available.get(name).why);
+        model.layout = name;
+        renderer.setLayout(await computeGraph(), true);
+        frameAll(600);
+        minimap.rebuild();
+        view.querySelectorAll('[data-layout]').forEach((b) => b.classList.toggle('on', b.dataset.layout === name));
+        syncUrlSoon();
+        return;
+      }
       const pos = await model.setLayout(name);
       renderer.setPositions(pos, true);
       minimap.rebuild();
@@ -211,6 +318,40 @@ export async function renderAtlas(view, hash) {
   }
 
   // ---- панели ----
+  /** Легенда цвета: что значит каждый цвет и сколько таких кадров; щелчок — подсветить их
+   * (остальное приглушается), ещё щелчок — снять. */
+  let legendOn = -1;
+  function renderLegend() {
+    const box = $('.atlas-legend');
+    const items = model.legend ?? [];
+    if (model.highlight === null) legendOn = -1;
+    box.hidden = !items.length;
+    const css = (c) => (c ? `rgb(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)})` : 'transparent');
+    box.innerHTML = items.map((it, k) => `<li><button type="button" data-k="${k}" class="${legendOn === k ? 'on' : ''}">
+      <span class="swatch" style="background:${css(it.color)}"></span><span class="name">${escapeHtml(it.label)}</span><span class="muted">${it.count}</span></button></li>`).join('');
+    box.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => {
+      const k = Number(b.dataset.k);
+      legendOn = legendOn === k ? -1 : k;
+      if (search.value) { search.value = ''; results.hidden = true; }
+      model.highlightBy(legendOn >= 0 ? items[k].test : null);
+      renderer?.refreshState();
+      timeline.draw();
+      renderLegend();
+    }));
+  }
+
+  /** Пункты цвета и размера без данных — недоступны (с причиной), а не «ничего не меняют». */
+  function markOptions() {
+    const why = { rating: 'звёзд ещё нет', score: 'балла ещё нет', person: 'людей нет (узнавание выключено)', place: 'мест нет (нет GPS)', finding: 'находок нет', visual: 'сгустков нет', event: 'событий нет', series: 'серий нет' };
+    for (const sel of ['[data-color]', '[data-size]']) {
+      for (const opt of $(sel).options) {
+        const ok = model.hasFeature(opt.value);
+        opt.disabled = !ok;
+        opt.textContent = opt.textContent.replace(/ — .*$/, '') + (ok ? '' : ` — ${why[opt.value] ?? 'нет данных'}`);
+      }
+    }
+  }
+
   function renderGroups() {
     const box = $('.atlas-groups');
     const kinds = ['event', 'place', 'person', 'visual', 'animal', 'series', 'album', 'manual'];
@@ -226,7 +367,7 @@ export async function renderAtlas(view, hash) {
     document.querySelectorAll('#crumbs a').forEach((a, k) => a.addEventListener('click', (e) => {
       e.preventDefault();
       model.setFocus(model.focus.slice(0, k));
-      frameAll();
+      relayoutSoon(0).then(() => frameAll());
     }));
   }
 
@@ -256,14 +397,15 @@ export async function renderAtlas(view, hash) {
       box.innerHTML = `<p><b>${escapeHtml(focus.name)}</b></p><p class="muted">${KIND_NAMES[focus.kind] ?? focus.kind}: ${focus.size} кадров, лучших ${share}</p>
         <div class="buttons"><button type="button" data-up>⌫ уровень вверх</button><button type="button" data-graph>G граф</button>${focus.kind === 'event' ? '<button type="button" data-act-tour>▶ экскурсия</button>' : ''}</div>`;
     } else {
-      box.innerHTML = `<p class="muted">${model.n} кадров · групп ${model.groups.length}. Щелчок — выбрать, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо; / — поиск.</p>`;
+      const groupsShown = model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length;
+      box.innerHTML = `<p class="muted">${model.n} кадров · групп ${groupsShown}. Колесо — масштаб к курсору, перетаскивание — сдвиг; щелчок — выбрать, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо; / — поиск.</p>`;
     }
     box.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => decide({ choice: b.dataset.dec })));
     box.querySelector('[data-open]')?.addEventListener('click', () => openPhoto(sel[0]));
     box.querySelector('[data-graph]')?.addEventListener('click', () => toggleGraph(true));
     box.querySelector('[data-frame]')?.addEventListener('click', () => frameSelection());
     box.querySelector('[data-clear]')?.addEventListener('click', () => model.select([]));
-    box.querySelector('[data-up]')?.addEventListener('click', () => { model.up(); frameAll(); });
+    box.querySelector('[data-up]')?.addEventListener('click', () => { model.up(); relayoutSoon(0).then(() => frameAll()); });
     box.querySelector('[data-act-tour]')?.addEventListener('click', () => startTour());
   }
 
@@ -460,9 +602,10 @@ export async function renderAtlas(view, hash) {
   // ---- события модели ----
   // события модели до создания рисовальщика (начальный фильтр из адреса) — ему ещё нечего обновлять
   offs.push(model.on('selection', () => { renderer?.refreshState(); renderSelection(); updateEdges(); if (!$('.atlas-graph-panel').hidden) toggleGraph(true); }));
-  offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); renderer.refreshEdges(); minimap.rebuild(); syncUrlSoon(); }));
+  offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); renderer.refreshEdges(); minimap.rebuild(); syncUrlSoon(); relayoutSoon(); }));
   offs.push(model.on('edges', () => renderer?.refreshEdges()));
-  offs.push(model.on('colors', () => { if (!renderer) return; renderer.refreshColors(); minimap.rebuild(); }));
+  offs.push(model.on('colors', () => { renderLegend(); if (!renderer) return; renderer.refreshColors(); minimap.rebuild(); }));
+  offs.push(model.on('highlight', () => renderLegend()));
   offs.push(model.on('focus', () => { renderCrumbs(); renderSelection(); syncUrlSoon(); }));
   offs.push(bindSelection(stage, $('.atlas-overlay'), model, () => renderer));
   $('[data-color]').addEventListener('change', (e) => { model.setColorBy(e.target.value); syncUrlSoon(); });
@@ -471,7 +614,7 @@ export async function renderAtlas(view, hash) {
   view.querySelectorAll('[data-layout]').forEach((b) => b.addEventListener('click', () => setLayout(b.dataset.layout)));
   $('[data-act=tour]').addEventListener('click', startTour);
   $('[data-act=views]').addEventListener('click', () => showViews().catch(reportError));
-  $('[data-act=mode]').addEventListener('click', () => makeRenderer(mode === '3d' ? '2d' : '3d').catch(reportError));
+  $('[data-act=mode]').addEventListener('click', () => makeRenderer(nextMode()).catch(reportError));
 
   // ---- начальное состояние из адреса ----
   for (const [name, info] of model.available) {
@@ -489,8 +632,10 @@ export async function renderAtlas(view, hash) {
   renderGroups();
   renderCrumbs();
   renderSelection();
+  renderLegend();
+  markOptions();
   if (params.q) { search.value = params.q; runSearch(false); }
-  if (soft && mode === '2d') status(`Плоский режим: ${soft}. V — попробовать 3D.`);
+  if (soft && mode === '2d') status(`Плоский режим: ${soft}.`);
   if (!model.exactAll) status('Раскладка уточняется — сервер досчитывает её и миниатюры в фоне.');
   if (params.bench) {
     runBench(renderer, model, benchErrors)
@@ -510,6 +655,7 @@ export async function renderAtlas(view, hash) {
     mode: () => mode,
     tour,
     target: () => (renderer.kind === '3d' ? renderer.controls.target.toArray() : [renderer.view.x, renderer.view.y, 0]),
+    layout: () => renderer.layout ?? null,
   };
 
   // данные изменились на сервере (анализ, решения, новые кадры): событие `atlas` — сразу,
@@ -527,8 +673,8 @@ export async function renderAtlas(view, hash) {
       const before = model.n;
       if (!(await model.load()) || !renderer) return;
       await store.sync();
-      const pos = await model.positions(model.layout);
-      renderer.update(store.map(), pos);
+      if (renderer.kind === 'graph') renderer.update(store.map(), await computeGraph());
+      else renderer.update(store.map(), await model.positions(model.layout));
       applyTones();
       model.refilter();
       if (search.value.trim()) await runSearch(false);
@@ -584,6 +730,8 @@ export async function renderAtlas(view, hash) {
       if (tour.running) {
         if (k === 'Space') { e.preventDefault(); tour.toggle(); }
         if (k === 'Escape') tour.stop();
+        if (k === 'ArrowRight') { e.preventDefault(); tour.next(); }
+        if (k === 'ArrowLeft') { e.preventDefault(); tour.prev(); }
         return;
       }
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(k)) { held.add(k); e.preventDefault(); return; }
@@ -591,15 +739,15 @@ export async function renderAtlas(view, hash) {
       switch (k) {
         case 'Slash': e.preventDefault(); search.focus(); search.select(); return;
         case 'KeyF': frameSelection(); return;
-        case 'Backspace': e.preventDefault(); if (model.up()) frameAll(); return;
-        case 'Escape': if (model.selectedCount) model.select([]); else if (model.up()) frameAll(); return;
+        case 'Backspace': e.preventDefault(); if (model.up()) relayoutSoon(0).then(() => frameAll()); return;
+        case 'Escape': if (model.selectedCount) model.select([]); else if (model.up()) relayoutSoon(0).then(() => frameAll()); return;
         case 'KeyP': decide({ choice: 'best' }); return;
         case 'KeyX': decide({ choice: 'reject' }); return;
         case 'KeyU': decide({ choice: null }); return;
         case 'KeyT': startTour(); return;
         case 'KeyG': toggleGraph(); return;
         case 'KeyM': $('.atlas-minimap').hidden = !$('.atlas-minimap').hidden; return;
-        case 'KeyV': makeRenderer(mode === '3d' ? '2d' : '3d').catch(reportError); return;
+        case 'KeyV': makeRenderer(nextMode()).catch(reportError); return;
         case 'Enter': { const sel = model.selectedIndices(); if (sel.length === 1) openPhoto(sel[0]); return; }
         default:
       }
@@ -611,7 +759,7 @@ export async function renderAtlas(view, hash) {
   };
 }
 
-/** Замер цены кадра (docs/ATLAS.md, раздел 7; как F0, а): 120 кадров облёта, каждый дожидается
+/** Замер цены кадра (docs/ATLAS.md, раздел 8; как F0, а): 120 кадров облёта, каждый дожидается
  * видеокарты чтением пикселя. Итог — window.__atlasBench (его читает tools/atlas_bench.mjs). */
 async function runBench(renderer, model, errors) {
   await new Promise((r) => setTimeout(r, 1500));
@@ -628,6 +776,11 @@ async function runBench(renderer, model, errors) {
       renderer.camera.position.set(b.centre[0] + Math.cos(a) * d, b.centre[1] + d * 0.25, b.centre[2] + Math.sin(a) * d);
       renderer.controls.target.set(...b.centre);
       renderer.controls.update();
+    } else if (renderer.kind === 'graph') {
+      // облёт по кругу на масштабе «всё видно»: худший случай — все кадры точками и миниатюрами
+      renderer.view.x = b.centre[0] + Math.cos(a) * b.radius * 0.1;
+      renderer.view.y = b.centre[1] + Math.sin(a) * b.radius * 0.1;
+      renderer.view.scale = Math.min(renderer.width, renderer.height) / (2 * b.radius) * (1 + 3 * (k / frames));
     } else {
       renderer.view.x = Math.cos(a) * 10;
       renderer.view.y = Math.sin(a) * 10;
@@ -635,6 +788,9 @@ async function runBench(renderer, model, errors) {
     const t0 = performance.now();
     if (renderer.kind === '3d') {
       renderer.renderer.render(renderer.scene, renderer.camera);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    } else if (renderer.kind === 'graph') {
+      renderer.renderNow();
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     } else {
       renderer.draw();

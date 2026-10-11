@@ -1,10 +1,11 @@
 // Граф Атласа в браузере (docs/ATLAS.md, раздел 5) — то, на что жаловались в 3D:
 // кадры не накладываются, масштаб колесом не вязнет у цели, крупный кадр — превью своего
 // размера (не растянутая миниатюра), подпись группы — над её кадрами, цвет и размер меняют вид
-// заметно и с легендой, экскурсия показывает снимок.
-//   node e2e_atlas_graph.mjs <порт DevTools> <адрес сервера>
+// заметно и с легендой, экскурсия показывает снимок; вид группы — её кадры разделами по
+// выбранному порядку, ← → — по нему; вход значком — окно выбора области (съёмки, коллекции).
+//   node e2e_atlas_graph.mjs <порт DevTools> <адрес сервера> [id коллекции]
 // Печатает JSON наблюдений; проверяет tests/test_atlas_e2e.py.
-const [debugPort, base] = process.argv.slice(2);
+const [debugPort, base, collection] = process.argv.slice(2);
 const version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
 const ws = new WebSocket(version.webSocketDebuggerUrl);
 await new Promise((ok) => ws.addEventListener('open', ok));
@@ -137,6 +138,61 @@ try {
   await waitFor(`document.querySelector('.atlas-tour .tour-frame img') && document.querySelector('.atlas-tour .tour-frame img').naturalWidth > 0`, 20000);
   out.tour = await evaluate(`(() => { const img = document.querySelector('.atlas-tour .tour-frame img'); const b = img.getBoundingClientRect(); return { w: b.width, h: b.height, natural: img.naturalWidth, text: document.querySelector('.atlas-tour figcaption').textContent }; })()`);
   await evaluate('window.__atlas.tour.stop()');
+
+  // вид группы: самое крупное событие — его кадры разделами «брак сверху», без наложений
+  out.focus = await evaluate(`(async () => {
+    const a = window.__atlas; const m = a.model;
+    const g = m.groups.filter((x) => x.kind === 'event').sort((p, q) => q.members.length - p.members.length)[0];
+    await a.enter(g.index); await new Promise((r) => setTimeout(r, 900));
+    const L = a.layout(); const dec = (i) => m.decisionNames[m.decision[i]];
+    return { mode: L.mode, size: g.members.length, laid: L.sequence.length, orderShown: !document.querySelector('.atlas-order').hidden,
+      sections: L.hubs.map((h) => [h.name, h.members.map(dec)]), labels: [...document.querySelectorAll('.atlas-label.graph:not([hidden])')].map((el) => el.textContent.trim()) };
+  })()`);
+  out.focusOverlaps = await evaluate(OVERLAPS);
+  // ← → — выбранный кадр — следующий и предыдущий по порядку группы
+  const press = async (key, code, vk) => {
+    await page('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk });
+    await page('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk });
+    await sleep(120);
+  };
+  await evaluate("document.activeElement?.blur(); document.querySelector('.atlas').focus()");
+  const seqAt = `(() => { const L = window.__atlas.layout(); const s = window.__atlas.model.selectedIndices(); return s.length === 1 ? L.sequence.indexOf(s[0]) : -1; })()`;
+  out.steps = [];
+  for (const [key, vk] of [['ArrowRight', 39], ['ArrowRight', 39], ['ArrowRight', 39], ['ArrowLeft', 37]]) {
+    await press(key, key, vk);
+    out.steps.push(await evaluate(seqAt));
+  }
+  // порядок «по времени»: последовательность — по времени съёмки, адрес помнит порядок
+  out.timeOrder = await evaluate(`(async () => {
+    const s = document.querySelector('[data-order]'); s.value = 'time'; s.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 900));
+    const L = window.__atlas.layout(); const t = window.__atlas.model.t;
+    let sorted = true; for (let k = 1; k < L.sequence.length; k++) if (t[L.sequence[k]] < t[L.sequence[k - 1]]) sorted = false;
+    return { order: L.order, sorted, sections: L.hubs.length };
+  })()`);
+  out.timeOrder.url = await waitFor(`location.hash.includes('order=time')`, 5000).catch(() => false);
+
+  // вход значком (адрес без параметров): окно выбора области; коллекция — только её кадры
+  if (collection) {
+    await page('Page.navigate', { url: `${base}/#/` });
+    await sleep(600);
+    await page('Page.navigate', { url: `${base}/#/atlas` });
+    await waitFor(`document.querySelector('#dialog')?.open && document.querySelector('.scope-form')`, 20000);
+    out.scope = await evaluate(`(() => {
+      const f = document.querySelector('.scope-form');
+      const rows = [...f.querySelectorAll('.scope-row input')].map((b) => [b.dataset.kind, b.value, b.checked]);
+      return { rows, summary: f.querySelector('.scope-summary').textContent, focused: document.activeElement?.value };
+    })()`);
+    await evaluate(`(() => {
+      const f = document.querySelector('.scope-form');
+      for (const b of f.querySelectorAll('.scope-row input')) b.checked = b.dataset.kind === 'group' && b.value === ${JSON.stringify(collection)};
+      f.dispatchEvent(new Event('change'));
+      f.querySelector('button[value=ok]').click();
+    })()`);
+    await waitFor(`window.__atlas && window.__atlas.model && window.__atlas.mode() && window.__atlas.layout()`, 30000);
+    await sleep(500);
+    out.scoped = await evaluate(`({ n: window.__atlas.model.n, scope: window.__atlas.model.scope, button: document.querySelector('.atlas-scope-name').textContent, hash: location.hash })`);
+  }
 } catch (e) {
   out.failure = String(e.stack ?? e);
   // что делала страница: статус, метки загрузки, ответы сервера (долгие — видно)

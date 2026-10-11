@@ -1,10 +1,11 @@
 // Раскладка графа Атласа (src/photoranker/web/static/ui/atlas/graphlayout.js): наложений нет,
 // раскладка детерминирована, каждый видимый кадр на месте, кадры без сгустка — у ближайшего
-// по смыслу, подпись узла — над его кадрами. Запуск: node --test (tests/test_atlas_graph.py).
+// по смыслу, подпись узла — над его кадрами; вид группы — порядки и разделы, цепочка сходства
+// по сетке равна перебору. Запуск: node --test (tests/test_atlas_graph.py).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { blockShape, discCells, discRadius, GAP, graphLayout, overlaps } from '../../src/photoranker/web/static/ui/atlas/graphlayout.js';
+import { blockShape, discCells, discRadius, focusLayout, focusSequence, GAP, graphLayout, overlaps, similarityChain } from '../../src/photoranker/web/static/ui/atlas/graphlayout.js';
 
 /** Модель как у AtlasModel: n кадров, сгустки по 3D-положению, два события, решения. */
 function model({ n = 3000, clusters = 12, clustered = 0.4, seed = 7 } = {}) {
@@ -138,4 +139,142 @@ test('скрытые кадры не раскладываются; время �
   // события слева направо по времени
   const [a, b] = L.hubs.filter((h) => h.kind === 'event').sort((x, y) => x.t0 - y.t0);
   assert.ok(a.y < b.y || a.x < b.x);
+});
+
+// ---- вид группы ----
+
+/** Жадная цепочка перебором (n²) — эталон для сетки. */
+function chainBrute(sim, members, score) {
+  const n = members.length;
+  if (n < 3) return [...members];
+  let start = 0;
+  for (let k = 1; k < n; k++) if (score(members[k]) > score(members[start]) || (score(members[k]) === score(members[start]) && members[k] < members[start])) start = k;
+  const left = new Uint8Array(n).fill(1);
+  const d3 = (a, b) => Math.hypot(sim[a * 3] - sim[b * 3], sim[a * 3 + 1] - sim[b * 3 + 1], sim[a * 3 + 2] - sim[b * 3 + 2]);
+  const out = [members[start]];
+  left[start] = 0;
+  let cur = start;
+  for (let step = 1; step < n; step++) {
+    let best = -1;
+    let bd = Infinity;
+    for (let k = 0; k < n; k++) {
+      if (!left[k]) continue;
+      const d = d3(members[cur], members[k]);
+      if (d < bd || (d === bd && members[k] < members[best])) { bd = d; best = k; }
+    }
+    left[best] = 0;
+    out.push(members[best]);
+    cur = best;
+  }
+  return out;
+}
+
+test('цепочка сходства по сетке — та же, что перебором', () => {
+  for (const [n, clusters, seed] of [[400, 3, 1], [2500, 12, 7], [3000, 1, 11], [1800, 40, 5]]) {
+    const m = model({ n, clusters, seed });
+    const members = [];
+    for (let i = 0; i < n; i += 1 + (i % 3 === 0 ? 1 : 0)) members.push(i); // не все кадры подряд
+    const score = (i) => m.score[i];
+    const grid = similarityChain(m.sim, members, score);
+    assert.deepEqual(grid, chainBrute(m.sim, members, score), `n=${n}, сгустков ${clusters}`);
+  }
+});
+
+test('цепочка сходства: 15 000 кадров — быстро, каждый ровно раз, похожие подряд', () => {
+  const m = model({ n: 15000, clusters: 30, seed: 3 });
+  const members = Array.from({ length: m.n }, (_, i) => i);
+  const t0 = performance.now();
+  const chain = similarityChain(m.sim, members, (i) => m.score[i]);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 2500, `цепочка 15 000 — ${ms.toFixed(0)} мс`);
+  assert.equal(new Set(chain).size, m.n);
+  // соседи по цепочке — почти всегда из одного сгустка (смена сгустка — редкий скачок)
+  let changes = 0;
+  for (let k = 1; k < chain.length; k++) if (m.label[chain[k]] !== m.label[chain[k - 1]]) changes++;
+  assert.ok(changes < 30 * 6, `смен сгустка ${changes}`);
+});
+
+/** Модель группы: решения, баллы, время, резкость и экспозиция с пропусками. */
+function groupModel(n = 600, seed = 9) {
+  const m = model({ n, clusters: 5, seed });
+  let s = seed;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  m.blur = Float32Array.from({ length: n }, () => (rnd() < 0.1 ? NaN : rnd() * 4));
+  m.exposure = Float32Array.from({ length: n }, () => (rnd() < 0.1 ? NaN : rnd()));
+  m.score[5] = NaN;
+  // два дня: разделы «по времени»
+  for (let i = 0; i < n; i++) m.t[i] = 1_700_000_000 + (i < n / 2 ? 0 : 86400) + i * 7;
+  m.t[3] = NaN;
+  return m;
+}
+
+test('брак сверху: брак от худших, затем проверить, дубликаты, остальные от лучших', () => {
+  const m = groupModel();
+  const members = Array.from({ length: m.n }, (_, i) => i).filter((i) => i % 4 !== 1);
+  const { seq, sections } = focusSequence(m, members, 'defects');
+  assert.deepEqual([...seq].sort((a, b) => a - b), [...members].sort((a, b) => a - b), 'каждый ровно раз');
+  assert.deepEqual(sections.map((x) => x.title), ['Брак', 'Проверить', 'Дубликаты', 'Остальные — по качеству']);
+  const dec = (i) => m.decisionNames[m.decision[i]];
+  const sc = (i) => (Number.isFinite(m.score[i]) ? m.score[i] : -Infinity);
+  const part = (k) => seq.slice(sections[k].start, sections[k].end);
+  assert.ok(part(0).every((i) => dec(i) === 'reject'));
+  assert.ok(part(1).every((i) => dec(i) === 'review'));
+  assert.ok(part(2).every((i) => dec(i) === 'duplicate'));
+  assert.ok(part(3).every((i) => dec(i) === 'best' || dec(i) === 'keep'));
+  for (let k = 1; k < part(0).length; k++) assert.ok(sc(part(0)[k]) >= sc(part(0)[k - 1]), 'брак — от худших');
+  for (const j of [1, 2, 3]) for (let k = 1; k < part(j).length; k++) assert.ok(sc(part(j)[k]) <= sc(part(j)[k - 1]), 'от лучших');
+  assert.equal(sections[0].start, 0);
+  for (let k = 1; k < sections.length; k++) assert.equal(sections[k].start, sections[k - 1].end);
+  assert.equal(sections.at(-1).end, seq.length);
+});
+
+test('по времени — по дням; по резкости — мягкие сверху; по экспозиции — крайние сверху', () => {
+  const m = groupModel();
+  const members = Array.from({ length: m.n }, (_, i) => i);
+  const time = focusSequence(m, members, 'time');
+  assert.equal(time.sections.length, 3, 'два дня и «без времени»');
+  assert.equal(time.sections.at(-1).title, 'Без времени');
+  const known = time.seq.filter((i) => Number.isFinite(m.t[i]));
+  for (let k = 1; k < known.length; k++) assert.ok(m.t[known[k]] >= m.t[known[k - 1]]);
+  const blur = focusSequence(m, members, 'blur');
+  const b = blur.seq.slice(0, blur.sections[0].end);
+  assert.ok(b.every((i) => Number.isFinite(m.blur[i])));
+  for (let k = 1; k < b.length; k++) assert.ok(m.blur[b[k]] <= m.blur[b[k - 1]], 'шире размытие — выше');
+  assert.equal(blur.seq.length, m.n);
+  const ex = focusSequence(m, members, 'exposure');
+  const e = ex.seq.slice(0, ex.sections[0].end);
+  for (let k = 1; k < e.length; k++) assert.ok(Math.abs(m.exposure[e[k]] - 0.5) <= Math.abs(m.exposure[e[k - 1]] - 0.5));
+  const sim = focusSequence(m, members, 'similar');
+  assert.equal(new Set(sim.seq).size, m.n);
+  assert.ok(sim.sections.length >= 1 && sim.sections.every((x) => x.end > x.start));
+});
+
+test('раскладка группы: разделы сверху вниз, кадры не накладываются, порядок — построчно', () => {
+  for (const order of ['defects', 'quality', 'similar', 'time', 'blur', 'exposure']) {
+    const m = groupModel(700, 13);
+    for (let i = 0; i < m.n; i += 5) m.visible[i] = 0;
+    const L = focusLayout(m, order, 1.6);
+    assert.equal(L.mode, 'focus');
+    const cells = new Set();
+    for (let i = 0; i < m.n; i++) {
+      if (!m.visible[i]) { assert.ok(Number.isNaN(L.pos[i * 2]), `${order}: скрытый`); continue; }
+      const key = `${L.pos[i * 2]},${L.pos[i * 2 + 1]}`;
+      assert.ok(!cells.has(key), `${order}: наложение в ${key}`);
+      cells.add(key);
+    }
+    assert.equal(cells.size, L.sequence.length);
+    // разделы не пересекаются по высоте, подпись — над своим разделом
+    for (let k = 0; k < L.hubs.length; k++) {
+      const h = L.hubs[k];
+      const ys = h.members.map((i) => L.pos[i * 2 + 1]);
+      assert.ok(h.labelY < Math.min(...ys) - 0.5, `${order}: подпись ${h.name} над кадрами`);
+      if (k) assert.ok(Math.min(...ys) > Math.max(...L.hubs[k - 1].members.map((i) => L.pos[i * 2 + 1])) + 1, `${order}: зазор между разделами`);
+    }
+    // последовательность читается построчно: слева направо, сверху вниз
+    for (let k = 1; k < L.sequence.length; k++) {
+      const [a, b] = [L.sequence[k - 1], L.sequence[k]];
+      const ay = L.pos[a * 2 + 1]; const by = L.pos[b * 2 + 1];
+      assert.ok(by > ay || (by === ay && L.pos[b * 2] > L.pos[a * 2]), `${order}: шаг ${k}`);
+    }
+  }
 });

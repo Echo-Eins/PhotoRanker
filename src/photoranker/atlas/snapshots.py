@@ -22,7 +22,8 @@ import numpy as np
 from photoranker.atlas import data as atlas_data
 
 ROW_COLUMNS = (
-    "t", "decision", "rating", "score", "sharpness", "exposure", "w", "h", "gps", "findings",
+    "t", "decision", "rating", "score", "sharpness", "blur", "exposure",
+    "w", "h", "gps", "findings",
 )  # fmt: skip
 # ушедших групп (размер 0, номер занят) больше этой доли — новая база: список не пухнет
 GONE_SHARE = 0.5
@@ -104,6 +105,7 @@ def stabilize(
         groups=groups,
         photo_groups=[[g_map[k] for k in fresh.photo_groups[j]] for j in perm],
         revision=fresh.revision,
+        scope=fresh.scope,
     )
     return stable, base, gids
 
@@ -157,6 +159,7 @@ def photos_json(
         "rating": col("rating"),
         "score": rounded(col("score")),
         "sharpness": rounded(col("sharpness")),
+        "blur": rounded(col("blur"), 3),
         "exposure": rounded(col("exposure")),
         "w": col("w"),
         "h": col("h"),

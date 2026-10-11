@@ -242,13 +242,24 @@ class AtlasService:
                 k = known_arr[np.argmin(np.abs(known_arr - i))]
                 jitter = np.random.default_rng(i).standard_normal(3).astype(np.float32)
                 pos[i] = pos[k] + np.float32(0.5) * jitter
+        # раскладка считается по всей библиотеке: у части библиотеки (съёмки, альбома)
+        # отпечаток сверяется с библиотечным, а не со своим (тот другой всегда)
+        target = st.stamp if a.scope == "library" else self._library_stamp(catalog, display)
         # кадр без вектора и не должен быть в раскладке — он не «недостающий»
         exact = (
             all(a.ids[i] not in st.have for i in missing)
-            and stored.fingerprint == st.stamp
+            and stored.fingerprint == target
             and stored.space == space_of(st)
         )
         return pos, exact
+
+    def _library_stamp(self, catalog: Catalog, display: Pipeline) -> str | None:
+        """Отпечаток векторов всей библиотеки по её свежему снимку; снимок устарел — None
+        (фон соберёт его первым и пересоберёт части библиотеки)."""
+        lib = self._snaps.get("library")
+        if lib is None or lib.revision != atlas_data.revision_key(catalog, "library"):
+            return None
+        return self.stamp(catalog, display, lib.atlas).stamp
 
     def update_similarity(self, vec: Vectors, say: Callable[[str], None]) -> bool:
         """Задание: досчитать «Сходство» (transform новых или полный пересчёт)."""
@@ -407,6 +418,7 @@ class AtlasService:
             cells, pages = self.page_info(a)
             rows = S.row_hashes(a, cells)
             extra = {
+                "hub_edges": self.hub_edges(catalog, gids),
                 "texture": {"cell": T.CELL, "per_row": T.PER_ROW, "page": T.PAGE, "small": T.SMALL},
                 "vectors": st.role,
                 "exact": exact,
@@ -439,6 +451,23 @@ class AtlasService:
             self._snaps[scope] = snap
             log.debug("снимок Атласа %s #%d: %d кадров за %.2f с", scope, seq, len(a.ids), cost)
             return snap
+
+    @staticmethod
+    def hub_edges(catalog: Catalog, gids: Sequence[str]) -> list[list[Any]]:
+        """Связи групп снимка (сходство сгустков, люди вместе) — номерами групп снимка: узлам
+        графа Атласа не нужен отдельный запрос (общий граф во время задания — секунды)."""
+        index = {g: k for k, g in enumerate(gids)}
+        out: list[list[Any]] = []
+        for r in catalog.fetch(
+            "SELECT kind, a, b, weight FROM edges WHERE scope = 'library'"
+            " AND kind IN ('group_similar', 'cooccur')"
+        ):
+            a = index.get(r["a"])
+            b = index.get(r["b"])
+            if a is not None and b is not None and a != b:
+                out.append([a, b, round(float(r["weight"]), 4), r["kind"]])
+        out.sort()
+        return out
 
     def response(
         self, snap: S.Snapshot, since: int | None, base: str | None, zipped: bool
@@ -537,18 +566,22 @@ class AtlasService:
         watched = [scope for scope, t in list(self._used.items()) if now - t < WATCHED_S]
         if not watched:
             return
-        library = self._snaps.get("library") or self.rebuild(catalog, display, "library")
+        # прежние снимки — до любой сборки: событие atlas — о том, что изменилось за проход
+        before = {scope: self._snaps.get(scope) for scope in watched}
+        # обслуживание — по всей библиотеке, даже когда открыта только её часть: свежий снимок
+        library = self._snaps.get("library")
+        if library is None or library.revision != atlas_data.revision_key(catalog, "library"):
+            library = self.rebuild(catalog, display, "library")
         if self.maintain(catalog, display, library, sources, refit):
             self._dirty.set()  # пополнилось — следующий проход соберёт снова (после паузы)
         for scope in watched:
-            before = self._snaps.get(scope)
             try:
                 snap = self.rebuild(catalog, display, scope)
             except KeyError, ValueError:  # область удалили
                 self._used.pop(scope, None)
                 self._snaps.pop(scope, None)
                 continue
-            if snap is not before:
+            if snap is not before[scope]:
                 publish("atlas", {"scope": scope, "seq": snap.seq, "base": snap.base})
 
     def maintain(

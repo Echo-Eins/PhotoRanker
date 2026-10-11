@@ -5,7 +5,8 @@ import { plural } from '../core.js';
 import { atlasReturn, escapeHtml, events, go, openDialog, reportError, setCrumbs, toast } from '../shell.js';
 import { Flat2D } from './flat2d.js';
 import { Graph2D, loadPageTexture } from './graph2d.js';
-import { graphLayout } from './graphlayout.js';
+import { focusLayout, graphLayout, ORDERS } from './graphlayout.js';
+import { chooseScope, existingScope, normalizeScope, scopeOptions, scopeTitle } from './scope.js';
 import { showGraph } from './graph.js';
 import { Labels } from './labels.js';
 import { Minimap } from './minimap.js';
@@ -34,7 +35,9 @@ export function parseAtlasParams(hash) {
   const q = new URLSearchParams(hash.split('?')[1] ?? '');
   const nums = (k) => q.get(k)?.split(',').map(Number).filter((x) => Number.isFinite(x));
   return {
-    scope: q.get('scope') || 'library',
+    scope: normalizeScope(q.get('scope') || 'library'),
+    // вход значком Атласа — адрес без параметров: тогда сначала выбор области
+    entry: !hash.includes('?') || !(hash.split('?')[1] ?? '').trim(),
     layout: q.get('layout') || 'similarity',
     cam: nums('cam'),
     focus: q.get('focus')?.split(',').filter(Boolean) ?? [],
@@ -46,11 +49,36 @@ export function parseAtlasParams(hash) {
     axes: q.get('axes')?.split(',') ?? null,
     bench: q.get('bench') === '1',
     sel: q.get('sel') ?? '',
+    order: q.get('order') in ORDERS ? q.get('order') : 'defects',
   };
+}
+
+/** Область при входе: выбор в окне (Enter — прежняя) или сразу последняя, если так решено;
+ * выбирать не из чего (одна съёмка) — вся библиотека. null — отказ. */
+async function entryScope(saved) {
+  const opts = await scopeOptions(true).catch(() => null);
+  if (!opts) return 'library';
+  const last = existingScope(saved.scope ?? 'library', opts) ?? 'library';
+  if (opts.shoots.length + opts.collections.length <= 1) return last;
+  if (saved.askScope === false) return last;
+  const chosen = await chooseScope(last, { first: true, ask: true });
+  if (!chosen) return null;
+  savePrefs({ scope: chosen.scope, askScope: chosen.ask });
+  return chosen.scope;
 }
 
 export async function renderAtlas(view, hash) {
   const params = parseAtlasParams(hash);
+  if (params.entry) {
+    const chosen = await entryScope(prefs());
+    if (chosen == null) {
+      location.hash = '#/'; // отказ — в библиотеку
+      return { destroy() {}, onKey() {} };
+    }
+    params.scope = chosen;
+    // адрес — с областью: перезагрузка и «назад» из кадра не спрашивают снова
+    history.replaceState(null, '', `#/atlas?scope=${encodeURIComponent(chosen)}`);
+  }
   // замер: ошибки страницы — в итог (браузерам без протокола отладки их иначе не увидеть)
   const benchErrors = [];
   if (params.bench) {
@@ -67,7 +95,9 @@ export async function renderAtlas(view, hash) {
   view.innerHTML = `
     <div class="atlas" tabindex="-1">
       <aside class="atlas-left">
+        <button type="button" class="atlas-scope" title="Что показывать: вся библиотека, съёмки, альбомы (O)"><span class="atlas-scope-icon">▤</span> <span class="atlas-scope-name">${params.scope === 'library' ? 'Вся библиотека' : 'Область…'}</span> <span class="muted">▾</span></button>
         <div class="atlas-groups"></div>
+        <label class="atlas-order" hidden title="Порядок кадров в группе (← → — по нему)">Порядок <select data-order>${Object.entries(ORDERS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
         <label>Цвет <select data-color>${Object.entries(COLOR_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
         <ul class="atlas-legend" aria-label="Легенда цвета: щелчок — подсветить"></ul>
         <label>Размер <select data-size>${Object.entries(SIZE_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
@@ -101,8 +131,12 @@ export async function renderAtlas(view, hash) {
   $('[data-color]').value = params.color;
   $('[data-size]').value = params.size;
   $('[data-reduce]').checked = reduceMotion;
+  $('.atlas-scope').addEventListener('click', () => changeScope(params.scope));
+  scopeOptions().then((o) => { $('.atlas-scope-name').textContent = scopeTitle(params.scope, o); }).catch(() => {});
 
   const model = new AtlasModel(params.scope);
+  model.focusOrder = params.order; // порядок кадров внутри группы (вид группы, башня)
+  $('[data-order]').value = params.order;
   model.colorBy = params.color;
   model.sizeBy = params.size;
   if (params.axes?.length === 3 && params.axes.every((a) => a in FEATURES)) model.customAxes = params.axes;
@@ -111,7 +145,10 @@ export async function renderAtlas(view, hash) {
   performance.mark('atlas:data'); // замер загрузки: данные, карточки, полные страницы
   $('.atlas-status').textContent = '';
   if (!model.n) {
-    stage.innerHTML = '<div class="empty"><h2>В Атласе пока пусто</h2><p>Импортируйте и разберите съёмку — кадры появятся здесь сами.</p></div>';
+    stage.innerHTML = model.scope === 'library'
+      ? '<div class="empty"><h2>В Атласе пока пусто</h2><p>Импортируйте и разберите съёмку — кадры появятся здесь сами.</p></div>'
+      : '<div class="empty"><h2>В выбранной области нет кадров</h2><p>Альбом пуст или съёмка ещё не разобрана.</p><p><button type="button" class="btn" data-rescope>Выбрать другую область</button></p></div>';
+    stage.querySelector('[data-rescope]')?.addEventListener('click', () => changeScope(model.scope));
     // первые кадры — экран целиком заново (пространство строится с ними)
     const off = events.on('atlas', (d) => {
       if (d?.scope === model.scope) window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -210,8 +247,16 @@ export async function renderAtlas(view, hash) {
     return mode === 'graph' ? '3d' : 'graph';
   }
 
-  /** Раскладка графа по нынешним раскладке, фильтрам и данным (graphlayout.js). */
+  /** Раскладка графа по нынешним раскладке, фильтрам и данным (graphlayout.js); внутри
+   * группы — её кадры по выбранному порядку, разделами сверху вниз. */
   async function computeGraph() {
+    if (model.focusGroup) {
+      const sim = model.focusOrder === 'similar' ? await model.positions('similarity').catch(() => null) : null;
+      return focusLayout({
+        n: model.n, visible: model.visible, decision: model.decision, decisionNames: model.decisionNames,
+        score: model.score, t: model.t, blur: model.blur, exposure: model.exposure, sim,
+      }, model.focusOrder, renderer ? renderer.width / Math.max(1, renderer.height) : 1.6);
+    }
     const sim = model.layout === 'similarity' ? await model.positions('similarity').catch(() => null) : null;
     const hubEdges = ['similarity', 'people'].includes(model.layout) ? await model.groupEdges() : [];
     const axes = model.layout === 'custom'
@@ -272,6 +317,45 @@ export async function renderAtlas(view, hash) {
     $('.atlas-status').textContent = text ?? '';
   }
 
+  /** Вид группы: разделы во всю ширину экрана; не помещаются по высоте — видно начало
+   * порядка (верхний раздел с подписью), дальше — прокруткой. */
+  function frameTop(ms = 500) {
+    const L = renderer?.layout;
+    if (renderer?.kind !== 'graph' || L?.mode !== 'focus' || !L.sequence?.length) return frameAll(ms);
+    let x0 = Infinity; let x1 = -Infinity; let y0 = Infinity; let y1 = -Infinity;
+    for (const i of L.sequence) {
+      const x = L.pos[i * 2]; const y = L.pos[i * 2 + 1];
+      if (x < x0) x0 = x; if (x > x1) x1 = x;
+      if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    x0 -= 0.5; x1 += 0.5; y0 -= 0.5; y1 += 0.5;
+    const label = 1.6; // место подписи верхнего раздела
+    const w = x1 - x0;
+    const h = y1 - y0 + label;
+    // группа целиком, если кадры при этом не мельче 48 px; иначе — во всю ширину от начала
+    const all = Math.min(renderer.width / (w + 1.2), renderer.height / (h + 0.8));
+    const scale = all >= 48 ? Math.min(all, 260) : renderer.width / (w + 1.2);
+    const cy = h * scale <= renderer.height - 20 ? (y0 - label + y1) / 2 : y0 - label - 0.4 + renderer.height / (2 * scale);
+    // flyTo вписывает круг радиуса r в меньшую сторону экрана с запасом 8 %
+    const r = Math.min(renderer.width, renderer.height) / (2 * scale * 1.08);
+    return renderer.flyTo([(x0 + x1) / 2, cy, 0], r, ms);
+  }
+
+  /** ← → внутри группы: выбранный кадр — соседний по её порядку; вид идёт за ним. */
+  function stepSelection(delta) {
+    const seq = renderer?.layout?.sequence;
+    if (!seq?.length) return false;
+    const sel = model.selectedIndices();
+    const at = sel.length === 1 ? seq.indexOf(sel[0]) : -1;
+    const next = seq[Math.max(0, Math.min(seq.length - 1, at < 0 ? 0 : at + delta))];
+    model.select([next]);
+    const [sx, sy] = renderer.toScreen(renderer.layout.pos[next * 2], renderer.layout.pos[next * 2 + 1]);
+    if (sx < 40 || sy < 40 || sx > renderer.width - 40 || sy > renderer.height - 40) {
+      renderer.flyTo([renderer.layout.pos[next * 2], renderer.layout.pos[next * 2 + 1], 0], Math.min(renderer.width, renderer.height) / (2 * renderer.view.scale), 250);
+    }
+    return true;
+  }
+
   function frameAll(ms = 600) {
     const vis = [];
     for (let i = 0; i < model.n; i++) if (model.visible[i]) vis.push(i);
@@ -284,7 +368,12 @@ export async function renderAtlas(view, hash) {
     if (enter) {
       model.enter(g.index);
       // граф раскладывает заново только её кадры — лететь к новым местам, а не к прежним
-      if (renderer.kind === 'graph') await relayoutSoon(0);
+      if (renderer.kind === 'graph') {
+        await relayoutSoon(0);
+        await frameTop(600);
+        renderSelection();
+        return;
+      }
     }
     // в графе — к диску узла (у сгустка в нём и соседи по смыслу), а не к рамке всех кадров
     const hub = renderer.kind === 'graph' && !enter ? renderer.layout?.hubs?.[hubIndex >= 0 ? hubIndex : -1] : null;
@@ -499,7 +588,7 @@ export async function renderAtlas(view, hash) {
   // ---- адрес вида ----
   function atlasQuery(extra = {}) {
     const q = new URLSearchParams();
-    if (model.scope !== 'library') q.set('scope', model.scope);
+    q.set('scope', model.scope); // всегда: без неё адрес — вход значком (с выбором области)
     q.set('layout', model.layout);
     if (renderer) q.set('cam', renderer.cameraState().join(','));
     const depth = extra.focusDepth ?? model.focus.length;
@@ -510,13 +599,17 @@ export async function renderAtlas(view, hash) {
     if (model.sizeBy !== 'none') q.set('size', model.sizeBy);
     if (model.timeRange) q.set('t', model.timeRange.map((x) => Math.round(x)).join(','));
     if (model.layout === 'custom') q.set('axes', model.customAxes.join(','));
+    if (model.focusOrder !== 'defects') q.set('order', model.focusOrder);
     q.set('mode', mode);
     return q.toString();
   }
   let urlTimer = null;
+  // не чаще раза в 300 мс и не «после затишья»: при непрерывной отрисовке (пунктир времени,
+  // проезд) вызовы идут каждый кадр, и отложенная запись не наступала бы никогда
   function syncUrlSoon() {
-    clearTimeout(urlTimer);
+    if (urlTimer) return;
     urlTimer = setTimeout(() => {
+      urlTimer = null;
       const next = `#/atlas?${atlasQuery()}`;
       if (location.hash !== next) history.replaceState(null, '', next);
     }, 300);
@@ -606,10 +699,15 @@ export async function renderAtlas(view, hash) {
   offs.push(model.on('edges', () => renderer?.refreshEdges()));
   offs.push(model.on('colors', () => { renderLegend(); if (!renderer) return; renderer.refreshColors(); minimap.rebuild(); }));
   offs.push(model.on('highlight', () => renderLegend()));
-  offs.push(model.on('focus', () => { renderCrumbs(); renderSelection(); syncUrlSoon(); }));
+  offs.push(model.on('focus', () => { renderCrumbs(); renderSelection(); syncUrlSoon(); $('.atlas-order').hidden = !model.focusGroup; }));
   offs.push(bindSelection(stage, $('.atlas-overlay'), model, () => renderer));
   $('[data-color]').addEventListener('change', (e) => { model.setColorBy(e.target.value); syncUrlSoon(); });
   $('[data-size]').addEventListener('change', (e) => { model.setSizeBy(e.target.value); syncUrlSoon(); });
+  $('[data-order]').addEventListener('change', (e) => {
+    model.focusOrder = e.target.value;
+    relayoutSoon(0).then(() => frameTop());
+    syncUrlSoon();
+  });
   $('[data-reduce]').addEventListener('change', (e) => { renderer.reduceMotion = e.target.checked; savePrefs({ reduceMotion: e.target.checked }); });
   view.querySelectorAll('[data-layout]').forEach((b) => b.addEventListener('click', () => setLayout(b.dataset.layout)));
   $('[data-act=tour]').addEventListener('click', startTour);
@@ -634,6 +732,7 @@ export async function renderAtlas(view, hash) {
   renderSelection();
   renderLegend();
   markOptions();
+  $('.atlas-order').hidden = !model.focusGroup;
   if (params.q) { search.value = params.q; runSearch(false); }
   if (soft && mode === '2d') status(`Плоский режим: ${soft}.`);
   if (!model.exactAll) status('Раскладка уточняется — сервер досчитывает её и миниатюры в фоне.');
@@ -656,6 +755,8 @@ export async function renderAtlas(view, hash) {
     tour,
     target: () => (renderer.kind === '3d' ? renderer.controls.target.toArray() : [renderer.view.x, renderer.view.y, 0]),
     layout: () => renderer.layout ?? null,
+    enter: (g) => flyToGroup(model.groups[g], true),
+    step: (d) => stepSelection(d),
   };
 
   // данные изменились на сервере (анализ, решения, новые кадры): событие `atlas` — сразу,
@@ -714,6 +815,7 @@ export async function renderAtlas(view, hash) {
       clearInterval(revisionPoll);
       clearInterval(flyTimer);
       clearTimeout(edgesTimer);
+      clearTimeout(urlTimer); // ушли из Атласа — его адрес не записывать поверх нового
       window.removeEventListener('keyup', keyup);
       tour.stop();
       offs.forEach((f) => f());
@@ -734,6 +836,10 @@ export async function renderAtlas(view, hash) {
         if (k === 'ArrowLeft') { e.preventDefault(); tour.prev(); }
         return;
       }
+      if ((k === 'ArrowRight' || k === 'ArrowLeft') && model.focusGroup && renderer?.kind === 'graph') {
+        if (stepSelection(k === 'ArrowRight' ? 1 : -1)) e.preventDefault();
+        return;
+      }
       if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(k)) { held.add(k); e.preventDefault(); return; }
       if (KEY_LAYOUT[k] && !e.shiftKey) { setLayout(KEY_LAYOUT[k]); return; }
       switch (k) {
@@ -747,6 +853,7 @@ export async function renderAtlas(view, hash) {
         case 'KeyT': startTour(); return;
         case 'KeyG': toggleGraph(); return;
         case 'KeyM': $('.atlas-minimap').hidden = !$('.atlas-minimap').hidden; return;
+        case 'KeyO': changeScope(model.scope); return;
         case 'KeyV': makeRenderer(nextMode()).catch(reportError); return;
         case 'Enter': { const sel = model.selectedIndices(); if (sel.length === 1) openPhoto(sel[0]); return; }
         default:
@@ -761,6 +868,19 @@ export async function renderAtlas(view, hash) {
 
 /** Замер цены кадра (docs/ATLAS.md, раздел 8; как F0, а): 120 кадров облёта, каждый дожидается
  * видеокарты чтением пикселя. Итог — window.__atlasBench (его читает tools/atlas_bench.mjs). */
+/** Сменить область: окно выбора; другая — Атлас заново с ней (вид, раскладка, цвет —
+ * прежние; камера, фокус, выбор и отрезок времени принадлежали прежней области). */
+async function changeScope(current) {
+  const chosen = await chooseScope(current, { ask: prefs().askScope !== false });
+  if (!chosen) return;
+  savePrefs({ scope: chosen.scope, askScope: chosen.ask });
+  if (chosen.scope === current) return;
+  const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
+  for (const k of ['cam', 'focus', 'sel', 't', 'q']) q.delete(k);
+  q.set('scope', chosen.scope);
+  location.hash = `#/atlas?${q}`;
+}
+
 async function runBench(renderer, model, errors) {
   await new Promise((r) => setTimeout(r, 1500));
   const frames = 120;

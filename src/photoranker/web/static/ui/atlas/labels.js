@@ -51,7 +51,7 @@ export class Labels {
       const chars = c.h.name.length + String(c.h.members.length).length + 2;
       const w = Math.min(320, 10 + chars * (c.level === 3 ? 8.6 : c.level === 2 ? 7.6 : 6.8));
       const hgt = c.level === 3 ? 24 : 20;
-      const box = [c.x - w / 2, c.y - hgt, c.x + w / 2, c.y];
+      const box = c.h.kind === 'section' ? [c.x, c.y - hgt, c.x + w, c.y] : [c.x - w / 2, c.y - hgt, c.x + w / 2, c.y];
       if (placed.some((b) => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3]))) continue;
       placed.push(box);
       shown.push(c);
@@ -79,9 +79,11 @@ export class Labels {
         ? `${c.h.name}: ${c.h.core} кадров сгустка и ${c.h.members.length - c.h.core} ближайших по смыслу (снаружи)`
         : `${c.h.name}: ${c.h.members.length} кадров`;
       el.className = `atlas-label graph level-${c.level} kind-${c.h.kind}${c.pinned ? ' pinned' : ''}`;
+      // раздел вида группы — подпись слева над своим блоком; узел — по центру над диском
+      const left = c.h.kind === 'section' && !c.pinned;
       el.style.transform = c.pinned
         ? `translate(${Math.round(c.x)}px, ${Math.round(c.y)}px) translate(-50%, 0)`
-        : `translate(${Math.round(c.x)}px, ${Math.round(c.y)}px) translate(-50%, -100%)`;
+        : `translate(${Math.round(c.x)}px, ${Math.round(c.y)}px) translate(${left ? '0' : '-50%'}, -100%)`;
       el.style.opacity = r.hoverHub >= 0 && r.hoverHub !== c.k && !r.neighbours(r.hoverHub).has(c.k) ? '0.35' : '1';
     });
   }

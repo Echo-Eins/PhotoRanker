@@ -8,7 +8,9 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from photoranker.atlas import data as atlas_data
 from photoranker.atlas import layouts as L
+from photoranker.server import groups as G
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.jobs import JobKind
@@ -21,6 +23,7 @@ FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
 def _snapshot(request: Request, scope: str) -> Any:
     s = services(request)
     try:
+        scope = atlas_data.normalize_scope(scope)
         return s.atlas.snapshot(s.db.catalog(), s.library.display, scope)
     except KeyError as e:
         raise HTTPException(404, str(e.args[0])) from e
@@ -103,6 +106,36 @@ def refresh(request: Request) -> dict[str, Any]:
     _ensure_job(request)
     services(request).atlas.mark_dirty()
     return {"queued": True}
+
+
+@router.get("/scopes")
+def scopes(request: Request) -> dict[str, Any]:
+    """Из чего выбирать область Атласа: съёмки (кадров, первый и последний по часам камеры,
+    обложка) и альбомы с коллекциями — прямыми запросами, без сводок съёмок."""
+    catalog = services(request).db.catalog()
+    rows = catalog.fetch(
+        "SELECT s.id, s.name, COUNT(DISTINCT l.photo_id) AS photos,"
+        " MIN(p.capture_sort) AS first, MAX(p.capture_sort) AS last, MIN(l.photo_id) AS cover"
+        " FROM shoots AS s LEFT JOIN photo_locations AS l ON l.shoot_id = s.id"
+        " LEFT JOIN photos AS p ON p.id = l.photo_id GROUP BY s.id ORDER BY s.created_at DESC"
+    )
+    shoots = [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "photos": r["photos"],
+            "first": r["first"],
+            "last": r["last"],
+            "cover": r["cover"],
+        }
+        for r in rows
+    ]
+    collections = []
+    for kind in (G.GroupKind.ALBUM, G.GroupKind.MANUAL):
+        for g in G.groups(catalog, None, kind):
+            size = len(g.members) if kind is G.GroupKind.MANUAL else None
+            collections.append({"id": g.id, "kind": kind.value, "name": g.name, "photos": size})
+    return {"shoots": shoots, "collections": collections}
 
 
 class View(BaseModel):

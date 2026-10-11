@@ -283,11 +283,23 @@ def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
 def test_graph_view_in_browser(tmp_path: Path) -> None:
     """Граф (основной вид Атласа): без наложений на любом масштабе, масштаб колесом не вязнет,
     крупный кадр — превью не мельче экранного размера, подписи — над своими кадрами, цвет и
-    размер — с легендой и заметной разницей, экскурсия показывает снимок."""
+    размер — с легендой и заметной разницей, экскурсия показывает снимок; вид группы — её
+    кадры разделами по порядку, ← → — по нему; вход значком — окно выбора области."""
+    import httpx
+
     with served(tmp_path) as it:
         assert NODE is not None
+        # коллекция из четырёх кадров — второй вариант области (выбирать есть из чего)
+        some = httpx.get(f"http://127.0.0.1:{it.port}/api/v1/atlas").json()["photos"]["id"][:4]
+        made = httpx.post(
+            f"http://127.0.0.1:{it.port}/api/v1/groups",
+            json={"kind": "manual", "name": "Отбор", "photos": some},
+            headers={"X-PhotoRanker": "1"},
+        )
+        assert made.status_code == 200, made.text
+        collection = made.json()["group"]["id"]
         run = subprocess.run(
-            [NODE, str(GRAPH), str(it.debug_port), f"http://127.0.0.1:{it.port}"],
+            [NODE, str(GRAPH), str(it.debug_port), f"http://127.0.0.1:{it.port}", collection],
             capture_output=True,
             text=True,
             timeout=240,
@@ -320,6 +332,26 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     # пункт без данных (людей нет) — недоступен и объясняет почему, а не «ничего не меняет»
     assert r["personOption"][0] and "людей нет" in r["personOption"][1], r["personOption"]
     assert isinstance(r["hoverDim"], list) and min(r["hoverDim"]) < 1 <= max(r["hoverDim"])
+    # вид группы: все кадры события, разделы «брак сверху» — по решениям, без наложений
+    f = r["focus"]
+    assert f["mode"] == "focus" and f["laid"] == f["size"] and f["orderShown"], f
+    titles = [name for name, _ in f["sections"]]
+    rank = {"Брак": 0, "Проверить": 1, "Дубликаты": 2, "Остальные — по качеству": 3}
+    assert all(t in rank for t in titles) and titles == sorted(titles, key=rank.get), titles
+    for name, decs in f["sections"]:
+        want = {"Брак": {"reject"}, "Проверить": {"review"}, "Дубликаты": {"duplicate"}}
+        assert set(decs) <= want.get(name, {"best", "keep"}), (name, decs)
+    assert any(lab.startswith(titles[0]) for lab in f["labels"]), f["labels"]
+    assert r["focusOverlaps"]["shown"] == f["size"] and r["focusOverlaps"]["hits"] == 0
+    assert r["steps"] == [0, 1, 2, 1], r["steps"]
+    assert r["timeOrder"] == {"order": "time", "sorted": True, "sections": 1, "url": True}, r[
+        "timeOrder"
+    ]
+    # окно области при входе значком: съёмка и коллекция; выбрана коллекция — её кадры
+    assert {kind for kind, _, _ in r["scope"]["rows"]} == {"shoot", "group"}, r["scope"]
+    assert r["scope"]["focused"] == "ok"  # Enter — открыть с прежним выбором
+    assert r["scoped"]["n"] == 4 and r["scoped"]["scope"] == f"group:{collection}", r["scoped"]
+    assert r["scoped"]["button"] == "Отбор" and "scope=group" in r["scoped"]["hash"], r["scoped"]
     # экскурсия: снимок на экране — крупно, но не растянут больше натуральной величины
     assert r["tour"]["w"] >= min(300, r["tour"]["natural"]) - 1 and "из" in r["tour"]["text"], r[
         "tour"

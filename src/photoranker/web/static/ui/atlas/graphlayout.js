@@ -494,3 +494,221 @@ export function overlaps(pos, size = 1) {
   }
   return false;
 }
+
+// ---- вид группы: её кадры по выбранному порядку, разделами сверху вниз ----
+
+/** Порядки кадров внутри группы (вид группы и «башня»). */
+export const ORDERS = {
+  defects: 'брак сверху',
+  quality: 'по качеству',
+  similar: 'по сходству',
+  time: 'по времени',
+  blur: 'по резкости: мягкие сверху',
+  exposure: 'по экспозиции: крайние сверху',
+};
+const SECTION_GAP = 1.8; // строк между разделами: место подписи раздела
+
+/**
+ * Последовательность кадров группы и её разделы: { seq: [кадр…], sections: [{ title, start,
+ * end }] } (end — не включая). Брак сверху — Брак, Проверить, Дубликаты, затем остальные от
+ * лучших; по сходству — цепочка ближайших по смыслу (похожие подряд), разделы — на скачках;
+ * по времени — по дням (в один день — по часам).
+ */
+export function focusSequence(m, members, order) {
+  const score = (i) => (Number.isFinite(m.score[i]) ? m.score[i] : -Infinity);
+  const time = (i) => (Number.isFinite(m.t[i]) ? m.t[i] : Infinity);
+  const dec = (i) => m.decisionNames[m.decision[i]] ?? 'review';
+  const byScore = (a, b) => score(b) - score(a) || time(a) - time(b) || a - b;
+  const sections = [];
+  let seq = [];
+  const section = (title, list) => {
+    if (!list.length) return;
+    sections.push({ title, start: seq.length, end: seq.length + list.length });
+    seq = seq.concat(list);
+  };
+  if (order === 'defects' || order === 'quality') {
+    const of = (d) => members.filter((i) => dec(i) === d);
+    if (order === 'defects') {
+      // брак — сначала худшие (что выбросить — видно первым); проверить и дубликаты — от лучших
+      section('Брак', of('reject').sort((a, b) => score(a) - score(b) || a - b));
+      section('Проверить', of('review').sort(byScore));
+      section('Дубликаты', of('duplicate').sort(byScore));
+      section('Остальные — по качеству', members.filter((i) => ['best', 'keep'].includes(dec(i))).sort(byScore));
+    } else {
+      for (const [d, title] of [['best', 'Лучшие'], ['keep', 'Оставить'], ['review', 'Проверить'], ['duplicate', 'Дубликаты'], ['reject', 'Брак']]) section(title, of(d).sort(byScore));
+    }
+    const rest = members.filter((i) => !['reject', 'review', 'duplicate', 'best', 'keep'].includes(dec(i)));
+    section('Без решения', rest.sort(byScore));
+  } else if (order === 'similar' && m.sim) {
+    const chain = similarityChain(m.sim, members, score);
+    // разделы — где следующий кадр заметно дальше обычного шага цепочки
+    const steps = [];
+    for (let k = 1; k < chain.length; k++) steps.push(dist3(m.sim, chain[k - 1], chain[k]));
+    const typical = median(steps) || 1;
+    let start = 0;
+    let part = 1;
+    for (let k = 1; k <= chain.length; k++) {
+      const jump = k < chain.length && steps[k - 1] > typical * 3 && k - start >= 4;
+      if (k === chain.length || jump) {
+        section(`Похожие · ${part++}`, chain.slice(start, k));
+        start = k;
+      }
+    }
+  } else if (order === 'time') {
+    const sorted = [...members].sort((a, b) => time(a) - time(b) || a - b);
+    const known = sorted.filter((i) => Number.isFinite(m.t[i]));
+    const day = (i) => new Date(m.t[i] * 1000).toISOString().slice(0, 10);
+    const oneDay = known.length && day(known[0]) === day(known[known.length - 1]);
+    const keyOf = (i) => (oneDay ? new Date(m.t[i] * 1000).toISOString().slice(0, 13) : day(i));
+    const title = (i) => {
+      const d = new Date(m.t[i] * 1000);
+      const opts = oneDay ? { timeZone: 'UTC', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' } : { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' };
+      return d.toLocaleString('ru-RU', opts);
+    };
+    let start = 0;
+    for (let k = 1; k <= known.length; k++) {
+      if (k === known.length || keyOf(known[k]) !== keyOf(known[start])) {
+        section(title(known[start]), known.slice(start, k));
+        start = k;
+      }
+    }
+    section('Без времени', sorted.filter((i) => !Number.isFinite(m.t[i])));
+  } else if (order === 'blur') {
+    const blur = (i) => (Number.isFinite(m.blur?.[i]) ? m.blur[i] : -Infinity);
+    section('Мягкие сверху', members.filter((i) => Number.isFinite(m.blur?.[i])).sort((a, b) => blur(b) - blur(a) || a - b));
+    section('Без оценки резкости', members.filter((i) => !Number.isFinite(m.blur?.[i])).sort(byScore));
+  } else if (order === 'exposure') {
+    // экспозиция объекта — медиана яркости 0…1; крайние (тёмные и пересвеченные) — сверху
+    const off = (i) => (Number.isFinite(m.exposure[i]) ? Math.abs(m.exposure[i] - 0.5) : -1);
+    section('Крайние сверху', members.filter((i) => Number.isFinite(m.exposure[i])).sort((a, b) => off(b) - off(a) || a - b));
+    section('Без оценки экспозиции', members.filter((i) => !Number.isFinite(m.exposure[i])).sort(byScore));
+  } else {
+    section('По качеству', [...members].sort(byScore));
+  }
+  return { seq, sections };
+}
+
+/**
+ * Цепочка ближайших по смыслу (жадно, от лучшего кадра): соседи в цепочке — похожие.
+ * Ближайший ищется по сетке в пространстве «Сходства» (кольцами от клетки кадра), а когда
+ * кадров осталось мало — перебором: 15 000 кадров — доли секунды, а не n².
+ */
+export function similarityChain(sim, members, score) {
+  const n = members.length;
+  if (n < 3) return [...members];
+  let start = 0;
+  for (let k = 1; k < n; k++) if (score(members[k]) > score(members[start]) || (score(members[k]) === score(members[start]) && members[k] < members[start])) start = k;
+  const alive = new Uint8Array(n).fill(1);
+  const lo = [Infinity, Infinity, Infinity];
+  const hi = [-Infinity, -Infinity, -Infinity];
+  for (const i of members) for (let d = 0; d < 3; d++) { lo[d] = Math.min(lo[d], sim[i * 3 + d]); hi[d] = Math.max(hi[d], sim[i * 3 + d]); }
+  const span = hi.map((h, d) => Math.max(h - lo[d], 1e-6));
+  // клетка — около двух кадров; по каждой оси не больше 64 клеток
+  const cell = Math.max(Math.cbrt((span[0] * span[1] * span[2]) / (n / 2)), Math.max(...span) / 64);
+  const dims = span.map((w) => Math.max(1, Math.min(64, Math.ceil(w / cell))));
+  const at = (k, d) => Math.min(dims[d] - 1, Math.floor((sim[members[k] * 3 + d] - lo[d]) / cell));
+  const cellOf = new Int32Array(n);
+  const buckets = new Map();
+  for (let k = 0; k < n; k++) {
+    const c = (at(k, 0) * dims[1] + at(k, 1)) * dims[2] + at(k, 2);
+    cellOf[k] = c;
+    if (!buckets.has(c)) buckets.set(c, []);
+    buckets.get(c).push(k);
+  }
+  let left = n;
+  const take = (k) => {
+    alive[k] = 0;
+    left--;
+  };
+  const better = (k, d, best, bd) => d < bd || (d === bd && best >= 0 && members[k] < members[best]);
+  const nearest = (cur) => {
+    const a = members[cur];
+    let best = -1;
+    let bd = Infinity;
+    if (left <= 256) {
+      for (let k = 0; k < n; k++) {
+        if (!alive[k]) continue;
+        const d = dist3(sim, a, members[k]);
+        if (better(k, d, best, bd)) { bd = d; best = k; }
+      }
+      return best;
+    }
+    const c0 = [at(cur, 0), at(cur, 1), at(cur, 2)];
+    const maxR = Math.max(...dims);
+    for (let r = 0; r <= maxR; r++) {
+      for (let x = c0[0] - r; x <= c0[0] + r; x++) {
+        if (x < 0 || x >= dims[0]) continue;
+        for (let y = c0[1] - r; y <= c0[1] + r; y++) {
+          if (y < 0 || y >= dims[1]) continue;
+          for (let z = c0[2] - r; z <= c0[2] + r; z++) {
+            if (z < 0 || z >= dims[2]) continue;
+            if (Math.max(Math.abs(x - c0[0]), Math.abs(y - c0[1]), Math.abs(z - c0[2])) !== r) continue;
+            const list = buckets.get((x * dims[1] + y) * dims[2] + z);
+            if (!list) continue;
+            for (const k of list) {
+              if (!alive[k]) continue;
+              const d = dist3(sim, a, members[k]);
+              if (better(k, d, best, bd)) { bd = d; best = k; }
+            }
+          }
+        }
+      }
+      // всё, что дальше кольца r, — не ближе r клеток: найденный ближе — он и есть
+      if (best >= 0 && bd < r * cell) return best;
+    }
+    return best;
+  };
+  const out = [members[start]];
+  take(start);
+  let cur = start;
+  while (left > 0) {
+    const next = nearest(cur);
+    take(next);
+    out.push(members[next]);
+    cur = next;
+  }
+  return out;
+}
+
+function dist3(sim, a, b) {
+  return Math.hypot(sim[a * 3] - sim[b * 3], sim[a * 3 + 1] - sim[b * 3 + 1], sim[a * 3 + 2] - sim[b * 3 + 2]);
+}
+
+function median(xs) {
+  if (!xs.length) return 0;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.floor(s.length / 2)];
+}
+
+/**
+ * Вид группы: её (видимые) кадры блоками-разделами сверху вниз, ширина — под пропорции экрана
+ * (aspect = ширина / высота сцены). Узлы — разделы (подписи — над ними).
+ */
+export function focusLayout(m, order, aspect = 1.6) {
+  const pos = new Float32Array(m.n * 2).fill(NaN);
+  const hubOf = new Int32Array(m.n).fill(-1);
+  const soft = new Uint8Array(m.n);
+  const members = [];
+  for (let i = 0; i < m.n; i++) if (m.visible[i]) members.push(i);
+  const { seq, sections } = focusSequence(m, members, order);
+  const cols = Math.max(4, Math.min(seq.length || 1, Math.round(Math.sqrt(seq.length * Math.max(0.5, aspect) * 0.85))));
+  const hubs = [];
+  let y = 0;
+  sections.forEach((sec, k) => {
+    const list = seq.slice(sec.start, sec.end);
+    const rows = Math.ceil(list.length / cols);
+    const w = Math.min(cols, list.length);
+    list.forEach((i, j) => {
+      pos[i * 2] = (j % cols) + 0.5;
+      pos[i * 2 + 1] = y + Math.floor(j / cols) + 0.5;
+      hubOf[i] = k;
+    });
+    hubs.push({
+      key: `section:${order}:${k}`, name: sec.title, kind: 'section', group: -1, members: list, core: list.length,
+      shape: 'block', cols, rows, w, h: rows, x: w / 2, y: y + rows / 2, r: Math.hypot(w, rows) / 2,
+      labelX: 0, labelY: y - 0.45, t0: 0,
+    });
+    y += rows + SECTION_GAP;
+  });
+  return { mode: 'focus', order, hubs, pos, hubOf, soft, edges: [], bounds: boundsOf(pos, hubs), sequence: seq, cols };
+}

@@ -23,6 +23,8 @@ from photoranker.server import manifest as mf
 from photoranker.storage.catalog import Catalog
 
 DECISIONS = ("best", "keep", "review", "reject", "duplicate")
+# состав столбцов: сменился — кэш на диске прежнего состава не читается
+COLUMNS_VERSION = "2"
 # виды групп Атласа: находки и решения — фильтры по столбцам, а не узлы
 KINDS = ("event", "series", "place", "visual", "person", "animal", "manual", "album")
 
@@ -37,6 +39,9 @@ class Columns:
     rating: list[int] = field(default_factory=list)
     score: list[float | None] = field(default_factory=list)
     sharpness: list[float | None] = field(default_factory=list)  # резкость цели к лучшим серии
+    # ширина размытия края цели, пиксели кадра анализа (абсолютная: больше — мягче); у серии из
+    # одного кадра «к лучшим серии» всегда 1, а это — нет
+    blur: list[float | None] = field(default_factory=list)
     exposure: list[float | None] = field(default_factory=list)  # медиана яркости объекта
     w: list[int] = field(default_factory=list)
     h: list[int] = field(default_factory=list)
@@ -81,6 +86,7 @@ def columns(manifest: dict[str, Any]) -> Columns:
         c.score.append(_num(d["system"].get("score")))
         main = p.get("main") or {}
         c.sharpness.append(_num((main.get("sharpness") or {}).get("vs_best")))
+        c.blur.append(_num((main.get("sharpness") or {}).get("sigma")))
         c.exposure.append(_num((p.get("exposure") or {}).get("subject_median")))
         c.w.append(int(p["image"]["width"]))
         c.h.append(int(p["image"]["height"]))
@@ -119,7 +125,7 @@ def display_key(display: Pipeline) -> tuple[str, ...]:
 
 
 def _disk_path(cache_dir: Path, shoot_id: str, revision: int, shown: tuple[str, ...]) -> Path:
-    digest = hashlib.sha256("|".join(shown).encode()).hexdigest()[:12]
+    digest = hashlib.sha256("|".join((COLUMNS_VERSION, *shown)).encode()).hexdigest()[:12]
     return cache_dir / f"{shoot_id}-{revision}-{digest}.json"
 
 
@@ -175,15 +181,60 @@ def shoot_columns(
     return found
 
 
+def parse_scope(scope: str) -> tuple[list[str], list[str]] | None:
+    """Область Атласа: library — вся библиотека; иначе через запятую съёмки и группы
+    (альбомы, коллекции, любые группы): «shoot:<id>,shoot:<id>,group:<id>». None — вся."""
+    if scope in ("", "library"):
+        return None
+    shoots: list[str] = []
+    groups: list[str] = []
+    for item in scope.split(","):
+        kind, _, ident = item.partition(":")
+        if not ident or kind not in ("shoot", "group"):
+            raise ValueError("область — library или через запятую shoot:<id> и group:<id>")
+        (shoots if kind == "shoot" else groups).append(ident)
+    if len(shoots) + len(groups) > 500:
+        raise ValueError("в области больше 500 съёмок и групп")
+    return sorted(set(shoots)), sorted(set(groups))
+
+
+def normalize_scope(scope: str) -> str:
+    """Одна и та же область — одна строка (снимки и кэши — по ней)."""
+    parsed = parse_scope(scope)
+    if parsed is None:
+        return "library"
+    shoots, groups = parsed
+    return ",".join([*(f"shoot:{s}" for s in shoots), *(f"group:{g}" for g in groups)])
+
+
 def scope_shoots(catalog: Catalog, scope: str) -> list[Any]:
-    if scope == "library":
+    """Съёмки области: названные и — если в области группы — все (кадры альбома и коллекции
+    бывают в любой съёмке; лишние отсекает build по составу групп)."""
+    parsed = parse_scope(scope)
+    if parsed is None:
         return list(catalog.shoots())
-    if scope.startswith("shoot:"):
-        s = catalog.shoot_by_id(ShootId(scope.removeprefix("shoot:")))
+    shoot_ids, group_ids = parsed
+    out = []
+    for sid in shoot_ids:
+        s = catalog.shoot_by_id(ShootId(sid))
         if s is None:
-            raise KeyError(f"нет съёмки {scope}")
-        return [s]
-    raise ValueError("область — library или shoot:<id>")
+            raise KeyError(f"нет съёмки shoot:{sid}")
+        out.append(s)
+    if group_ids:
+        known = {
+            r["id"]
+            for r in catalog.fetch(
+                "SELECT id FROM groups WHERE deleted_at IS NULL AND id IN "
+                f"({','.join('?' * len(group_ids))})",
+                group_ids,
+            )
+        }
+        missing = [g for g in group_ids if g not in known]
+        if missing:
+            raise KeyError(f"нет группы group:{missing[0]}")
+        named = {s.id for s in out}
+        out += [s for s in catalog.shoots() if s.id not in named]
+    return out
 
 
 def revision_key(catalog: Catalog, scope: str) -> str:
@@ -205,15 +256,23 @@ class Atlas:
     groups: list[dict[str, Any]]
     photo_groups: list[list[int]]
     revision: str
+    scope: str = "library"  # нормализованная область (normalize_scope)
 
 
 def build(catalog: Catalog, display: Pipeline, scope: str, cache_dir: Path | None = None) -> Atlas:
     shoots = scope_shoots(catalog, scope)
+    parsed = parse_scope(scope)
+    # группы области: кадр в области, если он в названной съёмке или в одной из этих групп
+    named = set(parsed[0]) if parsed else set()
+    wanted = set(parsed[1]) if parsed else set()
     rows: dict[str, tuple[int, int, Columns]] = {}  # кадр → (номер съёмки, строка, столбцы)
     group_info: dict[str, dict[str, Any]] = {}
     for si, s in enumerate(shoots):
         c = shoot_columns(catalog, s, display, cache_dir)
+        whole = parsed is None or s.id in named
         for i, pid in enumerate(c.ids):
+            if not whole and not wanted.intersection(c.groups[i]):
+                continue
             rows.setdefault(pid, (si, i, c))  # кадр в двух съёмках — по первой
         for gid, info in c.group_info.items():
             group_info.setdefault(gid, info)
@@ -223,6 +282,14 @@ def build(catalog: Catalog, display: Pipeline, scope: str, cache_dir: Path | Non
         t = c.t[i]
         return (t if t is not None else math.inf, pid)
 
+    if wanted:
+        # съёмки области с группами — названные и те, где лежат её кадры (а не все)
+        used = {si for si, _, _ in rows.values()} | {
+            si for si, s in enumerate(shoots) if s.id in named
+        }
+        remap = {si: k for k, si in enumerate(sorted(used))}
+        shoots = [s for si, s in enumerate(shoots) if si in remap]
+        rows = {pid: (remap[si], i, c) for pid, (si, i, c) in rows.items()}
     order = sorted(rows, key=key)
     names = (
         "t",
@@ -230,6 +297,7 @@ def build(catalog: Catalog, display: Pipeline, scope: str, cache_dir: Path | Non
         "rating",
         "score",
         "sharpness",
+        "blur",
         "exposure",
         "w",
         "h",
@@ -267,6 +335,7 @@ def build(catalog: Catalog, display: Pipeline, scope: str, cache_dir: Path | Non
         groups=groups,
         photo_groups=photo_groups,
         revision=revision_key(catalog, scope),
+        scope=normalize_scope(scope),
     )
 
 

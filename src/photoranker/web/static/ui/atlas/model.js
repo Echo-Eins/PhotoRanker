@@ -151,6 +151,7 @@ export class AtlasModel extends Emitter {
     const f32 = (xs) => Float32Array.from(xs, (x) => (x == null ? NaN : x));
     this.score = f32(p.score);
     this.sharpness = f32(p.sharpness);
+    this.blur = f32(p.blur ?? []); // ширина размытия цели (больше — мягче); нет — NaN
     this.exposure = f32(p.exposure);
     this.w = Uint16Array.from(p.w);
     this.h = Uint16Array.from(p.h);
@@ -522,6 +523,18 @@ export class AtlasModel extends Emitter {
   async groupEdges() {
     if (this.groupEdgesFor === this.seq && this.groupEdgesCache) return this.groupEdgesCache;
     const out = [];
+    // связи — в самом снимке (сервер собирает их фоном): общий граф во время задания отвечает
+    // секундами; отдельный запрос — только для сервера старее
+    if (Array.isArray(this.raw?.hub_edges)) {
+      for (const [a, b, weight, kind] of this.raw.hub_edges) {
+        // сходство сгустков — косинус центров не ниже 0,8: на 0…1 растягивается этот отрезок
+        const w = kind === 'group_similar' ? Math.max(0, Math.min(1, (weight - 0.78) / 0.22)) : Math.max(0, Math.min(1, weight));
+        if (this.groups[a] && this.groups[b]) out.push({ a, b, w, kind });
+      }
+      this.groupEdgesFor = this.seq;
+      this.groupEdgesCache = out;
+      return out;
+    }
     try {
       const index = new Map(this.groups.map((g) => [g.id, g.index]));
       let cursor = 0;

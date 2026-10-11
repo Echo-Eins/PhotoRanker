@@ -562,3 +562,25 @@ table.devices tr.revoked td { color: var(--faint); }
   .atlas-bottom .atlas-timeline { grid-column: 1 / -1; grid-row: 1; }
   .atlas-minimap { display: none; }
 }
+
+/* область Атласа: кнопка на панели и окно выбора */
+.atlas-left .atlas-scope { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.atlas-left .atlas-scope:hover { border-color: var(--accent); }
+.atlas-scope-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.dialog:has(.scope-form) { width: min(680px, calc(100vw - 32px)); }
+.scope-form { min-width: 0; }
+.scope-tools { display: flex; gap: 8px; }
+.scope-tools .scope-filter { flex: 1; min-width: 0; }
+.scope-lists { max-height: min(56vh, 520px); overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+.scope-lists h3 { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
+.scope-lists ul { list-style: none; margin: 0; padding: 0; }
+.scope-row { display: grid; grid-template-columns: auto 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 4px 4px; border-radius: 4px; cursor: pointer; }
+.scope-row:hover { background: var(--surface-2); }
+.scope-row img, .scope-row .scope-icon { width: 40px; height: 30px; object-fit: cover; border-radius: 3px; display: grid; place-items: center; background: var(--surface-3); }
+.scope-row .scope-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scope-row .muted { font-size: 12px; white-space: nowrap; }
+.scope-form .check { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+@media (max-width: 520px) {
+  .scope-row { grid-template-columns: auto 40px minmax(0, 1fr); }
+  .scope-row .muted { grid-column: 3; }
+}

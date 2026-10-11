@@ -9,6 +9,7 @@ from pathlib import Path
 from photoranker.atlas.service import AtlasService, photo_source
 from photoranker.domain.photo import ShootId
 from photoranker.pipeline.defaults import default_pipeline
+from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
@@ -19,6 +20,7 @@ from photoranker.server.events import EventBus, RevisionWatcher
 from photoranker.server.jobs import JobKind, JobRunner
 from photoranker.server.objects import ObjectStore
 from photoranker.server.regroup import people_enabled
+from photoranker.server.restore import RestoreService
 from photoranker.server.tasks import handlers
 from photoranker.server.tls import Certificate, ensure_certificate
 from photoranker.server.uploads import Uploads
@@ -45,6 +47,7 @@ class Services:
     atlas: AtlasService
     setup_override: Callable[[], AnalysisSetup] | None = None
     warmer: PreviewWarmer | None = None
+    restore: RestoreService | None = None
     started_at: float = field(default_factory=time.time)
 
     def setup(self) -> AnalysisSetup:
@@ -58,6 +61,8 @@ class Services:
         self.atlas.stop()
         if self.warmer is not None:
             self.warmer.close()
+        if self.restore is not None:
+            self.restore.close()
         self.previews.close()
         albums.set_facts_dir(None)
         self.runner.stop()
@@ -176,6 +181,12 @@ def start(
             runner.wake()
 
     services.warmer = PreviewWarmer(services.previews, library.source)
+    # восстановление резкости: свой процесс моделей (не анализа), поднимается к первой задаче
+    services.restore = RestoreService(
+        data.root / "restore",
+        ModelRuntime(models_dir=config.models_dir or default_models_dir(), device=config.device),
+        events.publish,
+    )
     watcher.on_change = lambda _shoot, _revision: atlas.mark_dirty()
     watcher.start()
     atlas.start(db.catalog, shown, photo_source(library), events.publish, atlas_job)

@@ -9,6 +9,11 @@ tools/models_env.py), из закреплённых исходных весов:
     SigLIP 2 base-patch16-256  (Google, Apache-2.0)      → siglip2-base-patch16-256-vision-fp32.onnx
                                                            и siglip2-vocab-ru.npz (векторы
                                                            подсказок tools/siglip_vocabulary.tsv)
+    Restormer                  (Zamir и др., MIT)        → restormer-{defocus,motion}-fp16/fp32.onnx,
+                                                           restormer-denoise-fp32.onnx
+                               промах фокуса (DPDD), смаз (GoPro), шум (SIDD); вход и выход —
+                               RGB uint8 NHWC того же размера (кратного 8), архитектура —
+                               tools/restormer_arch.py
 
 Вход всех моделей — RGB uint8 NHWC (пачка × высота × ширина × 3) с переменными размерами:
 перевод в float, деление на 255 (у DINOv2 ещё нормировка среднего и разброса) — первые узлы
@@ -54,6 +59,14 @@ PROMPT = "a photo of {}."
 TEXT_LENGTH = 64  # SigLIP 2 обучена на текстах, дополненных до 64 токенов
 SCALES = (640, 1280)
 CONF, IOU, MAX_DET = 0.25, 0.7, 100  # как в стадиях детекции и позы
+# восстановление: имя файла ← веса релиза Restormer v1.0 (папка restormer), нормировка слоя
+# fp16 (для видеокарты) — у промаха фокуса и смаза: от fp32 не дальше 1 уровня, вдвое быстрее;
+# у шума fp16 расходится до 31 уровня на 0,4 % точек (нормировка без центрирования) — только fp32
+RESTORMER_MODELS = (
+    ("restormer-defocus", "single_image_defocus_deblurring.pth", "WithBias", True),
+    ("restormer-motion", "motion_deblurring.pth", "WithBias", True),
+    ("restormer-denoise", "real_denoising.pth", "BiasFree", False),
+)
 
 
 def sha256_of(path: Path) -> str:
@@ -262,6 +275,59 @@ def export_dinov2(source: Path, out: Path) -> Path:
     return target
 
 
+def export_restormer(name: str, weights: Path, layer_norm: str, out: Path, half: bool) -> Path:
+    """Restormer: вход — RGB uint8 NHWC (стороны кратны 8: три понижения вдвое), выход —
+    восстановленное RGB uint8 NHWC того же размера (обрезка 0…1 и округление — в графе).
+    half — веса и свёртки в fp16 (собирается на видеокарте), нормировки — в fp32."""
+    import onnx
+    import torch
+
+    sys.path.insert(0, str(ROOT / "tools"))
+    from restormer_arch import Restormer
+
+    net = Restormer(LayerNorm_type=layer_norm).eval()
+    net.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True)["params"])
+    device = torch.device("cuda" if half else "cpu")
+    net = (net.half() if half else net).to(device)
+
+    class Wrapped(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.net = net
+
+        def forward(self, image: torch.Tensor) -> torch.Tensor:
+            x = image.permute(0, 3, 1, 2).float() / 255.0
+            y = self.net(x.half() if half else x).float().clamp(0.0, 1.0)
+            return torch.floor(y * 255.0 + 0.5).to(torch.uint8).permute(0, 2, 3, 1)
+
+    precision = "fp16" if half else "fp32"
+    target = out / f"{name}-{precision}.onnx"
+    dummy = torch.zeros(1, 256, 256, 3, dtype=torch.uint8, device=device)
+    with torch.no_grad():
+        torch.onnx.export(
+            Wrapped(), (dummy,), str(target), input_names=["image"], output_names=["restored"],
+            opset_version=17, dynamo=False,
+            dynamic_axes={"image": {0: "batch", 1: "height", 2: "width"},
+                          "restored": {0: "batch", 1: "height", 2: "width"}},
+        )  # fmt: skip
+    exported = onnx.load(str(target))
+    set_metadata(
+        exported,
+        {
+            "photoranker.input": "image: RGB uint8 NHWC, стороны кратны 8",
+            "photoranker.output": "restored: RGB uint8 NHWC того же размера",
+            "photoranker.precision": precision,
+            "photoranker.source": f"Restormer v1.0 {weights.name} sha256 {sha256_of(weights)}",
+            "photoranker.license": "MIT (Restormer, Syed Waqas Zamir and contributors)",
+            "photoranker.tools": json.dumps(tool_versions()),
+        },
+    )
+    del exported.graph.value_info[:]  # формы промежуточных — выводит ONNX Runtime
+    onnx.checker.check_model(exported)
+    onnx.save(exported, str(target))
+    return target
+
+
 def read_vocabulary(path: Path = VOCABULARY) -> list[tuple[str, str]]:
     rows = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -353,7 +419,7 @@ def export_siglip2(source: Path, out: Path) -> list[Path]:
 
 
 def build(out: Path, sources: Path, only: set[str] | None = None) -> None:
-    """only — какие модели собрать (yolo, dinov2, siglip); None — все."""
+    """only — какие модели собрать (yolo, dinov2, siglip, restormer); None — все."""
     out.mkdir(parents=True, exist_ok=True)
     built: list[Path] = []
     if only is None or "yolo" in only:
@@ -366,6 +432,12 @@ def build(out: Path, sources: Path, only: set[str] | None = None) -> None:
         built.append(export_dinov2(sources / DINOV2, out))
     if only is None or "siglip" in only:
         built += export_siglip2(sources / SIGLIP, out)
+    if only is None or "restormer" in only:
+        built += [
+            export_restormer(name, sources / "restormer" / weights, norm, out, half)
+            for name, weights, norm, fp16 in RESTORMER_MODELS
+            for half in ((True, False) if fp16 else (False,))
+        ]
     print("закреплённые хэши (photoranker/assets.py):")
     for path in built:
         print(f'    ("{path.name}", "{sha256_of(path)}"),  # {path.stat().st_size / 2**20:.1f} МБ')
@@ -469,7 +541,10 @@ def main() -> int:
     parser.add_argument("--reference", type=Path, help="снять эталон на этих входах")
     parser.add_argument("--reference-out", type=Path, default=ROOT / "tests/data/onnx_reference")
     parser.add_argument(
-        "--only", action="append", choices=("yolo", "dinov2", "siglip"), help="собрать только эти"
+        "--only",
+        action="append",
+        choices=("yolo", "dinov2", "siglip", "restormer"),
+        help="собрать только эти",
     )
     args = parser.parse_args()
     if args.reference and args.only == ["siglip"]:

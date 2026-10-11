@@ -13,6 +13,7 @@
     load {backend, weights, task, device, half, cpu_threads}  → {model_id, device, names}
     predict {key, imgsz, conf, iou, max_det, mask_grid} + изображения RGB uint8 → находки
     embed {key, pool} + изображения RGB uint8 (уже нужного размера) → векторы (N, D)
+    restore {key} + плитки RGB uint8 одного размера → восстановленные плитки (N, H, W, 3)
     shutdown
 Находки кадра — шесть массивов: рамки (N, 4), уверенности (N,), классы (N,), сетки масок
 подряд (uint8), их формы (N, 2) — (0, 0) у находки без маски, точки (N, K, 3) или
@@ -34,6 +35,7 @@ import numpy as np
 from photoranker_models.protocol import read_message, write_message
 from photoranker_models.runtime import (
     EmbedModel,
+    RestoreModel,
     SiglipModel,
     YoloModel,
     is_oom,
@@ -123,6 +125,7 @@ def serve(inp: Any, out: Any) -> None:
                         "yolo": YoloModel,
                         "embed": EmbedModel,
                         "siglip": SiglipModel,
+                        "restore": RestoreModel,
                     }
                     if backend not in factory:
                         raise ValueError(f"неизвестный бэкенд {backend!r}")
@@ -146,6 +149,10 @@ def serve(inp: Any, out: Any) -> None:
                 m = models[request["key"]]
                 vectors = np.ascontiguousarray(m.embed(arrays, request), dtype=np.float32)
                 write_message(out, {"ok": True}, [vectors])
+            elif op == "restore":
+                m = models[request["key"]]
+                restored = np.ascontiguousarray(m.restore(arrays, request), dtype=np.uint8)
+                write_message(out, {"ok": True}, [restored])
             elif op == "stats":
                 write_message(
                     out,

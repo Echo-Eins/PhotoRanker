@@ -371,6 +371,12 @@ ONNX из SDK MMDeploy исполняет OpenCV DNN, пакет mmpose не н�
 - Без файлов SigLIP сгустки строятся по DINOv2 и без имён; предупреждение — в настройке
   анализа.
 
+## Восстановление резкости (Restormer)
+
+Промах фокуса, смаз и шум — Restormer (MIT), веса релиза v1.0, ONNX — `export_onnx.py
+--only restormer`; исполнитель — бэкенд `restore` процесса моделей, своя служба сервера
+(не анализ). Подробно — docs/RESTORE.md.
+
 ## Узнавание людей (SFace)
 
 `FaceEmbeddingStage` — SFace (MobileFaceNet, OpenCV Zoo `face_recognition_sface_2021dec.onnx`,

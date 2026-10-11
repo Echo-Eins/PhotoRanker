@@ -91,7 +91,7 @@ class ModelRuntime:
 
 @dataclass(frozen=True, slots=True)
 class ModelSpec:
-    backend: str  # "yolo", "embed" или "fake" (для тестов исполнителя)
+    backend: str  # "yolo", "embed", "siglip", "restore" или "fake" (для тестов исполнителя)
     weights: str  # модель в каталоге моделей без точности: yolo26m-seg → yolo26m-seg-fp16.onnx
     task: str  # "segment", "pose", "embed"
     half: bool = True  # fp16 на видеокарте, если такой файл есть
@@ -274,6 +274,14 @@ class LoadedModel:
         if len(vectors) != len(images):
             raise ModelError(f"векторов {len(vectors)} на {len(images)} изображений")
         return vectors
+
+    def restore(self, tiles: npt.NDArray[np.uint8]) -> npt.NDArray[np.uint8]:
+        """Восстановленные плитки (N, S, S, 3) uint8 — того же размера (photoranker.restore)."""
+        _, arrays = self.worker.request({"op": "restore", "key": self.spec.key}, [tiles])
+        out: npt.NDArray[np.uint8] = np.asarray(arrays[0], np.uint8)
+        if out.shape != tiles.shape:
+            raise ModelError(f"восстановлено {out.shape} вместо {tiles.shape}")
+        return out
 
 
 class ModelStage[T](PhotoStage[T], ABC):

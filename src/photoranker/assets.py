@@ -154,8 +154,34 @@ SEMANTIC_ASSETS: tuple[Asset, ...] = (
         "имена сгустков; export_onnx.py",
     ),
 )
+# Восстановление резкости и шума (docs/RESTORE.md): Restormer (Zamir и др., CVPR 2022, MIT),
+# веса релиза v1.0, архитектура — tools/restormer_arch.py, ONNX — export_onnx.py. Промах фокуса
+# и смаз — fp16 для видеокарты (от fp32 не дальше 1 уровня) и fp32; шум — только fp32.
+_RESTORMER = "Restormer v1.0 (Zamir и др., CVPR 2022): {}; ONNX — tools/export_onnx.py"
+_RESTORE_PINS = (
+    ("restormer-defocus-fp16.onnx", "промах фокуса, DPDD",
+     "6135ec72c3309352348a54aca6e5728d406c13cd0341f88a2cd2b6463b90c89f"),
+    ("restormer-defocus-fp32.onnx", "промах фокуса, DPDD",
+     "8bed95ffff5dfd6e6040aa77bf4e857dc4c4c757b8160b6cd5a2659eacd66911"),
+    ("restormer-motion-fp16.onnx", "смаз, GoPro",
+     "5c395e72648f33d85a655217c062713aa8562b3a36bf9057abd16ed36aac2437"),
+    ("restormer-motion-fp32.onnx", "смаз, GoPro",
+     "c8d00ce73c9ba1a6bbbd6d619af2b9687d540cd3f176252513e8d3378471cc32"),
+    ("restormer-denoise-fp32.onnx", "шум, SIDD",
+     "c97b156a9053afe8ce935cb899257434bc0dd8733d98b3504edc896cb994ecd2"),
+)  # fmt: skip
+RESTORE_ASSETS: tuple[Asset, ...] = tuple(
+    Asset(name, None, digest, "MIT", _RESTORMER.format(task))
+    for name, task, digest in _RESTORE_PINS
+)
 MODEL_ASSETS: tuple[Asset, ...] = (*DETECTION_ASSETS, *EMBED_ASSETS, *SEMANTIC_ASSETS)
-ALL_ASSETS: tuple[Asset, ...] = (*FACE_ASSETS, *ANIMAL_ASSETS, *PEOPLE_ASSETS, *MODEL_ASSETS)
+ALL_ASSETS: tuple[Asset, ...] = (
+    *FACE_ASSETS,
+    *ANIMAL_ASSETS,
+    *PEOPLE_ASSETS,
+    *MODEL_ASSETS,
+    *RESTORE_ASSETS,
+)
 
 
 class AssetError(RuntimeError):

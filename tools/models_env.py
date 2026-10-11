@@ -56,6 +56,18 @@ SIGLIP2_FILES = {  # папка siglip2-base-patch16-256 в каталоге в�
 }
 
 
+# Restormer (MIT, swz30/Restormer, релиз v1.0): восстановление резкости и шума — папка
+# restormer в каталоге весов; архитектура — tools/restormer_arch.py
+_RESTORMER = "https://github.com/swz30/Restormer/releases/download/v1.0"
+RESTORMER_FILES = {
+    "motion_deblurring.pth": "194e38fb5b607c9dc5a5b3e08e65b2e79ee2bf0ef5048e0612f6b2ff2f79da31",
+    "single_image_defocus_deblurring.pth": (
+        "7dce451f33f8f5e0faf7c4e3996e5dcc1bd425ecd1ada99b0f9750e490fd4c9e"
+    ),
+    "real_denoising.pth": "4cae18bed8a291b9a5deeeab48756bbe6f61fcf7f31a4cca0969b24608601387",
+}
+
+
 def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -91,6 +103,21 @@ def fetch_siglip2(models_dir: Path) -> None:
             if sha256_of(part) != digest:
                 part.unlink()
                 raise SystemExit(f"siglip2-base-patch16-256/{name}: хэш не совпал с закреплённым")
+            part.replace(path)
+
+
+def fetch_restormer(models_dir: Path) -> None:
+    target = models_dir / "restormer"
+    target.mkdir(parents=True, exist_ok=True)
+    for name, digest in RESTORMER_FILES.items():
+        path = target / name
+        if not path.is_file() or sha256_of(path) != digest:
+            print(f"скачиваю restormer/{name}")
+            part = path.with_name(name + ".part")
+            urllib.request.urlretrieve(f"{_RESTORMER}/{name}", part)
+            if sha256_of(part) != digest:
+                part.unlink()
+                raise SystemExit(f"restormer/{name}: хэш не совпал с закреплённым")
             part.replace(path)
 
 
@@ -184,6 +211,7 @@ def main() -> None:
         print(f"{target}  {target.stat().st_size / 2**20:.1f} МБ  sha256 {expected[:16]}…")
     fetch_dinov2(args.models_dir)
     fetch_siglip2(args.models_dir)
+    fetch_restormer(args.models_dir)
 
     info = run(
         vpy,

@@ -5,6 +5,7 @@ import {
   syncView, zoomAround,
 } from './core.js';
 import { atlasReturn, escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { RestoreTool } from './restore-ui.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -153,7 +154,12 @@ export class Stage {
       this.el.classList.remove('dragging');
       if (!dragged && e.type === 'pointerup') {
         const r = this.el.getBoundingClientRect();
-        this.toggleZoom(e.clientX - r.left, e.clientY - r.top);
+        const px = e.clientX - r.left;
+        const py = e.clientY - r.top;
+        // щелчок — сначала тому, кто попросил (выбор области исправления), иначе масштаб
+        const ix = (px - this.view.x) / this.view.s;
+        const iy = (py - this.view.y) / this.view.s;
+        if (!this.onClick?.(ix, iy, e)) this.toggleZoom(px, py);
       }
       start = null;
     };
@@ -162,6 +168,7 @@ export class Stage {
     this.el.addEventListener('wheel', (e) => {
       if (!this.view) return;
       e.preventDefault();
+      if (this.onWheel?.(e)) return; // колесо с Alt — размер области исправления
       const r = this.el.getBoundingClientRect();
       const k = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
       this.setView(zoomAround(this.view, this.view.s * k, e.clientX - r.left, e.clientY - r.top), true);
@@ -370,6 +377,8 @@ function panelHtml(p, d, st) {
     return parts.join('');
   }
   if (d.verdict) parts.push(verdictHtml(d.verdict));
+  // исправление — сразу за находками: что не так и чем помочь (restore-ui.js)
+  parts.push('<section class="restore-tool" data-restore></section>');
   if (d.exposure) parts.push(exposureHtml(d.exposure, d.verdict?.mainSubject ?? null));
   if (d.main) {
     const m = d.main;
@@ -470,7 +479,13 @@ export class LoupeView {
     this.film = Object.assign(document.createElement('div'), { className: 'filmstrip' });
     box.append(stageEl, this.panel, this.film);
     root.append(box);
+    this.restore = new RestoreTool(this);
+    this.stage.onClick = (ix, iy) => this.restore.onStageClick(ix, iy);
+    this.stage.onWheel = (e) => this.restore.onStageWheel(e);
     this.panel.addEventListener('click', (e) => this.onPanelClick(e));
+    this.panel.addEventListener('input', (e) => this.restore.onPanelInput(e));
+    this.keyup = (e) => this.restore.onKeyUp(e);
+    window.addEventListener('keyup', this.keyup);
     this.film.addEventListener('click', (e) => {
       const b = e.target.closest('button[data-path]');
       if (b) this.show(b.dataset.path);
@@ -482,6 +497,8 @@ export class LoupeView {
 
   destroy() {
     this.unsubscribe();
+    window.removeEventListener('keyup', this.keyup);
+    this.restore.destroy();
     this.stage.destroy();
   }
 
@@ -531,7 +548,10 @@ export class LoupeView {
     this.st.anchor = path;
     this.st.selection = new Set([path]);
     if (location.hash !== routes.photo(this.st.id, path)) history.replaceState(null, '', routes.photo(this.st.id, path));
-    if (changed || this.stage.photo?.id !== p.id) this.stage.setPhoto(p, { keepView: true });
+    if (changed || this.stage.photo?.id !== p.id) {
+      this.stage.setPhoto(p, { keepView: true });
+      this.restore?.setPhoto();
+    }
     this.lastIndex = this.index();
     this.details = null;
     this.refresh();
@@ -540,6 +560,7 @@ export class LoupeView {
       if (token !== this.token) return;
       this.details = d;
       this.refresh();
+      this.restore.setDetails(d);
     }).catch(reportError);
     const order = this.st.order();
     const i = this.index();
@@ -559,6 +580,7 @@ export class LoupeView {
     const i = this.index();
     this.position.textContent = i >= 0 ? `${i + 1} из ${order.length}` : 'вне фильтра';
     this.panel.innerHTML = panelHtml(p, this.details ? { ...this.details, flag: p.flag, rating: p.rating } : null, this.st);
+    this.restore?.mount(this.panel);
     this.drawLayers();
     this.renderFilm(p);
   }
@@ -591,6 +613,7 @@ export class LoupeView {
   }
 
   async onPanelClick(e) {
+    if (this.restore.onPanelClick(e)) return;
     const b = e.target.closest('button');
     if (!b) return;
     const p = this.st.byPath.get(this.path);
@@ -622,6 +645,7 @@ export class LoupeView {
   }
 
   async onKey(e) {
+    if (this.restore.onKey(e)) return; // Enter, [ ], \, Esc — инструменту исправления, если он занят
     const a = keyAction(e);
     if (!a) return;
     e.preventDefault();

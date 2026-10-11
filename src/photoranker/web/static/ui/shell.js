@@ -154,7 +154,7 @@ export const events = (() => {
     start() {
       if (source || typeof EventSource === 'undefined') return;
       source = new EventSource('/api/v1/events');
-      for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset', 'atlas']) {
+      for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset', 'atlas', 'restore']) {
         source.addEventListener(type, (e) => {
           let data = null;
           try { data = JSON.parse(e.data); } catch { data = null; }

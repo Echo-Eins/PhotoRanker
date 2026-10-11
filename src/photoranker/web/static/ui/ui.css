@@ -647,3 +647,34 @@ table.devices tr.revoked td { color: var(--faint); }
 .rel-kind i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
 .rel-resize { position: absolute; left: 0; top: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, var(--muted) 0 2px, transparent 2px 5px, var(--muted) 5px 6px, transparent 6px); opacity: .6; z-index: 1; }
 @media (max-width: 760px) { .atlas-rel, .atlas-rel[data-size] { left: 8px; top: 8px; right: 8px; bottom: 8px; width: auto; height: auto; } }
+
+/* исправление резкости (restore-ui.js): раздел панели и слой над снимком */
+.restore-tool .rx-modes { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.restore-tool .rx-modes button { font-size: 12px; }
+.restore-tool .rx-tip { font-size: 10px; color: var(--pick); margin-left: 2px; }
+.restore-tool .rx-areas { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.restore-tool .rx-areas .btn { font-size: 12px; padding: 2px 8px; }
+.restore-tool .rx-areas .btn.on { border-color: var(--accent); color: var(--accent); }
+.restore-tool label.rx-size, .restore-tool label.rx-strength { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin: 6px 0; }
+.restore-tool output { font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; color: var(--text); }
+.restore-tool .rx-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+.restore-tool .rx-progress { position: relative; height: 18px; border-radius: 4px; background: var(--surface-3); overflow: hidden; margin: 6px 0; }
+.restore-tool .rx-progress i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); opacity: .55; transition: width .2s; }
+.restore-tool .rx-progress span { position: relative; padding-left: 6px; font-size: 12px; line-height: 18px; }
+.restore-tool .rx-saved { font-size: 12px; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* рамка — outline, а не border: итог внутри рамки должен лечь точно на пиксели снимка */
+.canvas .rx-box { position: absolute; outline: 2px dashed var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .25); cursor: move; z-index: 3; }
+.canvas .rx-box[hidden] { display: none; }
+.canvas .rx-box.picking { outline-style: dotted; }
+.canvas .rx-box.busy { outline-style: solid; animation: rx-pulse 1.2s ease-in-out infinite; }
+.canvas .rx-box.done { outline: 1px solid rgba(255, 255, 255, .7); box-shadow: none; cursor: default; }
+@keyframes rx-pulse { 50% { outline-color: rgba(90, 169, 255, .35); } }
+.canvas img.rx-after { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.canvas img.rx-after[hidden] { display: none; }
+.canvas .rx-split { position: absolute; top: 0; bottom: 0; width: 24px; margin-left: -12px; cursor: ew-resize; touch-action: none; }
+.canvas .rx-split[hidden] { display: none; }
+.canvas .rx-split i { position: absolute; left: 11px; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 4px rgba(0, 0, 0, .8); }
+.canvas .rx-split i::after { content: "⇆"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; background: #fff; color: #111; font-size: 13px; line-height: 22px; text-align: center; }
+.canvas .rx-label { position: absolute; left: 4px; top: -22px; font-size: 12px; padding: 1px 6px; border-radius: 4px; background: rgba(11, 13, 18, .85); color: var(--text); white-space: nowrap; pointer-events: none; }
+.canvas .rx-label:empty { display: none; }
+.stage.rx-picking { cursor: crosshair; }

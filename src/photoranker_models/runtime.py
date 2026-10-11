@@ -1,4 +1,5 @@
-"""ONNX Runtime в процессе моделей: выбор исполнителя, сессии, модели YOLO26 и DINOv2.
+"""ONNX Runtime в процессе моделей: выбор исполнителя, сессии, модели YOLO26, DINOv2, SigLIP 2
+и Restormer (восстановление резкости).
 
 Файлы моделей собирает tools/export_onnx.py: вход — RGB uint8 NHWC с переменными размерами,
 перевод в float и нормировка — внутри графа. Имя файла — <модель>-<точность>.onnx; fp16
@@ -16,7 +17,7 @@ import hashlib
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 import numpy.typing as npt
@@ -84,9 +85,12 @@ def resolve_device(requested: str) -> Device:
     return Device(kind, int(index or 0))
 
 
-def session(path: Path, device: Device, *, cpu_threads: int = 0) -> Any:
+def session(
+    path: Path, device: Device, *, cpu_threads: int = 0, cuda: dict[str, str] | None = None
+) -> Any:
     """Сессия на устройстве. Если исполнитель видеокарты не поднялся (нет библиотек CUDA,
-    драйвер старый), ONNX Runtime сам перешёл бы на процессор — это ошибка."""
+    драйвер старый), ONNX Runtime сам перешёл бы на процессор — это ошибка. cuda — свои
+    параметры исполнителя CUDA поверх общих."""
     ort = _ort()
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -99,12 +103,13 @@ def session(path: Path, device: Device, *, cpu_threads: int = 0) -> Any:
             ort.preload_dlls()
         # HEURISTIC: перебор алгоритмов свёрток (EXHAUSTIVE) повторялся на каждой новой форме
         # входа, а DEFAULT втрое медленнее (замер Ф0, docs/F0.md, раздел д).
-        cuda = {
+        cuda_options = {
             "device_id": device.index,
             "cudnn_conv_algo_search": "HEURISTIC",
             "arena_extend_strategy": "kSameAsRequested",
+            **(cuda or {}),
         }
-        providers = [("CUDAExecutionProvider", cuda), "CPUExecutionProvider"]
+        providers = [("CUDAExecutionProvider", cuda_options), "CPUExecutionProvider"]
     elif device.kind == "dml":
         providers = [("DmlExecutionProvider", {"device_id": device.index}), "CPUExecutionProvider"]
     else:
@@ -142,10 +147,14 @@ def is_oom(exc: BaseException) -> bool:
 
 
 class OnnxModel:
+    CUDA: ClassVar[dict[str, str] | None] = None  # свои параметры исполнителя CUDA у вида модели
+
     def __init__(self, options: dict[str, Any]) -> None:
         self.dev = resolve_device(str(options.get("device", "auto")))
         self.path = model_file(Path(options["weights"]), self.dev, bool(options.get("half", True)))
-        self.session = session(self.path, self.dev, cpu_threads=int(options.get("cpu_threads", 0)))
+        self.session = session(
+            self.path, self.dev, cpu_threads=int(options.get("cpu_threads", 0)), cuda=self.CUDA
+        )
         self.meta: dict[str, str] = dict(self.session.get_modelmeta().custom_metadata_map)
         self.model_id = f"{self.path.name}@{sha256_of(self.path)[:16]}"
         self.device = self.dev.name
@@ -346,6 +355,32 @@ class SiglipModel(OnnxModel):
             (vectors,) = self.session.run(["image_embeds"], {self.input: batch})
             out.append(vectors[:n])
         return np.concatenate(out).astype(np.float32)
+
+
+class RestoreModel(OnnxModel):
+    """Restormer (tools/restormer_arch.py): плитки RGB uint8 (N, S, S, 3) одного размера, сторона
+    кратна 8 → восстановленные плитки того же размера. Размер плитки у вызывающего постоянный:
+    свёртки подбираются один раз (EXHAUSTIVE — плитка всегда та же, перебор окупается), TF32
+    выключен — с ним модель шума расходится с fp32 до 43 уровней (docs/RESTORE.md)."""
+
+    CUDA: ClassVar[dict[str, str] | None] = {
+        "cudnn_conv_algo_search": "EXHAUSTIVE",
+        "use_tf32": "0",
+    }
+
+    def __init__(self, options: dict[str, Any]) -> None:
+        super().__init__(options)
+        self.names: dict[int, str] = {}
+        self.calls: list[int] = []
+
+    def restore(self, tiles: list[np.ndarray], options: dict[str, Any]) -> np.ndarray:
+        # массивы протокола — пачки (N, S, S, 3) или отдельные плитки (S, S, 3)
+        batch = np.ascontiguousarray(np.concatenate([t if t.ndim == 4 else t[None] for t in tiles]))
+        if batch.ndim != 4 or batch.shape[3] != 3 or batch.shape[1] % 8 or batch.shape[2] % 8:
+            raise ValueError(f"плитки — (N, H, W, 3) со сторонами, кратными 8, а не {batch.shape}")
+        self.calls.append(len(batch))
+        out: np.ndarray = self.session.run(self.outputs, {self.input: batch})[0]
+        return out
 
 
 def onnxruntime_info() -> dict[str, Any]:

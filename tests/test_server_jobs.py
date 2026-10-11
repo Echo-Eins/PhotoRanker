@@ -143,3 +143,114 @@ def test_unknown_kind_fails_cleanly(db: Database) -> None:
     runner = JobRunner(db, {}).start()
     wait_for(lambda: state(db, job.id) is JobState.FAILED)
     runner.stop()
+
+
+@pytest.mark.slow
+def test_server_killed_mid_analysis_resumes_without_recomputing(tmp_path: Path) -> None:
+    """Приёмка Ф1: процесс сервера убит SIGKILL посреди анализа (с рабочими процессами) →
+    новый запуск → задание доделано, а сохранённое до убийства не пересчитано."""
+    import os
+    import signal
+    import socket
+    import subprocess
+    import sys
+
+    import cv2
+    import httpx
+    import numpy as np
+
+    from photoranker.ingest import ingest_directory
+    from photoranker.storage.catalog import Catalog
+    from tests.conftest import real_rgb, write_jpeg
+
+    rng = np.random.default_rng(7)
+    base = cv2.resize(real_rgb("astronaut"), (3000, 2000), interpolation=cv2.INTER_CUBIC)
+    for i in range(24):  # 6 Мп: карта резкости — доли секунды на кадр
+        noise = rng.integers(0, 6, base.shape, dtype=np.uint8)
+        write_jpeg(tmp_path / "shoot" / f"{i:02}.jpg", cv2.add(base, noise))
+    library = tmp_path / "data" / "library.db"
+    library.parent.mkdir()
+    with Catalog(library) as catalog:
+        shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    command = [
+        sys.executable, "-m", "photoranker.cli", "--library", str(library), "serve",
+        "--port", str(port), "--no-browser", "--no-models", "--workers", "1",
+    ]  # fmt: skip
+
+    def launch() -> subprocess.Popen[bytes]:
+        proc = subprocess.Popen(
+            command,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,  # своя группа: убить вместе с рабочими процессами
+        )
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                if httpx.get(f"{url}/api/v1/health", timeout=1).status_code == 200:
+                    return proc
+            except httpx.TransportError:
+                pass
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+
+    def job_state(job_id: int) -> dict[str, Any]:
+        r = httpx.get(f"{url}/api/v1/jobs/{job_id}", timeout=5)
+        return dict(r.json()["job"])
+
+    proc = launch()
+    try:
+        r = httpx.post(
+            f"{url}/api/v1/shoots/{shoot.id}/analyze",
+            json={},
+            headers={"X-PhotoRanker": "1"},
+            timeout=5,
+        )
+        job_id = r.json()["job"]["id"]
+        deadline = time.monotonic() + 120
+        while job_state(job_id)["done"] < 8:
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+        os.killpg(proc.pid, signal.SIGKILL)  # как обесточили: ни одного обработчика
+        proc.wait(10)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+    with Catalog(library) as catalog:
+        before = {
+            (r["scope"], r["role"]): r["created_at"]
+            for r in catalog.fetch("SELECT scope, role, created_at FROM artifacts")
+        }
+        killed = catalog.fetch_one("SELECT state FROM jobs WHERE id = ?", (job_id,))
+    assert killed is not None and killed["state"] == "running"  # остался «идущим»
+    assert len(before) >= 8  # сохранено не реже раза в секунду
+
+    proc = launch()  # при старте «идущее» возвращается в очередь и доделывается
+    try:
+        deadline = time.monotonic() + 300
+        while (state := job_state(job_id))["state"] in ("queued", "running"):
+            assert time.monotonic() < deadline
+            time.sleep(0.2)
+        assert state["state"] == "done", state
+        result = state["result"]
+    finally:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(30)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+    with Catalog(library) as catalog:
+        after = {
+            (r["scope"], r["role"]): r["created_at"]
+            for r in catalog.fetch("SELECT scope, role, created_at FROM artifacts")
+        }
+        sharpness = catalog.fetch(
+            "SELECT count(*) FROM artifacts WHERE role = 'sharpness_map' AND status = 'ok'"
+        )[0][0]
+    assert sharpness == 24  # все кадры посчитаны
+    assert {k: after[k] for k in before} == before  # сохранённое до убийства не тронуто
+    assert result["cached"] == len(before) and result["failed"] == 0

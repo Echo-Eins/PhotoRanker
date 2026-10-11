@@ -237,6 +237,9 @@ class Runner:
         self.memory_limit = memory_limit
         self.task_timeout_s = task_timeout_s
         self.flush_every = 16  # результатов кадров на одну транзакцию записи
+        # …но не реже раза в секунду: убитый посреди анализа процесс теряет не больше
+        # секунды работы — остальное при следующем запуске берётся из каталога
+        self.flush_interval_s = 1.0
         self._executor: ModelExecutor | None = None
 
     def close(self) -> None:
@@ -383,12 +386,16 @@ class Runner:
             return
         cpu_tasks, gpu_tasks = self._split(tasks)
         pending: list[TaskResult] = []
+        flushed = time.monotonic()
 
         def collect(result: TaskResult) -> None:
+            nonlocal flushed
             pending.append(result)
-            if len(pending) >= self.flush_every:
+            now = time.monotonic()
+            if len(pending) >= self.flush_every or now - flushed >= self.flush_interval_s:
                 self._store(pending, report)
                 pending.clear()
+                flushed = now
             tick(result)
 
         model_results: queue.Queue[tuple[str, object]] = queue.Queue()

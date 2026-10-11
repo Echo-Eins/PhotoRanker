@@ -6,13 +6,13 @@ import cv2
 import numpy as np
 import pytest
 
-from photoranker.domain.geometry import Box, Rescale, Size
+from photoranker.domain.geometry import Rescale, Size
 from photoranker.domain.photo import Orientation
 from photoranker.domain.subjects import SubjectCategory
 from photoranker.imaging.decode import load_rgb, load_working, resize_area
 from photoranker.imaging.exif import read_header
 from photoranker.pipeline.models import RawPrediction
-from photoranker.stages.detection import category_of, rasterize_mask, to_detections
+from photoranker.stages.detection import category_of, to_detections
 from tests.conftest import real_rgb, write_jpeg
 
 
@@ -25,21 +25,6 @@ def test_categories() -> None:
     assert category_of("cup") is SubjectCategory.OBJECT
 
 
-def test_mask_rasterization_matches_polygon_area() -> None:
-    """Площадь растеризованной маски — площадь многоугольника (формула Гаусса) с точностью
-    до клеток сетки."""
-    polygon = np.array([[120, 80], [380, 100], [420, 330], [200, 390], [90, 250]], np.float32)
-    x, y = polygon[:, 0].astype(float), polygon[:, 1].astype(float)
-    area = 0.5 * abs(np.dot(x, np.roll(y, 1)) - np.dot(y, np.roll(x, 1)))
-    box = Box(90, 80, 420, 390)
-    mask = rasterize_mask(polygon, box, 64)
-    assert mask is not None and max(mask.grid.shape) == 64
-    assert mask.area == pytest.approx(area, rel=0.03)
-    assert mask.contains_xy(np.array([250.0]), np.array([230.0]))[0]  # центр внутри
-    assert not mask.contains_xy(np.array([95.0]), np.array([85.0]))[0]  # угол рамки снаружи
-    assert rasterize_mask(polygon[:2], box, 64) is None  # не многоугольник
-
-
 def test_to_detections_maps_to_canonical_frame() -> None:
     working, canonical = Size(640, 427), Size(6000, 4000)
     to_canonical = Rescale(working, canonical)
@@ -49,11 +34,7 @@ def test_to_detections_maps_to_canonical_frame() -> None:
         ),
         scores=np.array([0.5, 0.9, 1.2], np.float32),  # 1,2 — за пределами [0, 1]
         classes=np.array([0, 16, 41], np.int32),
-        polygons=(
-            np.array([[64, 42.7], [320, 42.7], [320, 213.5], [64, 213.5]], np.float32),
-            np.zeros((0, 2), np.float32),
-            np.zeros((0, 2), np.float32),
-        ),
+        masks=(np.ones((21, 32), bool), None, np.zeros((8, 8), bool)),  # пустая сетка — без маски
         keypoints=np.zeros((0, 0, 3), np.float32),
     )
     d = to_detections(
@@ -61,7 +42,6 @@ def test_to_detections_maps_to_canonical_frame() -> None:
         {0: "person", 16: "dog", 41: "cup"},
         to_canonical,
         canonical,
-        mask_grid=32,
         model_id="m@1",
     )
     assert d.model == "m@1"
@@ -73,7 +53,9 @@ def test_to_detections_maps_to_canonical_frame() -> None:
         (5625, 3747.07, 6000, 4000), abs=0.1
     )  # обрезано кадром
     assert person.box.x0 == pytest.approx(600) and person.box.y1 == pytest.approx(2000, abs=1)
-    assert person.mask is not None and person.mask.grid.mean() > 0.9 and dog.mask is None
+    assert person.mask is not None and person.mask.grid.shape == (21, 32)
+    assert person.mask.box == person.box  # сетка натянута на рамку в кадре
+    assert dog.mask is None and cup.mask is None
 
 
 @pytest.mark.parametrize("orientation", [1, 6, 8])

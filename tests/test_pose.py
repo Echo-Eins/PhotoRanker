@@ -35,7 +35,7 @@ def raw_poses(
         boxes=np.array(boxes, np.float32).reshape(n, 4),
         scores=np.array(scores, np.float32),
         classes=np.zeros(n, np.int32),
-        polygons=tuple(np.zeros((0, 2), np.float32) for _ in range(n)),
+        masks=(None,) * n,
         keypoints=keypoints.astype(np.float32),
     )
 
@@ -92,7 +92,7 @@ class RecordingModel:
 
 def test_predict_scales_feeds_each_scale_its_own_input() -> None:
     """Каждый масштаб получает копию, вписанную в него (уменьшение — наше, по площади);
-    кадр меньше масштаба не увеличивается — это делает ultralytics."""
+    кадр меньше масштаба здесь не увеличивается — это делает подготовка входа процесса моделей."""
     model = RecordingModel()
     ctxs = [FakeCtx(Size(6000, 4000)), FakeCtx(Size(500, 300))]
     out = predict_scales(model, ctxs, (640, 1280), conf=0.3, iou=0.6, max_det=5)  # type: ignore[arg-type]
@@ -100,7 +100,9 @@ def test_predict_scales_feeds_each_scale_its_own_input() -> None:
         (640, [(427, 640, 3), (300, 500, 3)]),
         (1280, [(853, 1280, 3), (300, 500, 3)]),
     ]
-    assert all(c[2] == {"conf": 0.3, "iou": 0.6, "max_det": 5} for c in model.calls)
+    assert all(
+        c[2] == {"conf": 0.3, "iou": 0.6, "max_det": 5, "mask_grid": 64} for c in model.calls
+    )
     big, small = out
     assert big[640][1] == Rescale(Size(640, 427), Size(6000, 4000))
     assert big[1280][1] == Rescale(Size(1280, 853), Size(6000, 4000))

@@ -70,7 +70,9 @@ def test_worker_hello_load_predict(worker: ModelWorker) -> None:
     assert len(raws) == 2
     h, w = images[0].shape[:2]
     np.testing.assert_allclose(raws[0].boxes, [[w / 4, h / 4, 3 * w / 4, 3 * h / 4]])
-    assert raws[0].polygons[0].shape == (4, 2) and raws[0].keypoints.shape == (1, 17, 3)
+    mask = raws[0].masks[0]
+    assert mask is not None and mask.shape == (64, 64) and 0.45 < mask.mean() < 0.55  # ромб
+    assert raws[0].keypoints.shape == (1, 17, 3)
 
 
 def test_worker_errors_do_not_break_the_channel(worker: ModelWorker) -> None:
@@ -102,6 +104,6 @@ def test_missing_python_or_weights(tmp_path: Path) -> None:
     with pytest.raises(ModelsUnavailableError):
         ModelWorker(ModelRuntime(python=tmp_path / "nope" / "python")).hello()
     w = ModelWorker(ModelRuntime(python=Path(sys.executable), models_dir=tmp_path))
-    with pytest.raises(ModelsUnavailableError, match="нет весов"):
-        w.load(ModelSpec("ultralytics", "yolo26m-seg.pt", "segment"))
+    with pytest.raises(ModelsUnavailableError, match="нет модели"):
+        w.load(ModelSpec("yolo", "yolo26m-seg", "segment"))
     w.close()

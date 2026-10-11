@@ -9,12 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
-from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, missing
+from photoranker.assets import DETECTION_ASSETS, EMBED_ASSETS, FACE_ASSETS, missing
 from photoranker.pipeline.defaults import default_pipeline
-from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.stages.detection import YoloDetectionStage
-from photoranker.stages.pose import YoloPoseStage
 
 
 @dataclass(frozen=True)
@@ -28,7 +26,6 @@ def analysis_setup(
     *,
     sharpness_mp: float | None = DEFAULT_MAX_MEGAPIXELS,
     models_dir: Path | None = None,
-    model_python: Path | None = None,
     device: str = "auto",
     no_models: bool = False,
 ) -> AnalysisSetup:
@@ -43,27 +40,25 @@ def analysis_setup(
         )
     runtime = None
     if not no_models:
-        python = model_python or default_model_python()
-        weights = [YoloDetectionStage().weights, YoloPoseStage().weights]
-        absent_weights = [w for w in weights if not (models_dir / w).is_file()]
-        if python is None:
+        absent_models = missing(DETECTION_ASSETS, models_dir)
+        if not _onnxruntime_present():
             warnings.append(
-                "среда моделей не найдена (.venv-models или $PHOTORANKER_MODEL_PYTHON): "
-                "детекция, поза, объекты и цели фокуса не считаются; настройка — docs/MODELS.md"
+                "нет onnxruntime: детекция, поза, объекты и цели фокуса не считаются; "
+                "установите photoranker[gpu], [directml] или [cpu] (docs/MODELS.md)"
             )
-        elif absent_weights:
+        elif absent_models:
+            names = ", ".join(a.name for a in absent_models)
             warnings.append(
-                f"нет весов {', '.join(absent_weights)} в {models_dir}: детекция, поза, объекты "
-                "и цели фокуса не считаются; скачать — python3.12 tools/models_env.py"
+                f"нет моделей {names} в {models_dir}: детекция, поза, объекты и цели фокуса "
+                "не считаются; установить — photoranker fetch-models"
             )
         else:
-            runtime = ModelRuntime(python=python, models_dir=models_dir, device=device)
+            runtime = ModelRuntime(models_dir=models_dir, device=device)
     embed_absent = missing(EMBED_ASSETS, models_dir)
     if runtime is not None and not absent and embed_absent:
         warnings.append(
-            f"нет эмбеддера кадров в {models_dir} ({embed_absent[0].name.split('/')[0]}): серии "
-            "по сходству не строятся, кадры группируются по паузам; скачать — "
-            "photoranker fetch-models"
+            f"нет эмбеддера кадров {embed_absent[0].name} в {models_dir}: серии по сходству не "
+            "строятся, кадры группируются по паузам; установить — photoranker fetch-models"
         )
     pipeline = default_pipeline(
         sharpness_max_megapixels=sharpness_mp,
@@ -72,3 +67,9 @@ def analysis_setup(
         embeddings=not embed_absent,
     )
     return AnalysisSetup(pipeline, runtime, tuple(warnings))
+
+
+def _onnxruntime_present() -> bool:
+    from importlib.util import find_spec
+
+    return find_spec("onnxruntime") is not None

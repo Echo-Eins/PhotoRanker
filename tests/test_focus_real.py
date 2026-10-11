@@ -7,28 +7,23 @@ from pathlib import Path
 import cv2
 import pytest
 
-from photoranker.assets import FACE_ASSETS, missing
+from photoranker.assets import DETECTION_ASSETS, FACE_ASSETS
 from photoranker.domain.sharpness import FocusReport, TargetSharpness
 from photoranker.domain.subjects import TargetLevel
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.defaults import default_pipeline
-from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.models import ModelRuntime
 from photoranker.pipeline.roles import FOCUS
 from photoranker.pipeline.runner import Runner
-from photoranker.stages.detection import YoloDetectionStage
-from photoranker.stages.pose import YoloPoseStage
 from photoranker.storage.catalog import Catalog, photo_scope
 from photoranker.storage.codec import decode
+from tests.conftest import models_ready
 
-PYTHON = default_model_python()
-WEIGHTS = [default_models_dir() / s.weights for s in (YoloDetectionStage(), YoloPoseStage())]
 pytestmark = [
     pytest.mark.slow,
     pytest.mark.skipif(
-        PYTHON is None
-        or not all(w.exists() for w in WEIGHTS)
-        or bool(missing(FACE_ASSETS, default_models_dir())),
-        reason="нет среды моделей, весов YOLO или файлов моделей лиц",
+        not models_ready(*DETECTION_ASSETS, *FACE_ASSETS),
+        reason="нет onnxruntime, моделей YOLO26 или моделей лиц (fetch-models)",
     ),
 ]
 DATA = Path(__file__).parent / "data" / "faces"
@@ -51,12 +46,11 @@ def reports(tmp_path_factory: pytest.TempPathFactory) -> dict[str, FocusReport]:
     cv2.imwrite(str(shoot / "closed_eyes_soft.png"), img)  # без потерь: сравнение честное
     sharp = cv2.imread(str(DATA / "closed_eyes.jpg"))
     cv2.imwrite(str(shoot / "closed_eyes_sharp.png"), sharp)
-    assert PYTHON is not None
     pipeline = default_pipeline()
     out = {}
     with Catalog(root / "lib.db") as catalog:
         s, _ = ingest_directory(catalog, shoot, "s")
-        report = Runner(catalog, pipeline, workers=2, models=ModelRuntime(python=PYTHON)).run(s)
+        report = Runner(catalog, pipeline, workers=2, models=ModelRuntime()).run(s)
         assert report.failed == 0, report.failures
         for loc, rec in catalog.shoot_photos(s.id):
             a = catalog.artifact(photo_scope(rec.id), "focus", pipeline.fingerprint(FOCUS))

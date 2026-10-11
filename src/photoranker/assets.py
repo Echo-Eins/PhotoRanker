@@ -1,9 +1,14 @@
-"""Файлы моделей, которые приложение исполняет само — на CPU, через OpenCV DNN.
+"""Файлы моделей: закреплённые версии и их установка.
 
-Сеть нужна один раз, чтобы их скачать (`photoranker fetch-models`); при анализе файлы
-берутся из каталога моделей (~/.cache/photoranker/models или $PHOTORANKER_MODELS_DIR) и
-сверяются с закреплённым хэшем: другая версия файла — другие пред- и постобработка, и
-такой файл не используется.
+Модели лиц и поз животных исполняет OpenCV DNN на процессоре; детекцию, позу людей и
+эмбеддинг кадров — ONNX Runtime в процессе моделей. Сеть нужна один раз, чтобы получить
+файлы (`photoranker fetch-models`); при анализе они берутся из каталога моделей
+(~/.cache/photoranker/models или $PHOTORANKER_MODELS_DIR) и сверяются с закреплённым
+хэшем: другая версия файла — другие пред- и постобработка, и такой файл не используется.
+
+Модели ONNX собирает из исходных весов tools/export_onnx.py — воспроизводимо, бит в бит,
+поэтому хэш закреплён за самим файлом сборки. Пока у проекта нет места публикации
+(релиза), url у них пуст и они ставятся из каталога сборки: `fetch-models --from КАТАЛОГ`.
 
 Архив (.task MediaPipe — это zip) распаковывается рядом, в папку с именем архива без
 расширения; распакованное сверяется с контрольной суммой из архива.
@@ -11,6 +16,7 @@
 
 import hashlib
 import os
+import shutil
 import urllib.request
 import zipfile
 import zlib
@@ -22,7 +28,7 @@ from pathlib import Path
 @dataclass(frozen=True, slots=True)
 class Asset:
     name: str  # файл в каталоге моделей
-    url: str  # закреплённая версия
+    url: str | None  # закреплённая версия; None — только из каталога сборки (fetch --from)
     sha256: str
     license: str
     source: str
@@ -82,31 +88,38 @@ RTMPOSE_AP10K = Asset(
 )
 ANIMAL_ASSETS: tuple[Asset, ...] = (RTMPOSE_AP10K,)
 
-# Эмбеддер кадров для серий — DINOv2 ViT-B/14 (Meta, Apache-2.0); исполняется в процессе
-# моделей (transformers), здесь — только закреплённые файлы. Папка — веса EmbeddingStage.
-# Базовая, а не малая (ViT-S/14, 88 МБ): на bench/series среднее Pairwise F1 0,83 против
-# 0,79, и порог держится на плато 0,725–0,775, а у малой — острый пик (замер 2026-10-07).
-DINOV2_DIR = "dinov2-base"
-_DINOV2_REV = (
-    "https://huggingface.co/facebook/dinov2-base/resolve/f9e44c814b77203eaa57a6bdbbd535f21ede1415"
+# Модели процесса моделей (ONNX Runtime), собраны tools/export_onnx.py. YOLO26 — fp16 для
+# видеокарты и fp32 для процессора; DINOv2 — fp32 везде (на видеокарте fp32 не медленнее
+# прежнего fp16 torch: 11,6 мс против 12,9, docs/F0.md). Эмбеддер — базовый, а не малый
+# (ViT-S/14): на bench/series среднее Pairwise F1 0,83 против 0,79, и порог держится на плато
+# 0,725–0,775, а у малой — острый пик (замер 2026-10-07).
+_YOLO = "Ultralytics YOLO26m ({}): сырая голова, вход RGB uint8; ONNX — tools/export_onnx.py"
+DINOV2 = "dinov2-base"
+_SEG, _POSE = "сегментация, классы COCO", "поза, 17 точек COCO"
+_PINS = (
+    ("yolo26m-seg-fp16.onnx", _SEG,
+     "6d924af42eb6638ffbbc9b301d7157b29a8b25e3884528c9c4e2637f37c9ca73"),
+    ("yolo26m-seg-fp32.onnx", _SEG,
+     "9c24baf6ec7d1d1f4f2d15661a7969bf65d9b940bcdfb67c66745ec3047145df"),
+    ("yolo26m-pose-fp16.onnx", _POSE,
+     "8c394b50ab5b88673252f9c89bcee23444a2d8e788cc843ff4ba3833dcbb14a6"),
+    ("yolo26m-pose-fp32.onnx", _POSE,
+     "2234b4cb197438baa6b3b5c220d4526e809e2d62311042f3cd586d7f6f3121a9"),
+)  # fmt: skip
+DETECTION_ASSETS: tuple[Asset, ...] = tuple(
+    Asset(name, None, digest, "AGPL-3.0", _YOLO.format(task)) for name, task, digest in _PINS
 )
-EMBED_ASSETS: tuple[Asset, ...] = tuple(
+EMBED_ASSETS: tuple[Asset, ...] = (
     Asset(
-        name=f"{DINOV2_DIR}/{file}",
-        url=f"{_DINOV2_REV}/{file}",
-        sha256=digest,
+        name=f"{DINOV2}-fp32.onnx",
+        url=None,
+        sha256="25c2170526105da78c032941c4d1d6b537554e7081cc5ac93a753de04e48b048",
         license="Apache-2.0",
-        source="DINOv2 ViT-B/14 (Meta AI): эмбеддинги кадров для серий",
-    )
-    for file, digest in (
-        ("config.json", "f7ff4cfa73d2f70647dbf6950541ad25d73082d54c2e7e9bded160c7656b2a70"),
-        (
-            "preprocessor_config.json",
-            "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
-        ),
-        ("model.safetensors", "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841"),
-    )
+        source="DINOv2 ViT-B/14 (Meta AI): эмбеддинги кадров для серий; ONNX — export_onnx.py",
+    ),
 )
+MODEL_ASSETS: tuple[Asset, ...] = (*DETECTION_ASSETS, *EMBED_ASSETS)
+ALL_ASSETS: tuple[Asset, ...] = (*FACE_ASSETS, *ANIMAL_ASSETS, *MODEL_ASSETS)
 
 
 class AssetError(RuntimeError):
@@ -157,24 +170,41 @@ def fetch(
     models_dir: Path,
     *,
     force: bool = False,
+    source: Path | None = None,
     log: Callable[[str], None] = print,
     timeout: float = 120.0,
 ) -> None:
-    """Скачать недостающее (или всё при force), сверить хэш, распаковать архивы."""
+    """Получить недостающее (или всё при force) — скопировать из каталога source, если там
+    есть файл, иначе скачать, — сверить хэш, распаковать архивы. В каталоге моделей файл
+    появляется только целым и верным: запись идёт во временный .part рядом."""
     models_dir.mkdir(parents=True, exist_ok=True)
     for asset in assets:
         path = asset.path(models_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         if force or not path.is_file() or sha256_of(path) != asset.sha256:
-            log(f"скачиваю {asset.name} ({asset.license}) …")
             part = path.with_name(path.name + ".part")
-            request = urllib.request.Request(asset.url, headers={"User-Agent": "photoranker"})
-            with urllib.request.urlopen(request, timeout=timeout) as response, part.open("wb") as f:
-                while chunk := response.read(1 << 20):
-                    f.write(chunk)
+            local = source / asset.name if source is not None else None
+            if local is not None and local.is_file():
+                log(f"копирую {asset.name} ({asset.license}) из {source} …")
+                shutil.copyfile(local, part)
+            elif asset.url is not None:
+                log(f"скачиваю {asset.name} ({asset.license}) …")
+                request = urllib.request.Request(asset.url, headers={"User-Agent": "photoranker"})
+                with (
+                    urllib.request.urlopen(request, timeout=timeout) as response,
+                    part.open("wb") as f,
+                ):
+                    while chunk := response.read(1 << 20):
+                        f.write(chunk)
+            else:
+                raise AssetError(
+                    f"{asset.name}: места публикации нет — соберите модели "
+                    "(tools/export_onnx.py) и укажите каталог: photoranker fetch-models --from "
+                    "КАТАЛОГ"
+                )
             if sha256_of(part) != asset.sha256:
                 part.unlink()
-                raise AssetError(f"{asset.name}: скачанный файл не совпал с закреплённым хэшем")
+                raise AssetError(f"{asset.name}: файл не совпал с закреплённым хэшем")
             os.replace(part, path)
         if asset.members:
             with zipfile.ZipFile(path) as z:

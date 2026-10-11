@@ -58,11 +58,11 @@ class FakeDetectionStage(ModelStage[Detections]):
 
     def predict(self, model: LoadedModel, ctxs: Sequence[PhotoContext]) -> list[Detections]:
         working = [c.working(256) for c in ctxs]
-        raws = model.predict([w.rgb for w in working], imgsz=256, conf=0.25, iou=0.7, max_det=10)
+        raws = model.predict(
+            [w.rgb for w in working], imgsz=256, conf=0.25, iou=0.7, max_det=10, mask_grid=16
+        )
         return [
-            to_detections(
-                r, model.names, w.to_canonical, c.record.size, mask_grid=16, model_id=model.model_id
-            )
+            to_detections(r, model.names, w.to_canonical, c.record.size, model_id=model.model_id)
             for r, w, c in zip(raws, working, ctxs, strict=True)
         ]
 

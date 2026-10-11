@@ -46,7 +46,7 @@ from photoranker.domain.series import Embedding
 from photoranker.domain.subjects import Subjects
 from photoranker.eval.metrics import pairwise_scores
 from photoranker.ingest import ingest_directory
-from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import AnyStage, Pipeline
 from photoranker.pipeline.roles import EMBEDDING, SUBJECTS, Role
 from photoranker.pipeline.runner import Runner
@@ -332,10 +332,7 @@ class Analyzed:
 def analyze(shoots: Sequence[Shoot], pipeline: Pipeline) -> list[list[Analyzed]]:
     """Превью каждой съёмки — съёмка каталога бенчмарка; считается недостающее, результаты
     кадров — в порядке определения съёмки."""
-    python = default_model_python()
-    if python is None:
-        raise SystemExit("нет среды моделей (.venv-models или $PHOTORANKER_MODEL_PYTHON)")
-    runtime = ModelRuntime(python=python, models_dir=default_models_dir())
+    runtime = ModelRuntime(models_dir=default_models_dir())
     out = []
     with Catalog(bench_dir() / "bench.db") as catalog:
         for shoot in shoots:

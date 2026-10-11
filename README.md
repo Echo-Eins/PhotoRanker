@@ -13,23 +13,18 @@
 
 ```bash
 python3.14 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python -m pip install -e '.[dev,gpu]'   # gpu — NVIDIA; directml — Windows; cpu — без видеокарты
 ```
 
-Нейросети считаются в отдельном процессе со своей средой (torch можно взять из
-существующего venv, ничего не скачивая), см. [docs/MODELS.md](docs/MODELS.md):
+Нейросети (детекция и поза YOLO26, эмбеддер серий DINOv2) исполняет ONNX Runtime в
+отдельном процессе той же среды, модели лиц и поз животных — OpenCV; см.
+[docs/MODELS.md](docs/MODELS.md). Файлы моделей ставятся один раз — закреплённые версии со
+сверкой хэша. Модели лиц (YuNet, MediaPipe FaceMesh — около 4 МБ) и поз животных (RTMPose-m,
+51 МБ) скачиваются; модели ONNX (YOLO26 и DINOv2, около 600 МБ) пока берутся из каталога
+сборки `tools/export_onnx.py` — места публикации у проекта ещё нет:
 
 ```bash
-python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
-```
-
-Модели лиц и глаз (YuNet, MediaPipe FaceMesh — около 4 МБ), поза животных RTMPose-m на
-AP-10K (архив 51 МБ; обе приложение исполняет само, на CPU через OpenCV) и эмбеддер серий
-DINOv2 ViT-B/14 (330 МБ, для процесса моделей) скачиваются один раз — закреплённые версии
-со сверкой хэша:
-
-```bash
-.venv/bin/photoranker fetch-models
+.venv/bin/photoranker fetch-models --from КАТАЛОГ_СБОРКИ
 ```
 
 ## Интерфейс отбора
@@ -99,8 +94,9 @@ src/photoranker/
   labels/      разметка: формат, шаблон, проверка, согласие разметчиков
   eval/        метрики — общие для согласия людей и оценки системы
   web/         локальный веб-интерфейс: отбор и разметка (FastAPI + страницы без сборки)
-src/photoranker_models/   процесс моделей (Python 3.12, torch, ultralytics), без зависимостей от photoranker
-tools/models_env.py       настройка среды моделей и весов
+src/photoranker_models/   процесс моделей: ONNX Runtime, разбор выхода YOLO26; без зависимостей от photoranker
+tools/models_env.py       среда сборки моделей (torch, ultralytics, transformers — точные версии) и исходные веса
+tools/export_onnx.py      сборка моделей ONNX (воспроизводимая) и эталон для контрактного теста
 tools/series_bench.py     бенчмарк серий на размеченных съёмках с Wikimedia Commons
 bench/series/             определения этих съёмок: файлы, время, номера серий
   ingest.py    импорт съёмки

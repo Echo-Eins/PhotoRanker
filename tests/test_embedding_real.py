@@ -11,11 +11,11 @@ import numpy as np
 import pytest
 
 from photoranker.analysis.people import PeopleParams, align, frame_people
-from photoranker.assets import EMBED_ASSETS, FACE_ASSETS, missing
+from photoranker.assets import DETECTION_ASSETS, EMBED_ASSETS, FACE_ASSETS
 from photoranker.domain.series import Embedding, SeriesSet
 from photoranker.domain.subjects import Subjects
 from photoranker.ingest import ingest_directory
-from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.models import ModelRuntime
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS
 from photoranker.pipeline.runner import Runner
@@ -28,18 +28,13 @@ from photoranker.stages.series import SeriesStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
-from tests.conftest import real_rgb, write_jpeg
+from tests.conftest import models_ready, real_rgb, write_jpeg
 
 pytestmark = pytest.mark.slow
 
-PYTHON = default_model_python()
-MODELS = default_models_dir()
-YOLO = [MODELS / s.weights for s in (YoloDetectionStage(), YoloPoseStage())]
 needs_models = pytest.mark.skipif(
-    PYTHON is None
-    or bool(missing((*EMBED_ASSETS, *FACE_ASSETS), MODELS))
-    or not all(w.exists() for w in YOLO),
-    reason="нет среды моделей, весов YOLO или моделей лиц и эмбеддера (fetch-models)",
+    not models_ready(*DETECTION_ASSETS, *EMBED_ASSETS, *FACE_ASSETS),
+    reason="нет onnxruntime, моделей YOLO26, эмбеддера или моделей лиц (fetch-models)",
 )
 
 
@@ -55,12 +50,11 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
     write_jpeg(tmp_path / "shoot" / "1.jpg", shifted, taken=datetime(2026, 10, 7, 12, 0, 1))
     photo_factory("2.jpg", "coffee", taken=datetime(2026, 10, 7, 12, 0, 2))
     photo_factory("3.jpg", "chelsea", taken=datetime(2026, 10, 7, 12, 0, 3), orientation=6)
-    assert PYTHON is not None
     stages = (FaceStage(), YoloDetectionStage(), YoloPoseStage(), AnimalStage(), SubjectsStage())
     pipeline = Pipeline((*stages, EmbeddingStage(), SeriesStage()))
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
-        report = Runner(catalog, pipeline, workers=0, models=ModelRuntime(python=PYTHON)).run(shoot)
+        report = Runner(catalog, pipeline, workers=0, models=ModelRuntime()).run(shoot)
         assert report.failed == 0, report.failures
         names = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
         vec = {}
@@ -68,7 +62,7 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
             a = catalog.artifact(photo_scope(pid), "embedding", pipeline.fingerprint(EMBEDDING))
             assert a is not None and a.payload is not None
             e = decode(Embedding, a.payload)
-            assert e.model.startswith("dinov2-base@d73036b56966966d")
+            assert e.model == f"dinov2-base-fp32.onnx@{EMBED_ASSETS[0].sha256[:16]}"
             assert e.vector.shape == (768 * 9,)  # grid3: 9 клеток по 768
             vec[name] = e.vector
         # клетки нормированы, и сходство векторов — среднее сходство клеток

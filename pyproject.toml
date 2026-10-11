@@ -20,6 +20,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Исполнитель моделей — по устройству, ровно один из трёх (пакеты занимают одно имя
+# onnxruntime): gpu — NVIDIA (CUDA 13 и cuDNN ставятся пакетами nvidia-*, драйвер ≥ 580),
+# directml — любая видеокарта под Windows, cpu — без видеокарты.
+gpu = ["onnxruntime-gpu[cuda,cudnn]>=1.31"]
+directml = ["onnxruntime-directml>=1.24"]
+cpu = ["onnxruntime>=1.31"]
 dev = [
     "pytest>=9.0",
     "scikit-image>=0.26",  # только реальные тестовые фотографии из skimage.data
@@ -45,8 +51,8 @@ markers = ["slow: долгие проверки (кадры до 68 Мп); по 
 [tool.ruff]
 line-length = 100
 target-version = "py314"
-# Процесс моделей исполняется в среде моделей на Python 3.12 (torch из CERBER).
-per-file-target-version = { "src/photoranker_models/**" = "py312", "tools/**" = "py312" }
+# Сборка моделей (tools/export_onnx.py, models_env.py) идёт в среде с torch на Python 3.12.
+per-file-target-version = { "tools/**" = "py312" }
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "NPY", "PERF"]
@@ -73,5 +79,5 @@ mypy_path = "src"
 packages = ["photoranker", "photoranker_models"]
 
 [[tool.mypy.overrides]]
-module = ["cv2", "cv2.*", "skimage", "skimage.*", "torch", "torch.*", "ultralytics", "ultralytics.*", "transformers", "transformers.*"]  # torch, ultralytics и transformers — только в среде моделей
+module = ["cv2", "cv2.*", "skimage", "skimage.*", "onnxruntime", "onnxruntime.*"]
 ignore_missing_imports = true

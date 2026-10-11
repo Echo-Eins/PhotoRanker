@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from photoranker.assets import FACE_ASSETS, missing
+from photoranker.assets import DETECTION_ASSETS, FACE_ASSETS
 from photoranker.domain.subjects import SubjectCategory, Subjects
 from photoranker.ingest import ingest_directory
-from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.models import ModelRuntime
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import SUBJECTS
 from photoranker.pipeline.runner import Runner
@@ -20,17 +20,13 @@ from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog, photo_scope
 from photoranker.storage.codec import decode
-from tests.conftest import real_rgb, write_jpeg
+from tests.conftest import models_ready, real_rgb, write_jpeg
 
-PYTHON = default_model_python()
-WEIGHTS = [default_models_dir() / s.weights for s in (YoloDetectionStage(), YoloPoseStage())]
 pytestmark = [
     pytest.mark.slow,
     pytest.mark.skipif(
-        PYTHON is None
-        or not all(w.exists() for w in WEIGHTS)
-        or bool(missing(FACE_ASSETS, default_models_dir())),
-        reason="нет среды моделей, весов YOLO или файлов моделей лиц",
+        not models_ready(*DETECTION_ASSETS, *FACE_ASSETS),
+        reason="нет onnxruntime, моделей YOLO26 или моделей лиц (fetch-models)",
     ),
 ]
 
@@ -45,13 +41,12 @@ def test_one_subject_per_person(tmp_path: Path) -> None:
     for name in ("wink.jpg", "closed_eyes.jpg", "upside_down.jpg"):
         shutil.copy(Path(__file__).parent / "data" / "faces" / name, shoot / name)
     write_jpeg(shoot / "astronaut.jpg", real_rgb("astronaut"))
-    assert PYTHON is not None
     pipeline = Pipeline(
         (FaceStage(), YoloDetectionStage(), YoloPoseStage(), AnimalStage(), SubjectsStage())
     )
     with Catalog(tmp_path / "lib.db") as catalog:
         s, _ = ingest_directory(catalog, shoot, "s")
-        report = Runner(catalog, pipeline, workers=2, models=ModelRuntime(python=PYTHON)).run(s)
+        report = Runner(catalog, pipeline, workers=2, models=ModelRuntime()).run(s)
         assert report.failed == 0, report.failures
         for loc, rec in catalog.shoot_photos(s.id):
             a = catalog.artifact(photo_scope(rec.id), "subjects", pipeline.fingerprint(SUBJECTS))

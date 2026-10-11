@@ -1,16 +1,16 @@
-"""Настоящие модели YOLO в среде моделей. Медленные: pytest -m slow; пропускаются, если
-среда моделей или веса не настроены (python3.12 tools/models_env.py)."""
+"""Настоящие модели YOLO26 через ONNX Runtime. Медленные: pytest -m slow; пропускаются, если
+нет onnxruntime или файлов моделей (photoranker fetch-models)."""
 
-import sys
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from photoranker.assets import DETECTION_ASSETS
 from photoranker.domain.subjects import Detections, KeypointRole, Poses, SubjectCategory
 from photoranker.ingest import ingest_directory
-from photoranker.pipeline.models import ModelRuntime, default_model_python, default_models_dir
+from photoranker.pipeline.models import ModelRuntime
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import DETECTIONS, POSES
 from photoranker.pipeline.runner import Runner
@@ -18,14 +18,12 @@ from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.storage.catalog import Catalog, photo_scope
 from photoranker.storage.codec import decode
+from tests.conftest import models_ready
 
 pytestmark = pytest.mark.slow
 
-PYTHON = default_model_python()
-WEIGHTS = [default_models_dir() / s.weights for s in (YoloDetectionStage(), YoloPoseStage())]
 needs_models = pytest.mark.skipif(
-    PYTHON is None or not all(w.exists() for w in WEIGHTS),
-    reason="нет среды моделей или весов (tools/models_env.py)",
+    not models_ready(*DETECTION_ASSETS), reason="нет onnxruntime или моделей (fetch-models)"
 )
 
 
@@ -42,11 +40,10 @@ def test_yolo_on_real_photos(tmp_path: Path, photo_factory: Callable[..., Path])
         photo_factory(
             f"{i}.jpg", name, taken=datetime(2026, 9, 14, 15, 0, i), orientation=orientation
         )
-    assert PYTHON is not None
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
         pipeline = Pipeline((YoloDetectionStage(), YoloPoseStage()))
-        report = Runner(catalog, pipeline, workers=0, models=ModelRuntime(python=PYTHON)).run(shoot)
+        report = Runner(catalog, pipeline, workers=0, models=ModelRuntime()).run(shoot)
         assert (report.computed, report.failed) == (10, 0)
         assert report.model_device is not None
         got: dict[str, Detections] = {}
@@ -84,12 +81,12 @@ def test_yolo_on_real_photos(tmp_path: Path, photo_factory: Callable[..., Path])
     assert nose.y < body.y0 + 0.4 * body.height  # голова — в верхних 40 % фигуры
     assert eye_r.x < nose.x < eye_l.x and max(eye_l.y, eye_r.y) < nose.y
     assert not poses["1.jpg"].items and not poses["2.jpg"].items  # кошка и чашка — без поз
-    assert "yolo26m-pose.pt@" in poses["0.jpg"].model
+    assert poses["0.jpg"].model.startswith("yolo26m-pose-fp")
     cat = best("1.jpg", "cat")
     assert cat is not None and cat.category is SubjectCategory.ANIMAL
     cup = best("2.jpg", "cup")
     assert cup is not None and cup.category is SubjectCategory.OBJECT
-    assert "yolo26m-seg.pt@" in got["0.jpg"].model
+    assert got["0.jpg"].model.startswith("yolo26m-seg-fp")
 
     # Тот же кадр, записанный повёрнутым (EXIF 6): чашка в каноническом кадре — на том же
     # месте, что и у неповёрнутого. Точную геометрию поворота проверяет тест с поддельной
@@ -108,4 +105,3 @@ def test_yolo_on_real_photos(tmp_path: Path, photo_factory: Callable[..., Path])
     inter_h = max(0.0, min(u.y1, back[3]) - max(u.y0, back[1]))
     union = u.area + (back[2] - back[0]) * (back[3] - back[1]) - inter_w * inter_h
     assert inter_w * inter_h / union > 0.7, (u, back, w)
-    _ = sys  # среда моделей — отдельный интерпретатор, не этот

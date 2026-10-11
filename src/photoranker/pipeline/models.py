@@ -1,9 +1,10 @@
-"""Модели: отдельный процесс со своей средой и пакетное исполнение модельных стадий.
+"""Модели: отдельный процесс и пакетное исполнение модельных стадий.
 
-Процесс моделей (photoranker_models.worker) запускается в интерпретаторе среды моделей —
-например, Python 3.12 с torch и ultralytics, — пока приложение работает на 3.14 без torch.
-Модели загружаются один раз на запуск, кадры идут пачками. Изображения декодирует
-приложение (с ориентацией и цветом, как во всём конвейере), процесс моделей только считает.
+Процесс моделей (photoranker_models.worker) исполняет файлы ONNX через ONNX Runtime в той
+же среде, что и приложение, — отдельный он ради изоляции: падение драйвера видеокарты или
+нехватка памяти не роняет приложение. Модели загружаются один раз на запуск, кадры идут
+пачками. Изображения декодирует приложение (с ориентацией и цветом, как во всём конвейере),
+процесс моделей только считает.
 
 Исполнитель (ModelExecutor) для пачки кадров:
 - декодирует рабочие копии в потоках и заранее готовит следующую пачку;
@@ -17,6 +18,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -30,7 +32,6 @@ from typing import IO, Any, ClassVar
 import numpy as np
 import numpy.typing as npt
 
-import photoranker
 import photoranker_models
 from photoranker.pipeline.context import LocalPhotoContext
 from photoranker.pipeline.pipeline import Pipeline
@@ -46,15 +47,11 @@ from photoranker.storage.catalog import Catalog
 from photoranker.storage.codec import encode
 from photoranker_models.protocol import read_message, write_message
 
-# Пакет процесса моделей загружается из его каталога, не открывая соседние пакеты
-# приложения: в sys.path интерпретатора моделей не должно попасть ничего от 3.14.
+# Процесс моделей запускается изолированным интерпретатором (-I: без PYTHONPATH, текущей
+# папки и пользовательских пакетов); пакет берётся из того же каталога, что у приложения.
 _BOOTSTRAP = (
-    "import importlib.util, sys\n"
-    "root = sys.argv[1]\n"
-    "spec = importlib.util.spec_from_file_location(\n"
-    "    'photoranker_models', root + '/__init__.py', submodule_search_locations=[root])\n"
-    "module = importlib.util.module_from_spec(spec); sys.modules['photoranker_models'] = module\n"
-    "spec.loader.exec_module(module)\n"
+    "import sys\n"
+    "sys.path.insert(0, sys.argv[1])\n"
     "from photoranker_models.worker import main\n"
     "main()\n"
 )
@@ -65,14 +62,6 @@ def default_models_dir() -> Path:
         return Path(env)
     base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
     return Path(base) / "photoranker" / "models"
-
-
-def default_model_python() -> Path | None:
-    """Интерпретатор среды моделей: $PHOTORANKER_MODEL_PYTHON или .venv-models у исходников."""
-    if env := os.environ.get("PHOTORANKER_MODEL_PYTHON"):
-        return Path(env)
-    candidate = Path(photoranker.__file__).resolve().parents[2] / ".venv-models" / "bin" / "python"
-    return candidate if candidate.exists() else None
 
 
 class ModelsUnavailableError(RuntimeError):
@@ -91,20 +80,21 @@ class WorkerDiedError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ModelRuntime:
-    """Где взять процесс моделей и веса."""
+    """Где взять модели и на чём их считать."""
 
-    python: Path
     models_dir: Path = field(default_factory=default_models_dir)
-    device: str = "auto"  # auto, cpu, cuda, cuda:N
+    device: str = "auto"  # auto, cpu, cuda, cuda:N, dml, dml:N
     decode_threads: int = 4
+    cpu_threads: int = 0  # потоков ONNX Runtime на процессоре; 0 — по числу ядер
+    python: Path = field(default_factory=lambda: Path(sys.executable))  # интерпретатор процесса
 
 
 @dataclass(frozen=True, slots=True)
 class ModelSpec:
-    backend: str  # "ultralytics", "hf-embed" или "fake" (для тестов исполнителя)
-    weights: str  # файл весов (папка — для hf-embed) в каталоге моделей
-    task: str  # "segment", "pose", "detect", "embed"
-    half: bool = True
+    backend: str  # "yolo", "embed" или "fake" (для тестов исполнителя)
+    weights: str  # модель в каталоге моделей без точности: yolo26m-seg → yolo26m-seg-fp16.onnx
+    task: str  # "segment", "pose", "embed"
+    half: bool = True  # fp16 на видеокарте, если такой файл есть
     options: tuple[tuple[str, Any], ...] = ()  # для fake: fail_marker, oom_above
 
     @property
@@ -121,9 +111,8 @@ class RawPrediction:
     boxes: npt.NDArray[np.float32]  # (N, 4) x0, y0, x1, y1
     scores: npt.NDArray[np.float32]  # (N,)
     classes: npt.NDArray[np.int32]  # (N,)
-    polygons: tuple[
-        npt.NDArray[np.float32], ...
-    ]  # контур маски каждого объекта (k, 2); пусто — нет маски
+    # Маска каждого объекта — булева сетка, натянутая на его рамку (как BoxMask); None — нет.
+    masks: tuple[npt.NDArray[np.bool_] | None, ...]
     keypoints: npt.NDArray[np.float32]  # (N, K, 3) x, y, уверенность; (0, 0, 3) — нет
 
 
@@ -141,15 +130,13 @@ class ModelWorker:
         if self._proc is not None and self._proc.poll() is None:
             return
         if not self.runtime.python.exists():
-            raise ModelsUnavailableError(f"нет интерпретатора среды моделей: {self.runtime.python}")
+            raise ModelsUnavailableError(f"нет интерпретатора: {self.runtime.python}")
         # Журнал процесса моделей живёт, пока жив процесс: хвост — в сообщения об ошибках.
         self._log = tempfile.TemporaryFile()  # noqa: SIM115
-        package_dir = Path(photoranker_models.__file__).resolve().parent
+        source_root = Path(photoranker_models.__file__).resolve().parents[1]
         env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
-        env.update(YOLO_OFFLINE="1", YOLO_AUTOINSTALL="false", YOLO_VERBOSE="false")
-        env.update(HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")  # transformers — без сети
         self._proc = subprocess.Popen(
-            [str(self.runtime.python), "-I", "-c", _BOOTSTRAP, str(package_dir)],
+            [str(self.runtime.python), "-I", "-c", _BOOTSTRAP, str(source_root)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self._log,
@@ -188,11 +175,10 @@ class ModelWorker:
 
     def load(self, spec: ModelSpec) -> LoadedModel:
         weights = self.runtime.models_dir / spec.weights
-        present = weights.is_file() or (weights / "config.json").is_file()  # файл или папка
-        if spec.backend != "fake" and not present:
+        files = [weights.with_name(f"{weights.name}-{p}.onnx") for p in ("fp32", "fp16")]
+        if spec.backend != "fake" and not any(f.is_file() for f in files):
             raise ModelsUnavailableError(
-                f"нет весов {weights}; скачайте: "
-                f"python3.12 tools/models_env.py --weights {spec.weights}"
+                f"нет модели {files[0]}; установите: photoranker fetch-models"
             )
         header = {
             "op": "load",
@@ -202,6 +188,7 @@ class ModelWorker:
             "task": spec.task,
             "half": spec.half,
             "device": self.runtime.device,
+            "cpu_threads": self.runtime.cpu_threads,
             **dict(spec.options),
         }
         reply, _ = self.request(header)
@@ -248,6 +235,7 @@ class LoadedModel:
         conf: float,
         iou: float,
         max_det: int,
+        mask_grid: int = 64,
     ) -> list[RawPrediction]:
         header = {
             "op": "predict",
@@ -256,14 +244,23 @@ class LoadedModel:
             "conf": conf,
             "iou": iou,
             "max_det": max_det,
+            "mask_grid": mask_grid,
         }
         reply, arrays = self.worker.request(header, list(images))
         per = int(reply["per_image"])
         out = []
         for i in range(int(reply["count"])):
-            boxes, scores, classes, flat, offsets, keypoints = arrays[i * per : (i + 1) * per]
-            polygons = tuple(flat[offsets[k] : offsets[k + 1]] for k in range(len(boxes)))
-            out.append(RawPrediction(boxes, scores, classes, polygons, keypoints))
+            boxes, scores, classes, flat, shapes, keypoints = arrays[i * per : (i + 1) * per]
+            masks: list[npt.NDArray[np.bool_] | None] = []
+            at = 0
+            for gh, gw in shapes.reshape(-1, 2):
+                n = int(gh) * int(gw)
+                masks.append(
+                    flat[at : at + n].reshape(int(gh), int(gw)).astype(bool) if n else None
+                )
+                at += n
+            masks += [None] * (len(boxes) - len(masks))
+            out.append(RawPrediction(boxes, scores, classes, tuple(masks), keypoints))
         return out
 
     def embed(

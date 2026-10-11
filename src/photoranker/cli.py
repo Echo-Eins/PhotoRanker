@@ -17,7 +17,7 @@ from photoranker.analysis.sharpness import (
     frame_sharpness,
 )
 from photoranker.analysis.sharpness.render import render_overlay
-from photoranker.assets import ANIMAL_ASSETS, EMBED_ASSETS, FACE_ASSETS, AssetError, fetch
+from photoranker.assets import ALL_ASSETS, AssetError, fetch
 from photoranker.eval.system import evaluate, system_outputs
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
@@ -99,7 +99,6 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         setup = analysis_setup(
             sharpness_mp=args.sharpness_mp,
             models_dir=args.models_dir,
-            model_python=args.model_python,
             device=args.device,
             no_models=args.no_models,
         )
@@ -131,11 +130,11 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 def cmd_fetch_models(args: argparse.Namespace) -> int:
     models_dir = args.models_dir or default_models_dir()
     try:
-        fetch((*FACE_ASSETS, *ANIMAL_ASSETS, *EMBED_ASSETS), models_dir, force=args.force)
+        fetch(ALL_ASSETS, models_dir, force=args.force, source=args.source)
     except (OSError, AssetError) as e:
         print(f"не удалось: {e}", file=sys.stderr)
         return 1
-    for asset in (*FACE_ASSETS, *ANIMAL_ASSETS, *EMBED_ASSETS):
+    for asset in ALL_ASSETS:
         print(f"  {asset.name}: {asset.source}; лицензия {asset.license}")
     return 0
 
@@ -322,7 +321,6 @@ def cmd_ui(args: argparse.Namespace) -> int:
         return analysis_setup(
             sharpness_mp=args.sharpness_mp,
             models_dir=args.models_dir,
-            model_python=args.model_python,
             device=args.device,
             no_models=args.no_models,
         )
@@ -385,26 +383,27 @@ def main(argv: list[str] | None = None) -> int:
         f"(по умолчанию {DEFAULT_MAX_MEGAPIXELS:g})",
     )
     p.add_argument(
-        "--model-python",
-        type=Path,
-        help="интерпретатор среды моделей ($PHOTORANKER_MODEL_PYTHON или .venv-models)",
-    )
-    p.add_argument(
         "--models-dir", type=Path, help="каталог весов (по умолчанию ~/.cache/photoranker/models)"
     )
-    p.add_argument("--device", default="auto", help="auto, cpu, cuda или cuda:N")
+    p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
     p.add_argument(
-        "--no-models", action="store_true", help="без процесса моделей (GPU): только CPU-стадии"
+        "--no-models", action="store_true", help="без процесса моделей: только стадии OpenCV"
     )
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser(
-        "fetch-models", help="скачать закреплённые модели лиц, позы животных и эмбеддера серий"
+        "fetch-models", help="установить закреплённые версии всех моделей (сверка sha256)"
     )
     p.add_argument(
         "--models-dir", type=Path, help="каталог моделей (по умолчанию ~/.cache/photoranker/models)"
     )
-    p.add_argument("--force", action="store_true", help="перекачать, даже если файлы на месте")
+    p.add_argument(
+        "--from",
+        dest="source",
+        type=Path,
+        help="взять файлы из этого каталога (сборка tools/export_onnx.py), а не из сети",
+    )
+    p.add_argument("--force", action="store_true", help="заменить, даже если файлы на месте")
     p.set_defaults(func=cmd_fetch_models)
 
     p = sub.add_parser("shoots", help="список съёмок")
@@ -451,10 +450,9 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_MAX_MEGAPIXELS,
         help="разрешение карты резкости для анализа и показа (по умолчанию 8)",
     )
-    p.add_argument("--model-python", type=Path, help="интерпретатор среды моделей")
     p.add_argument("--models-dir", type=Path, help="каталог весов и моделей")
-    p.add_argument("--device", default="auto", help="auto, cpu, cuda или cuda:N")
-    p.add_argument("--no-models", action="store_true", help="без процесса моделей (GPU)")
+    p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
+    p.add_argument("--no-models", action="store_true", help="без процесса моделей")
     p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("eval", help="система против разметки команды: метрики из презентации")

@@ -17,7 +17,9 @@ import pytest
 from PIL import ExifTags, Image, TiffImagePlugin
 from skimage import data
 
+from photoranker.assets import Asset, missing
 from photoranker.imaging.decode import luminance
+from photoranker.pipeline.models import default_models_dir
 
 REAL_PHOTOS = ("astronaut", "camera", "chelsea", "coffee", "rocket")
 
@@ -106,3 +108,10 @@ def photo_factory(tmp_path: Path) -> Callable[..., Path]:
         return write_jpeg(tmp_path / "shoot" / rel, real_rgb(name), **kwargs)  # type: ignore[arg-type]
 
     return make
+
+
+def models_ready(*assets: Asset) -> bool:
+    """Можно ли считать настоящие модели: есть onnxruntime и все файлы (fetch-models)."""
+    from importlib.util import find_spec
+
+    return find_spec("onnxruntime") is not None and not missing(assets, default_models_dir())

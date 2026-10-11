@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""Среда моделей PhotoRanker: venv с ultralytics и torch плюс веса моделей.
+"""Среда сборки моделей PhotoRanker: venv с torch, ultralytics, transformers и onnx плюс
+исходные веса — для tools/export_onnx.py.
 
-Приложение работает на Python 3.14 без torch, а модели считаются в отдельном процессе
-этой среды (см. docs/MODELS.md). torch можно не скачивать, а подключить из уже
+Приложение исполняет модели через ONNX Runtime и этой среды не требует (docs/MODELS.md);
+она нужна только тому, кто собирает файлы ONNX. Версии инструментов закреплены точно: от
+них зависят байты сборки, а хэши сборки закреплены в photoranker/assets.py. Исходные веса
+сверяются с закреплёнными sha256. torch можно не скачивать, а подключить из уже
 существующего venv той же версии Python (--torch-from): его site-packages добавляются
 файлом .pth после собственных, сам тот venv не меняется.
 
     python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv
-    python3.12 tools/models_env.py --weights yolo26m-seg.pt --weights yolo26m-pose.pt
 
-Повторный запуск ничего не ломает: создаёт только недостающее. Веса скачиваются с
-GitHub (ultralytics/assets) — это единственный шаг, которому нужна сеть; при анализе
-процесс моделей работает без сети.
+Повторный запуск ничего не ломает: создаёт только недостающее. Сеть нужна, чтобы поставить
+пакеты и скачать веса (GitHub ultralytics/assets, Hugging Face).
 """
 
 import argparse
@@ -19,9 +20,48 @@ import hashlib
 import os
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# Версии, которыми собраны закреплённые файлы ONNX (photoranker/assets.py). Другая версия —
+# другие байты сборки (ultralytics 8.4 к тому же меняет умолчания экспорта и предсказания).
+PACKAGES = ("ultralytics==8.4.174", "transformers==4.57.6", "onnx==1.23.2", "onnxslim==0.1.98")
+YOLO_WEIGHTS = {
+    "yolo26m-seg.pt": "16b636f04e8fb6a325b3370f22dc5e5535ff473e384f4d041fd28d788f6ee9f5",
+    "yolo26m-pose.pt": "2fbf16367022256a226035695c5c389384c6706e8bb8ab8fcd0e7976f05443c4",
+}
+_DINOV2 = (
+    "https://huggingface.co/facebook/dinov2-base/resolve/f9e44c814b77203eaa57a6bdbbd535f21ede1415"
+)
+DINOV2_FILES = {  # папка dinov2-base в каталоге весов
+    "config.json": "f7ff4cfa73d2f70647dbf6950541ad25d73082d54c2e7e9bded160c7656b2a70",
+    "preprocessor_config.json": "14e780d86fa1861f8751f868d7f45425b5feb55c38ca26f152ca5097ab30f828",
+    "model.safetensors": "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841",
+}
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch_dinov2(models_dir: Path) -> None:
+    target = models_dir / "dinov2-base"
+    target.mkdir(parents=True, exist_ok=True)
+    for name, digest in DINOV2_FILES.items():
+        path = target / name
+        if not path.is_file() or sha256_of(path) != digest:
+            print(f"скачиваю dinov2-base/{name}")
+            part = path.with_name(name + ".part")
+            urllib.request.urlretrieve(f"{_DINOV2}/{name}", part)
+            if sha256_of(part) != digest:
+                part.unlink()
+                raise SystemExit(f"dinov2-base/{name}: хэш не совпал с закреплённым")
+            part.replace(path)
 
 
 def default_models_dir() -> Path:
@@ -55,17 +95,11 @@ def main() -> None:
     parser.add_argument(
         "--torch-from", type=Path, help="venv, откуда взять torch (та же версия Python)"
     )
-    parser.add_argument(
-        "--weights",
-        action="append",
-        help="файлы весов (по умолчанию yolo26m-seg.pt и yolo26m-pose.pt)",
-    )
     parser.add_argument("--models-dir", type=Path, default=default_models_dir())
     parser.add_argument(
         "--skip-install", action="store_true", help="не ставить пакеты, только веса"
     )
     args = parser.parse_args()
-    weights = args.weights or ["yolo26m-seg.pt", "yolo26m-pose.pt"]
 
     vpy = venv_python(args.venv)
     if not vpy.exists():
@@ -94,16 +128,15 @@ def main() -> None:
         )
     if not args.skip_install:
         subprocess.run(
-            # transformers — эмбеддер серий (DINOv2); уже подключённый через --torch-from
-            # pip видит и не ставит заново
-            [str(vpy), "-m", "pip", "install", "--quiet", "ultralytics>=8.4", "transformers>=4.40"],
+            # уже подключённое через --torch-from pip видит и не ставит заново
+            [str(vpy), "-m", "pip", "install", "--quiet", *PACKAGES],
             check=True,
         )
 
     args.models_dir.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("YOLO_OFFLINE")}
     env["YOLO_AUTOINSTALL"] = "false"
-    for name in weights:
+    for name, expected in YOLO_WEIGHTS.items():
         target = args.models_dir / name
         if not target.exists():
             print(f"скачиваю {name} → {target}")
@@ -116,8 +149,10 @@ def main() -> None:
             )
         if not target.exists():
             raise SystemExit(f"{name} не скачался в {target}")
-        digest = hashlib.sha256(target.read_bytes()).hexdigest()
-        print(f"{target}  {target.stat().st_size / 2**20:.1f} МБ  sha256 {digest[:16]}…")
+        if sha256_of(target) != expected:
+            raise SystemExit(f"{target}: хэш не совпал с закреплённым (другая версия весов)")
+        print(f"{target}  {target.stat().st_size / 2**20:.1f} МБ  sha256 {expected[:16]}…")
+    fetch_dinov2(args.models_dir)
 
     info = run(
         vpy,
@@ -126,10 +161,7 @@ def main() -> None:
         "print(f'torch {torch.__version__}, CUDA {cuda}, ultralytics {ultralytics.__version__}')",
         env={**env, "YOLO_OFFLINE": "1"},
     )
-    print(f"готово: {info}")
-    default_python = ROOT / ".venv-models" / "bin" / "python"
-    if vpy.resolve() != default_python.resolve():
-        print(f"укажите приложению: export PHOTORANKER_MODEL_PYTHON={vpy}")
+    print(f"готово: {info}; сборка — {vpy} tools/export_onnx.py --out КАТАЛОГ")
 
 
 if __name__ == "__main__":

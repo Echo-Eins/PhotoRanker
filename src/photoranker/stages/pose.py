@@ -1,4 +1,4 @@
-"""Поза людей: Ultralytics YOLO26-pose, 17 точек COCO.
+"""Поза людей: YOLO26m-pose (Ultralytics, 17 точек COCO) через ONNX Runtime.
 
 Как и детекция, считается на двух масштабах (640 и 1280 px) со слиянием: на одном 1280 px
 поза человека во весь кадр уезжала — лицо оказывалось на груди (замер 2026-10-06).
@@ -51,11 +51,11 @@ def to_pose_candidates(
 
 @dataclass(frozen=True)
 class YoloPoseStage(ModelStage[Poses]):
-    implementation: ClassVar[str] = "pose.ultralytics"
+    implementation: ClassVar[str] = "pose.yolo26"  # ONNX Runtime вместо ultralytics
     version: ClassVar[int] = 1
     provides: ClassVar[Role[Any]] = POSES
 
-    weights: str = "yolo26m-pose.pt"
+    weights: str = "yolo26m-pose"  # -fp16.onnx на видеокарте, -fp32.onnx на процессоре
     scales: tuple[int, ...] = (640, 1280)
     conf: float = 0.25
     iou: float = 0.7
@@ -64,7 +64,7 @@ class YoloPoseStage(ModelStage[Poses]):
     batch: int = 4
 
     def model_spec(self) -> ModelSpec:
-        return ModelSpec("ultralytics", self.weights, "pose", self.half)
+        return ModelSpec("yolo", self.weights, "pose", self.half)
 
     def input_side(self) -> int:
         return max(self.scales)

@@ -34,15 +34,19 @@ export async function renderLibrary(view) {
     }
   }
 
+  // ход анализа — на карточке сразу по событию задания; сводка съёмок (готовые кадры,
+  // решения) — реже: её сборка на 20 000 кадров не бесплатна
   const unsubscribe = jobs.onFinished(() => refresh());
+  const unprogress = jobs.onUpdate((list) => showProgress(list));
   const timer = setInterval(() => {
     if (jobs.list().some((j) => j.state === 'running')) refresh();
-  }, 3000);
+  }, 10000);
   await refresh();
   return {
     destroy() {
       destroyed = true;
       unsubscribe();
+      unprogress();
       clearInterval(timer);
     },
     onKey() {},
@@ -73,12 +77,53 @@ function renderShoots(list, shoots, env) {
     list.querySelector('#empty-import').onclick = () => importDialog();
     return;
   }
-  list.replaceChildren(...shoots.map((s) => shootCard(s, env)));
+  // карточки на месте (обложка не перезагружается, фокус клавиатуры не теряется)
+  const have = new Map([...list.querySelectorAll('.shoot-card')].map((c) => [c.dataset.shoot, c]));
+  const cards = shoots.map((s) => {
+    const fresh = shootCard(s, env);
+    const old = have.get(s.id);
+    if (old && old.dataset.cover === fresh.dataset.cover) {
+      old.querySelector('.body').replaceWith(fresh.querySelector('.body'));
+      old.summary = fresh.summary;
+      return old;
+    }
+    return fresh;
+  });
+  list.replaceChildren(...cards);
+  showProgress(jobs.list());
+}
+
+/** Ход идущего анализа на карточке его съёмки: доля посчитанного и этап — из задания. */
+function showProgress(list) {
+  for (const card of document.querySelectorAll('.library .shoot-card')) {
+    const s = card.summary;
+    if (!s) continue;
+    const job = list.find((j) => j.kind === 'analyze' && j.shoot_id === s.id && (j.state === 'running' || j.state === 'queued'));
+    const bar = card.querySelector('.bar');
+    const stage = card.querySelector('.phase');
+    if (!bar || !stage) continue;
+    if (job?.state === 'running' && job.total) {
+      const pct = Math.min(100, (100 * job.done) / job.total);
+      bar.querySelector('i').style.width = `${pct.toFixed(1)}%`;
+      bar.querySelector('.num').textContent = `${Math.round(pct)}%`; // как в шапке
+      bar.title = `посчитано ${job.done} из ${job.total} результатов (кадры × стадии)`;
+      stage.textContent = job.message && job.message !== 'анализ' ? job.message : 'анализ идёт';
+      stage.hidden = false;
+    } else {
+      bar.querySelector('i').style.width = `${s.pct}%`;
+      bar.querySelector('.num').textContent = `${s.done}/${s.photos}`;
+      bar.title = 'кадры, у которых посчитано всё';
+      stage.textContent = job?.state === 'queued' ? 'анализ в очереди' : '';
+      stage.hidden = !stage.textContent;
+    }
+  }
 }
 
 function shootCard(s, env) {
   const card = document.createElement('article');
   card.className = 'shoot-card';
+  card.dataset.shoot = s.id;
+  card.dataset.cover = s.cover ?? '';
   const analyzed = s.analyzed.focus ?? 0;
   const basic = s.analyzed.sharpness_map ?? 0;
   const full = env.models.focus;
@@ -94,7 +139,8 @@ function shootCard(s, env) {
       <h3 title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</h3>
       <div class="meta"><span>${plural(s.photos, 'кадр', 'кадра', 'кадров')}</span><span>${dates}</span></div>
       ${placeLine(s)}
-      <div class="bar"><span>анализ</span><span class="progress"><i style="width:${pct}%"></i></span><span>${done}/${s.photos}</span></div>
+      <div class="bar" title="кадры, у которых посчитано всё"><span>анализ</span><span class="progress"><i style="width:${pct}%"></i></span><span class="num">${done}/${s.photos}</span></div>
+      <div class="phase muted" aria-live="polite" hidden></div>
       <div class="counts">
         <span class="pick" title="оставлено">✓ ${s.picks}</span>
         <span class="reject" title="отклонено">✕ ${s.rejects}</span>
@@ -104,6 +150,7 @@ function shootCard(s, env) {
       </div>
       <div class="actions"></div>
     </div>`;
+  card.summary = { id: s.id, done, pct, photos: s.photos };
   card.querySelector('.cover').onclick = () => { location.hash = routes.shoot(s.id); };
   const actions = card.querySelector('.actions');
   const open = Object.assign(document.createElement('a'), { className: 'btn primary', href: routes.shoot(s.id), textContent: 'Отбирать' });

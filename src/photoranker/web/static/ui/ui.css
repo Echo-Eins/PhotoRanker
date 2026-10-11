@@ -547,11 +547,6 @@ table.devices tr.revoked td { color: var(--faint); }
 .atlas-selection .buttons { display: flex; flex-wrap: wrap; gap: 6px; }
 .atlas-selection .buttons button { background: transparent; color: inherit; border: 1px solid #2d333b; border-radius: 6px; padding: 3px 8px; cursor: pointer; font: inherit; }
 .dec.best, .dec.keep { color: #3fb950; } .dec.review { color: #d29922; } .dec.reject { color: #f85149; } .dec.duplicate { color: #8b949e; }
-.atlas-graph { width: 100%; height: 300px; }
-.atlas-graph .edge { stroke: #3a4456; stroke-width: 1; } .atlas-graph .edge.similar { stroke: #5aa9ff; } .atlas-graph .edge.time { stroke: #d29922; stroke-dasharray: 3 2; }
-.atlas-graph .node { cursor: pointer; } .atlas-graph .node circle { fill: #2b3445; stroke: #5aa9ff; }
-.atlas-graph .node rect { fill: none; stroke: #8b949e; } .atlas-graph .node.centre rect, .atlas-graph .node.centre circle { stroke: #fff; stroke-width: 2; }
-.atlas-graph text { fill: #c9d1d9; font-size: 9px; text-anchor: middle; }
 .atlas-views { list-style: none; padding: 0; } .atlas-views li { display: flex; gap: 8px; align-items: center; }
 #toolbar { position: relative; }
 @media (max-width: 1100px) { .atlas { grid-template-columns: minmax(0, 1fr) 260px; grid-template-areas: 'stage right' 'bottom bottom'; } .atlas-left { display: none; } }
@@ -559,7 +554,7 @@ table.devices tr.revoked td { color: var(--faint); }
 @media (max-width: 760px) {
   .atlas { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; grid-template-areas: 'stage' 'right' 'bottom'; }
   .atlas-right { border-left: 0; border-top: 1px solid var(--line, #2d333b); max-height: 32vh; }
-  .atlas-right:not(:has(.atlas-card, .atlas-graph-panel:not([hidden]))) { display: none; }
+  .atlas-right:not(:has(.atlas-card)) { display: none; }
   .atlas-bottom { grid-template-columns: 1fr auto; }
   .atlas-bottom .atlas-timeline { grid-column: 1 / -1; grid-row: 1; }
   .atlas-minimap { display: none; }
@@ -613,3 +608,42 @@ table.devices tr.revoked td { color: var(--faint); }
 .tower-hint { position: absolute; left: 12px; bottom: 8px; font-size: 12px; margin: 0; background: rgba(11, 13, 18, .62); padding: 3px 8px; border-radius: 6px; }
 .atlas-tower-btn.on { border-color: var(--accent); color: var(--accent); }
 @media (max-width: 760px) { .tower-floors { width: 120px; } .tower-hint { display: none; } .tower-head { max-width: calc(100% - 150px); } }
+
+/* связи выбранного (relations.js): плавающая панель над сценой */
+.atlas-rel { position: absolute; z-index: 5; right: 12px; bottom: 12px; width: min(500px, calc(100% - 24px)); height: min(400px, calc(100% - 24px)); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: rgba(15, 17, 22, .95); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 16px 48px rgba(0, 0, 0, .55); overflow: hidden; }
+.atlas-rel[hidden] { display: none; }
+.atlas-rel[data-size=large] { width: min(72%, calc(100% - 24px)); height: min(76%, calc(100% - 24px)); }
+.atlas-rel[data-size=full] { left: 8px; top: 8px; right: 8px; bottom: 8px; width: auto; height: auto; }
+.atlas-rel.placed { right: auto; bottom: auto; }
+.atlas-rel.min { height: auto !important; grid-template-rows: auto; }
+.atlas-rel.min .rel-body, .atlas-rel.min .rel-legend, .atlas-rel.min .rel-resize { display: none; }
+.rel-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px 6px 20px; cursor: move; border-bottom: 1px solid var(--border); background: var(--surface); user-select: none; touch-action: none; }
+.rel-head .rel-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.rel-head .btn { padding: 2px 8px; min-width: 28px; }
+.rel-hops { display: inline-flex; gap: 2px; }
+.rel-hops .btn.on { border-color: var(--accent); color: var(--accent); }
+.rel-body { position: relative; min-height: 0; }
+.rel-svg { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+.rel-svg .rel-edge { stroke-linecap: round; opacity: .55; }
+.rel-svg .rel-edge.time { stroke-dasharray: 7 6; }
+.rel-svg.lit .rel-edge { opacity: .08; }
+.rel-svg.lit .rel-edge.near { opacity: .95; }
+.rel-svg .rel-node { cursor: pointer; transition: opacity .12s; }
+.rel-svg.lit .rel-node:not(.near) { opacity: .3; }
+.rel-svg .rel-node.faded { opacity: .14; }
+.rel-svg .rel-node.centre .rel-ring { stroke: #fff; stroke-width: 3; vector-effect: non-scaling-stroke; }
+.rel-svg .rel-node.group circle { stroke: rgba(255, 255, 255, .85); stroke-width: 2; fill-opacity: .85; }
+.rel-svg .rel-node.group.centre circle { stroke-width: 4; }
+.rel-svg .rel-label { fill: var(--text); font-size: calc(13px / var(--rel-k, 1)); text-anchor: middle; paint-order: stroke; stroke: rgba(11, 13, 18, .92); stroke-width: calc(4px / var(--rel-k, 1)); pointer-events: none; }
+.rel-svg.small .rel-label { display: none; }
+.rel-tip { position: absolute; left: 0; top: 0; width: 230px; padding: 6px 8px; font-size: 12px; background: rgba(11, 13, 18, .96); border: 1px solid var(--border); border-radius: 8px; pointer-events: none; z-index: 2; }
+.rel-tip img { width: 100%; border-radius: 4px; display: block; margin-bottom: 4px; }
+.rel-status { position: absolute; left: 10px; top: 8px; margin: 0; font-size: 12px; pointer-events: none; }
+.rel-legend { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--surface); }
+.rel-kind { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 2px 6px; border-radius: 4px; }
+.rel-kind:hover { background: var(--surface-2); }
+.rel-kind:focus-visible { outline: 2px solid var(--accent); }
+.rel-kind.off { opacity: .4; text-decoration: line-through; }
+.rel-kind i { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+.rel-resize { position: absolute; left: 0; top: 0; width: 16px; height: 16px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, var(--muted) 0 2px, transparent 2px 5px, var(--muted) 5px 6px, transparent 6px); opacity: .6; z-index: 1; }
+@media (max-width: 760px) { .atlas-rel, .atlas-rel[data-size] { left: 8px; top: 8px; right: 8px; bottom: 8px; width: auto; height: auto; } }

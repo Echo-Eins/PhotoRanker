@@ -104,8 +104,8 @@ try {
   out.edges = await evaluate(`(() => { const m = window.__atlas.model; return m.edges.map((e) => [e.kind, m.t[e.a] <= m.t[e.b]]); })()`);
   out.edgesDrawn = await evaluate(`(() => { const r = window.__atlas.renderer(); return r.kind === '3d' ? !!r.edgeLines : true; })()`);
   await key('KeyG', 'g');
-  await waitFor(`document.querySelectorAll('.atlas-graph .node').length > 1`, 15000);
-  out.graphNodes = await evaluate(`document.querySelectorAll('.atlas-graph .node').length`);
+  await waitFor(`document.querySelectorAll('.atlas-rel .rel-node').length > 1`, 15000);
+  out.graphNodes = await evaluate(`document.querySelectorAll('.atlas-rel .rel-node').length`);
 
   // экскурсия по событию: показывает кадр, Esc — стоп
   await evaluate('window.__atlas.model.select([])');

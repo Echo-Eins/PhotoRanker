@@ -366,6 +366,17 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert all(d == ["CANVAS", None] for d in r["flip"]["during"]), r["flip"]
     assert all(t <= 640 for t in r["flip"]["tiers"]), r["flip"]
     assert r["flip"]["after"] == ["IMG", "1", True], r["flip"]
+    # связи выбранного: панель крупная, кадры — миниатюрами не меньше 40 px, фильтр видов,
+    # размеры, свернуть, щелчок мимо узлов не трогает выбор, щелчок по кадру — выбрать, назад
+    rel = r["rel"]
+    assert rel["w"] >= 480 and rel["h"] >= 380 and rel["nodes"] > 1 and rel["edges"] > 0, rel
+    assert rel["minPhoto"] >= 40 and rel["kinds"], rel
+    assert r["relFilter"] == [True, True], r["relFilter"]
+    sz = r["relSizes"]
+    assert sz["s0"] < sz["s1"] < sz["s2"] and sz["back"] == sz["s0"] and sz["min"] < 60, sz
+    assert r["relKeepsSelection"], r
+    assert r.get("relPick") == [True, True, True] and r.get("relBack"), (r.get("relPick"), r.get("relBack"))
+    assert r["relClosed"], r
     # цвет внутри группы — только её события: одно событие на все её кадры
     sl = r["scopedLegend"]
     assert sl["events"] > 1 and sl["legend"] == [[sl["legend"][0][0], sl["size"]]], sl

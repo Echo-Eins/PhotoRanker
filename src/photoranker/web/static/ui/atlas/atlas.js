@@ -9,7 +9,7 @@ import { focusLayout, graphLayout, ORDERS } from './graphlayout.js';
 import { chooseScope, existingScope, normalizeScope, scopeOptions, scopeTitle } from './scope.js';
 import { forget, image, placeholder, prefetch, previewUrl, readyImage, warmServer } from './prefetch.js';
 import { Tower } from './tower.js';
-import { showGraph } from './graph.js';
+import { RelationsPanel } from './relations.js';
 import { Labels } from './labels.js';
 import { Minimap } from './minimap.js';
 import { PageStore, loadImage } from './pages.js';
@@ -115,7 +115,7 @@ export async function renderAtlas(view, hash) {
         <div class="atlas-tour" hidden></div>
         <div class="atlas-tower" hidden></div>
       </div>
-      <aside class="atlas-right"><div class="atlas-selection"><p class="muted">Щелчок — выбрать кадр, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо.</p></div><div class="atlas-graph-panel" hidden></div></aside>
+      <aside class="atlas-right"><div class="atlas-selection"><p class="muted">Щелчок — выбрать кадр, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо.</p></div></aside>
       <footer class="atlas-bottom">
         <div class="atlas-layouts" role="group" aria-label="Раскладка">${LAYOUTS.map(([k, v], i) => `<button type="button" data-layout="${k}" title="${i + 1}">${v}</button>`).join('')}</div>
         <canvas class="atlas-timeline" aria-label="Лента времени: выделение — фильтр, двойной щелчок — снять"></canvas>
@@ -168,6 +168,14 @@ export async function renderAtlas(view, hash) {
   let hovered = -1; // кадр под курсором (его рёбра видны)
   let hoverPrefetch = null;
   let tower = null; // башня группы (tower.js), пока открыта
+  // связи выбранного — плавающая панель над сценой (G)
+  const relations = new RelationsPanel(stage, model, {
+    onPick: (id) => pickRelation(id),
+    onOpen: (id) => openRelation(id),
+    onClose: () => relations.hide(),
+    prefs,
+    savePrefs,
+  });
   let edgesTimer = null;
   // средние цвета миниатюр (режим «снимок») — по страницам; уменьшенных для этого хватает
   const applyTones = () => {
@@ -545,7 +553,7 @@ export async function renderAtlas(view, hash) {
       });
     }
     prefetchAround();
-    if (!$('.atlas-graph-panel').hidden) toggleGraph(true);
+    if (relations?.open) toggleGraph(true);
   }
 
   function selectionChanged() {
@@ -619,19 +627,36 @@ export async function renderAtlas(view, hash) {
     warmServer([...seq.slice(k), ...seq.slice(0, k)].slice(0, 600).map((j) => model.ids[j]));
   }
 
-  async function toggleGraph(show = $('.atlas-graph-panel').hidden) {
-    const panel = $('.atlas-graph-panel');
-    panel.hidden = !show;
-    if (!show) return;
+  /** Связи выбранного (relations.js): кадр — его, иначе — группы, в которую вошли. */
+  async function toggleGraph(show = !relations?.open) {
+    if (!relations) return;
+    if (!show) { relations.hide(); return; }
     const sel = model.selectedIndices();
     const node = sel.length === 1 ? model.ids[sel[0]] : model.focusGroup?.id;
-    if (!node) { panel.innerHTML = '<p class="muted">Выберите кадр или войдите в группу.</p>'; return; }
-    await showGraph(panel, model, node, 2, (id) => {
-      const i = model.index.get(id);
-      if (i != null) { model.select([i]); frameSelection(); return; }
-      const g = model.groups.find((x) => x.id === id);
-      if (g) flyToGroup(g);
-    }).catch(reportError);
+    if (!node) { relations.el.hidden = false; relations.status('Выберите кадр или войдите в группу — здесь будут его связи.'); return; }
+    if (relations.open && relations.centre === node && relations.data) return; // уже он
+    await relations.show(node).catch(reportError);
+  }
+
+  /** Узел графа связей: кадр области — выбрать (и в башне — перед глазами), группа — к ней. */
+  function pickRelation(id) {
+    const i = model.index.get(id);
+    if (i != null) {
+      model.select([i]);
+      if (tower) tower.focusOn(i); else frameSelection();
+      return;
+    }
+    const g = model.groups.find((x) => x.id === id);
+    if (g) flyToGroup(g);
+    else relations?.status('Этого кадра нет в выбранной области Атласа.');
+  }
+
+  function openRelation(id) {
+    const i = model.index.get(id);
+    if (i != null) { openPhoto(i); return; }
+    const g = model.groups.find((x) => x.id === id);
+    if (g) { closeTower(); flyToGroup(g, true); return; }
+    relations?.status('Этого кадра нет в выбранной области Атласа.');
   }
 
   async function decide(change) {
@@ -972,6 +997,7 @@ export async function renderAtlas(view, hash) {
       clearTimeout(searchTimer);
       clearTimeout(settleTimer);
       forget();
+      relations.destroy();
       window.removeEventListener('keyup', keyup);
       tour.stop();
       offs.forEach((f) => f());
@@ -993,6 +1019,8 @@ export async function renderAtlas(view, hash) {
         if (k === 'ArrowLeft') { e.preventDefault(); tour.prev(); }
         return;
       }
+      // Esc над панелью связей — закрыть её (а не снять выбор и не выйти из башни)
+      if (k === 'Escape' && relations.open && relations.el.matches(':hover')) { relations.hide(); return; }
       if (tower) {
         const T = tower.T;
         const sec = () => T.sections.findIndex((x) => Math.round(tower.goal) >= x.start && Math.round(tower.goal) < x.end);
@@ -1016,7 +1044,8 @@ export async function renderAtlas(view, hash) {
           KeyE: () => tower.zoom(1 / 1.25),
         };
         if (keys[k]) { e.preventDefault(); keys[k](); return; }
-        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyV', 'KeyG', 'KeyT', 'KeyM'].includes(k) || k.startsWith('Digit')) return; // полёт, раскладки, режимы — не в башне
+        if (k === 'KeyG') { e.preventDefault(); toggleGraph(); return; }
+        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyV', 'KeyT', 'KeyM'].includes(k) || k.startsWith('Digit')) return; // полёт, раскладки, режимы — не в башне
       }
       if (k === 'KeyB' && model.focusGroup && renderer?.kind === 'graph') { e.preventDefault(); openTower(); return; }
       if ((k === 'ArrowRight' || k === 'ArrowLeft') && model.focusGroup && renderer?.kind === 'graph') {

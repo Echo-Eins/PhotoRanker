@@ -248,6 +248,57 @@ try {
   await sleep(300);
   out.towerClosed = await evaluate(`({ tower: window.__atlas.tower(), override: window.__atlas.renderer().override, hidden: document.querySelector('.atlas-tower').hidden, mode: window.__atlas.layout().mode })`);
 
+  // связи выбранного: панель над сценой — крупно, миниатюры кадров, фильтр видов связей,
+  // размеры, свернуть, щелчок по узлу — выбрать (граф следует, «←» — назад), закрыть
+  await evaluate(`(() => { const a = window.__atlas; a.model.select([a.layout().sequence[0]]); })()`);
+  await sleep(500);
+  await evaluate("document.activeElement?.blur(); document.querySelector('.atlas').focus()");
+  await press('g', 'KeyG', 71);
+  await waitFor(`document.querySelectorAll('.atlas-rel .rel-node').length > 1`, 15000);
+  await sleep(300);
+  out.rel = await evaluate(`(() => {
+    const el = document.querySelector('.atlas-rel'); const b = el.getBoundingClientRect();
+    const photos = [...el.querySelectorAll('.rel-node.photo image')].map((i) => i.getBoundingClientRect());
+    return { w: b.width, h: b.height, nodes: el.querySelectorAll('.rel-node').length, edges: el.querySelectorAll('.rel-edge').length,
+      minPhoto: photos.length ? Math.min(...photos.map((r) => Math.min(r.width, r.height))) : 0, kinds: [...el.querySelectorAll('.rel-kind')].map((x) => x.dataset.kind) };
+  })()`);
+  // фильтр: скрыть первый вид связей — его рёбра пропали
+  out.relFilter = await evaluate(`(() => {
+    const el = document.querySelector('.atlas-rel'); const kind = el.querySelector('.rel-kind').dataset.kind;
+    el.querySelector('.rel-kind').click();
+    const hidden = [...el.querySelectorAll('.rel-edge.' + kind)].every((x) => x.style.display === 'none');
+    el.querySelector('.rel-kind').click();
+    const back = [...el.querySelectorAll('.rel-edge.' + kind)].every((x) => x.style.display !== 'none');
+    return [hidden, back];
+  })()`);
+  // размер: крупнее и во весь экран — больше; свернуть — полоска
+  out.relSizes = await evaluate(`(async () => {
+    const el = document.querySelector('.atlas-rel'); const area = () => { const r = el.getBoundingClientRect(); return Math.round(r.width * r.height); };
+    const s0 = area(); el.querySelector('[data-rel=size]').click(); await new Promise((r) => setTimeout(r, 100));
+    const s1 = area(); el.querySelector('[data-rel=size]').click(); await new Promise((r) => setTimeout(r, 100));
+    const s2 = area(); el.querySelector('[data-rel=size]').click(); await new Promise((r) => setTimeout(r, 100));
+    el.querySelector('[data-rel=min]').click(); const h = el.getBoundingClientRect().height; el.querySelector('[data-rel=min]').click();
+    return { s0, s1, s2, back: area(), min: h };
+  })()`);
+  // щелчок по пустому месту панели не трогает выбор в Атласе (события — панели)
+  const selBefore = await evaluate('window.__atlas.model.selectedIndices().join()');
+  const relBody = await evaluate(`(() => { const b = document.querySelector('.atlas-rel .rel-legend').getBoundingClientRect(); return [b.right - 6, b.top + b.height / 2]; })()`);
+  for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x: relBody[0], y: relBody[1], button: 'left', clickCount: 1 });
+  await sleep(200);
+  out.relKeepsSelection = (await evaluate('window.__atlas.model.selectedIndices().join()')) === selBefore;
+  // щелчок по кадру-соседу — выбран; граф — вокруг него; «←» — назад к прежнему
+  const target = await evaluate(`(() => { const n = [...document.querySelectorAll('.atlas-rel .rel-node.photo:not(.centre)')].find((x) => window.__atlas.model.index.has(x.dataset.id)); if (!n) return null; const r = n.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, n.dataset.id]; })()`);
+  if (target) {
+    for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x: target[0], y: target[1], button: 'left', clickCount: 1 });
+    await waitFor(`document.querySelector('.atlas-rel .rel-node.centre')?.dataset.id === ${JSON.stringify(target[2])}`, 8000).catch(() => null);
+    out.relPick = await evaluate(`[window.__atlas.model.ids[window.__atlas.model.selectedIndices()[0]] === ${JSON.stringify(target[2])}, document.querySelector('.atlas-rel .rel-node.centre')?.dataset.id === ${JSON.stringify(target[2])}, !document.querySelector('.atlas-rel [data-rel=back]').disabled]`);
+    await evaluate("document.querySelector('.atlas-rel [data-rel=back]').click()");
+    await sleep(900);
+    out.relBack = await evaluate(`document.querySelector('.atlas-rel .rel-node.centre')?.dataset.id !== ${JSON.stringify(target[2])}`);
+  }
+  await evaluate("document.querySelector('.atlas-rel [data-rel=close]').click()");
+  out.relClosed = await evaluate("document.querySelector('.atlas-rel').hidden");
+
   // порядок «по времени»: последовательность — по времени съёмки, адрес помнит порядок
   out.timeOrder = await evaluate(`(async () => {
     const s = document.querySelector('[data-order]'); s.value = 'time'; s.dispatchEvent(new Event('change'));

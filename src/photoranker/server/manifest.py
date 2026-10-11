@@ -1,0 +1,750 @@
+"""Манифест v1 — «таблица ответа» сервера (PLATFORM, раздел 4; docs/SERVER.md, раздел 7).
+
+Строится из каталога пакетно: по одному запросу на роль для всей съёмки, а не по кадру.
+Решение кадра — итог двух голосов:
+- система (ранжирование серий): лучший в серии и одиночный без брака — best; спорная
+  серия (два лучших почти равны) — второй review; серия, где брак у всех, — наименьший из
+  брака review (момент может быть неповторим, решать фотографу); брак — reject; прочие —
+  keep; кадр без оценки (не проанализирован, серий нет) — review;
+- пользователь (best / keep / reject / только звёзды). Его выбор главнее, а его best
+  заменяет выбор системы во всей серии: лучшие системы без решения пользователя — keep.
+Рейтинг: у брака −1 (так XMP понимают Lightroom и darktable), иначе звёзды пользователя,
+а без них — предложенный системой по профилю съёмки (SYSTEM_RATING).
+
+Разница ?since=R: кадры и группы, изменённые после ревизии R, целиком; id убранного — в
+removed. Помеченное с запасом (вся серия кадра, чьё решение поменялось: итог соседей
+зависит от него) — не ошибка: клиент просто перезаписывает запись.
+"""
+
+import csv
+import io
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from photoranker.analysis import findings as rules
+from photoranker.analysis.ranking import REJECT_CODES, WEIGHTS, RankingParams
+from photoranker.domain.decisions import Choice, Decision
+from photoranker.domain.exposure import ExposureReport
+from photoranker.domain.findings import FEATURE_TEXT, FINDING_TEXT, Finding, FindingCode
+from photoranker.domain.geometry import Box
+from photoranker.domain.photo import (
+    PhotoId,
+    PhotoLocation,
+    PhotoRecord,
+    Shoot,
+    ShootKind,
+    TimeSource,
+)
+from photoranker.domain.ranking import PhotoVerdict, SeriesRanking, ShootRanking
+from photoranker.domain.sharpness import FocusReport
+from photoranker.domain.subjects import Faces, SubjectCategory, Subjects, TargetLevel
+from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.stage import PhotoStage
+from photoranker.server.groups import Group, GroupKind, groups, sync_series
+from photoranker.storage.catalog import Catalog, shoot_scope
+from photoranker.storage.codec import decode
+from photoranker.web.library import camera_text
+
+SCHEMA_ID = "photoranker.manifest/1"
+SYSTEM_RATING = {"best": 4, "review": 3, "keep": 2, "reject": -1}
+DEFAULT_PRESET = {"name": "standard", "version": 1}
+FINDING_RULES = rules.FindingParams()
+RANKING = RankingParams()
+_WEIGHT = dict(WEIGHTS)
+_TIME_SOURCE = {
+    TimeSource.EXIF_ORIGINAL: "exif",
+    TimeSource.EXIF_DIGITIZED: "exif_digitized",
+    TimeSource.EXIF_MODIFIED: "exif_modified",
+    TimeSource.FILE_MTIME: "file_mtime",
+    TimeSource.UNKNOWN: None,
+}
+_ROLE_ORDER = {"primary": 0, "copy": 1, "raw": 2}
+CSV_COLUMNS = (
+    "photo_id", "client_path", "raw_path", "time", "camera", "lens", "focal_mm", "f_number",
+    "exposure_s", "iso", "decision", "decision_source", "rating", "color", "system_decision",
+    "rank", "of", "score", "contested", "reason", "series", "event", "scene", "place",
+    "persons", "animals", "findings", "keywords", "duplicate_of",
+)  # fmt: skip
+
+
+@dataclass(frozen=True, slots=True)
+class Requester:
+    """Для кого манифест: client.files — пути этого устройства."""
+
+    device_id: str  # «local» — этот компьютер без сопряжения
+    device_name: str
+    local: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SystemVote:
+    value: str
+    rank: int | None
+    of: int | None
+    score: float | None
+    contested: bool
+    reason: str
+    verdict: PhotoVerdict | None
+
+
+def _r(x: float | None, digits: int = 3) -> float | None:
+    return None if x is None else round(float(x), digits)
+
+
+def _box(b: Box | None) -> list[int] | None:
+    return None if b is None else [round(b.x0), round(b.y0), round(b.x1), round(b.y1)]
+
+
+def _iso(t: datetime | None) -> str | None:
+    return None if t is None else t.isoformat()
+
+
+def _zone(t: datetime | None) -> str | None:
+    if t is None or t.tzinfo is None:
+        return None
+    offset = t.utcoffset()
+    if offset is None:
+        return None
+    minutes = int(offset.total_seconds() // 60)
+    sign = "+" if minutes >= 0 else "-"
+    return f"{sign}{abs(minutes) // 60:02d}:{abs(minutes) % 60:02d}"
+
+
+def effect(f: Finding, verdict: PhotoVerdict | None) -> str:
+    """reject — из-за неё кадр в браке; warn — снижает балл; info — только пометка."""
+    if (
+        verdict is not None
+        and verdict.rejected
+        and f.code in REJECT_CODES
+        and f.severity >= RANKING.reject_severity
+    ):
+        return "reject"
+    return "warn" if _WEIGHT.get(f.code.value, 0.0) < 0 else "info"
+
+
+def finding_text(f: Finding, subjects: Subjects | None) -> str:
+    text = FINDING_TEXT.get(f.code, f.code.value)
+    if f.subject is None:
+        return text
+    kind = None
+    if subjects is not None:
+        kind = next((s.category for s in subjects.items if s.index == f.subject), None)
+    who = "у объекта"
+    if kind is SubjectCategory.PERSON:
+        who = "у человека"
+    elif kind is SubjectCategory.ANIMAL:
+        who = "у животного"
+    return f"{text} {who} №{f.subject + 1}"
+
+
+def _reject_texts(v: PhotoVerdict, subjects: Subjects | None) -> str:
+    bad = [f for f in v.findings if effect(f, v) == "reject"] or list(v.findings)
+    return ", ".join(finding_text(f, subjects) for f in bad[:3]) or "тяжёлые находки"
+
+
+def system_votes(
+    ranking: ShootRanking | None, subjects: Mapping[PhotoId, Subjects]
+) -> dict[PhotoId, tuple[SystemVote, SeriesRanking]]:
+    out: dict[PhotoId, tuple[SystemVote, SeriesRanking]] = {}
+    if ranking is None:
+        return out
+    for s in ranking.items:
+        size = len(s.verdicts)
+        good = [v for v in s.verdicts if v.analyzed and not v.rejected and v.contributions]
+        runner_up = good[1].photo if s.disputed and len(good) >= 2 else None
+        for v in s.verdicts:
+            subj = subjects.get(v.photo)
+            if not v.analyzed:
+                value, reason = "review", "Кадр ещё не проанализирован"
+            elif v.rank == 1 and v.rejected and size > 1:
+                value = "review"
+                reason = "Брак у всех кадров серии; этот — наименьший: " + _reject_texts(v, subj)
+            elif v.rejected:
+                value, reason = "reject", "Брак: " + _reject_texts(v, subj)
+            elif v.rank == 1:
+                value = "best"
+                reason = "Одиночный кадр без брака" if size == 1 else f"Лучший в серии из {size}"
+                if s.disputed:
+                    reason += "; второй почти равен — серия спорная"
+            elif v.photo == runner_up:
+                value, reason = "review", "Спорная серия: почти равен лучшему"
+            else:
+                value = "keep"
+                worst = sorted(
+                    (f for f in v.findings if effect(f, v) == "warn"), key=lambda f: -f.severity
+                )
+                rel = {c.feature: c.value for c in v.contributions}
+                if worst:
+                    detail = finding_text(worst[0], subj)
+                elif "focus.target_rel" in rel:
+                    detail = (
+                        f"резкость главного — {round(100 * rel['focus.target_rel'])} % от лучшего"
+                    )
+                elif "focus.frame_rel" in rel:
+                    detail = f"резкость кадра — {round(100 * rel['focus.frame_rel'])} % от лучшего"
+                else:
+                    detail = "ниже лучшего по баллу"
+                reason = f"{v.rank}-й из {size}: {detail}"
+            vote = SystemVote(
+                value,
+                v.rank if v.analyzed else None,
+                size,
+                _r(v.score) if v.analyzed else None,
+                s.disputed,
+                reason,
+                v,
+            )
+            out[v.photo] = (vote, s)
+    return out
+
+
+def _no_vote(reason: str) -> SystemVote:
+    return SystemVote("review", None, None, None, False, reason, None)
+
+
+def final_values(
+    votes: Mapping[PhotoId, SystemVote],
+    user: Mapping[PhotoId, Decision],
+    series_of: Mapping[PhotoId, Sequence[PhotoId]],
+) -> dict[PhotoId, str]:
+    """Итог: выбор пользователя, иначе системы; best пользователя в серии снимает лучших
+    системы без своего решения (они — keep)."""
+    out: dict[PhotoId, str] = {}
+    for pid, vote in votes.items():
+        mine = user.get(pid, Decision()).choice
+        if mine is not None:
+            out[pid] = mine.value
+            continue
+        value = vote.value
+        mates = series_of.get(pid, ())
+        if value == "best" and any(
+            user.get(m, Decision()).choice is Choice.BEST for m in mates if m != pid
+        ):
+            value = "keep"
+        out[pid] = value
+    return out
+
+
+def _load[T](
+    catalog: Catalog, shoot: Shoot, display: Pipeline, role: str, tp: type[T]
+) -> dict[PhotoId, T]:
+    if not display.has(role):
+        return {}
+    arts = catalog.shoot_artifacts(shoot.id, role, display.fingerprint(role))
+    return {
+        pid: decode(tp, a.payload)
+        for pid, a in arts.items()
+        if a.status == "ok" and a.payload is not None
+    }
+
+
+def _shoot_artifact[T](
+    catalog: Catalog, shoot: Shoot, display: Pipeline, role: str, tp: type[T]
+) -> T | None:
+    if not display.has(role):
+        return None
+    a = catalog.artifact(shoot_scope(shoot.id), role, display.fingerprint(role))
+    if a is None or a.status != "ok" or a.payload is None:
+        return None
+    return decode(tp, a.payload)
+
+
+def pipeline_digest(display: Pipeline) -> str:
+    import hashlib
+
+    roles = sorted(s.provides.name for s in display.order)
+    joined = "|".join(f"{r}={display.fingerprint(r)}" for r in roles)
+    return hashlib.sha256(joined.encode()).hexdigest()[:16]
+
+
+def refresh(catalog: Catalog, shoot: Shoot, display: Pipeline) -> Shoot:
+    """Группы-серии — по последнему расчёту серий (если он новее), и свежая ревизия."""
+    if display.has("series"):
+        sync_series(
+            catalog,
+            shoot.id,
+            catalog.artifact(shoot_scope(shoot.id), "series", display.fingerprint("series")),
+        )
+    fresh = catalog.shoot_by_id(shoot.id)
+    if fresh is None:
+        raise KeyError(f"нет съёмки {shoot.id}")
+    return fresh
+
+
+def build(
+    catalog: Catalog,
+    shoot: Shoot,
+    *,
+    display: Pipeline,
+    requester: Requester,
+    server: Mapping[str, Any],
+    since: int | None = None,
+) -> dict[str, Any]:
+    """shoot — после refresh: группы приведены к сериям, ревизия свежая."""
+    revision = shoot.revision
+    base = since if since is not None and 0 <= since <= revision else None
+
+    rows = catalog.shoot_photos(shoot.id)
+    locations: dict[PhotoId, list[PhotoLocation]] = {}
+    records: dict[PhotoId, PhotoRecord] = {}
+    for loc, rec in rows:
+        locations.setdefault(rec.id, []).append(loc)
+        records[rec.id] = rec
+    order = sorted(records, key=lambda p: _time_order(records[p]))
+
+    subjects = _load(catalog, shoot, display, "subjects", Subjects)
+    focus = _load(catalog, shoot, display, "focus", FocusReport)
+    faces = _load(catalog, shoot, display, "faces", Faces)
+    exposure = _load(catalog, shoot, display, "exposure", ExposureReport)
+    photo_roles = [s.provides.name for s in display.order if isinstance(s, PhotoStage)]
+    statuses = {
+        role: catalog.shoot_artifacts(shoot.id, role, display.fingerprint(role), payload=False)
+        for role in photo_roles
+    }
+    ranking = _shoot_artifact(catalog, shoot, display, "ranking", ShootRanking)
+    voted = system_votes(ranking, subjects)
+    no_ranking = (
+        "Оценки нет: модели не установлены"
+        if not display.has("ranking")
+        else "Оценки ещё нет: кадр не попал в расчёт серий"
+    )
+    votes = {p: voted[p][0] if p in voted else _no_vote(no_ranking) for p in records}
+    series_ranked = {p: voted[p][1].verdicts for p in voted}
+    mates = {p: tuple(v.photo for v in vs) for p, vs in series_ranked.items()}
+    user = catalog.decisions(shoot.id)
+    times = catalog.decision_times(shoot.id)
+    final = final_values(votes, user, mates)
+    keywords = catalog.keywords(shoot.id)
+
+    series_groups = groups(catalog, shoot.id, GroupKind.SERIES)
+    member_of: dict[PhotoId, list[Group]] = {}
+    for g in series_groups:
+        for pid in g.members:
+            member_of.setdefault(pid, []).append(g)
+
+    revisions: dict[tuple[str, str], int] = {
+        (c.entity, c.entity_id): c.revision for c in catalog.changes(shoot.id)
+    }
+    if base is not None:
+        changed = catalog.changes(shoot.id, base)
+        photo_ids = {PhotoId(c.entity_id) for c in changed if c.entity == "photo"}
+        # итог соседей по серии зависит от решения кадра — их тоже
+        for pid in list(photo_ids):
+            photo_ids.update(mates.get(pid, ()))
+            for g in member_of.get(pid, ()):
+                photo_ids.update(g.members)
+        group_ids = {c.entity_id for c in changed if c.entity == "group" and not c.deleted}
+        group_ids.update(g.id for pid in photo_ids for g in member_of.get(pid, ()))
+        removed_photos = sorted(
+            c.entity_id for c in changed if c.entity == "photo" and c.entity_id not in records
+        )
+        removed_groups = sorted(
+            c.entity_id
+            for c in changed
+            if c.entity == "group"
+            and c.deleted
+            and c.entity_id not in {g.id for g in series_groups}
+        )
+        selected = [p for p in order if p in photo_ids]
+        shown_groups = [g for g in series_groups if g.id in group_ids]
+    else:
+        removed_photos, removed_groups = [], []
+        selected = order
+        shown_groups = series_groups
+
+    files = _client_files(catalog, shoot, requester, locations)
+    errors: list[dict[str, Any]] = []
+    analysis: dict[PhotoId, dict[str, Any]] = {}
+    for pid in order:
+        missing = [r for r in photo_roles if pid not in statuses[r]]
+        failed = [r for r in photo_roles if (a := statuses[r].get(pid)) and a.status == "error"]
+        errors.extend(
+            {"photo_id": pid, "stage": role, "message": statuses[role][pid].error or ""}
+            for role in failed
+        )
+        status = "error" if failed else "partial" if missing else "done"
+        analysis[pid] = {"status": status, "missing": missing}
+
+    group_records = [_group(g, shoot, records, final, revisions) for g in shown_groups]
+    photos = [
+        _photo(
+            pid,
+            shoot,
+            records[pid],
+            locations[pid],
+            votes[pid],
+            final[pid],
+            user.get(pid),
+            times.get(pid),
+            member_of.get(pid, []),
+            final,
+            analysis[pid],
+            files.get(pid),
+            subjects.get(pid),
+            focus.get(pid),
+            faces.get(pid),
+            exposure.get(pid),
+            keywords.get(pid, ()),
+            revisions.get(("photo", pid), 0),
+        )
+        for pid in selected
+    ]
+    times_known = [t for r in records.values() if (t := r.capture.captured_at) is not None]
+    camera_clock = lambda t: t.replace(tzinfo=None)  # noqa: E731 — пояс есть не у всех кадров
+    counts = {
+        v: sum(1 for p in order if final[p] == v) for v in ("best", "keep", "review", "reject")
+    }
+    return {
+        "schema": SCHEMA_ID,
+        "generated_at": datetime.now(UTC).astimezone().isoformat(timespec="seconds"),
+        "revision": revision,
+        "base_revision": base,
+        "server": dict(server) | {"pipeline": pipeline_digest(display)},
+        "shoot": {
+            "id": shoot.id,
+            "name": shoot.name,
+            "kind": shoot.kind.value,
+            "first": _iso(min(times_known, key=camera_clock)) if times_known else None,
+            "last": _iso(max(times_known, key=camera_clock)) if times_known else None,
+        },
+        "device": {"id": requester.device_id, "name": requester.device_name},
+        "preset": dict(DEFAULT_PRESET),
+        "summary": {
+            "photos": len(order),
+            "analyzed": sum(1 for p in order if analysis[p]["status"] == "done"),
+            "series": len(series_groups),
+            **counts,
+            "duplicates": 0,
+            "errors": len({e["photo_id"] for e in errors}),
+        },
+        "groups": group_records,
+        "photos": photos,
+        "removed": {"photos": removed_photos, "groups": removed_groups},
+        "errors": errors,
+    }
+
+
+def _time_order(rec: PhotoRecord) -> tuple[int, float, str]:
+    from photoranker.storage.catalog import capture_sort_key
+
+    key = capture_sort_key(rec.capture)
+    return (0, key, rec.id) if key is not None else (1, 0.0, rec.id)
+
+
+def _client_files(
+    catalog: Catalog,
+    shoot: Shoot,
+    requester: Requester,
+    locations: Mapping[PhotoId, Sequence[PhotoLocation]],
+) -> dict[PhotoId, list[dict[str, Any]]]:
+    """Файлы кадров у запросившего устройства. У папки на диске сервера «устройство» —
+    этот компьютер: пути относительно папки съёмки, только для локального запроса."""
+    out: dict[PhotoId, list[dict[str, Any]]] = {}
+    if shoot.kind is ShootKind.PATH:
+        if not requester.local:
+            return out
+        for pid, locs in locations.items():
+            for i, loc in enumerate(sorted(locs, key=lambda x: x.rel_path)):
+                mtime = datetime.fromtimestamp(loc.mtime_ns / 1e9).astimezone()
+                out.setdefault(pid, []).append(
+                    {
+                        "path": loc.rel_path,
+                        "role": "primary" if i == 0 else "copy",
+                        "size": loc.byte_size,
+                        "mtime": mtime.isoformat(timespec="seconds"),
+                    }
+                )
+        return out
+    rows = catalog.fetch(
+        "SELECT photo_id, client_path, role, byte_size, mtime FROM client_files"
+        " WHERE shoot_id = ? AND device_id = ?",
+        (shoot.id, requester.device_id),
+    )
+    for r in sorted(rows, key=lambda r: (_ROLE_ORDER.get(r["role"], 9), r["client_path"])):
+        out.setdefault(PhotoId(r["photo_id"]), []).append(
+            {
+                "path": r["client_path"],
+                "role": r["role"],
+                "size": r["byte_size"],
+                "mtime": r["mtime"],
+            }
+        )
+    return out
+
+
+def _photo(
+    pid: PhotoId,
+    shoot: Shoot,
+    rec: PhotoRecord,
+    locs: Sequence[PhotoLocation],
+    vote: SystemVote,
+    value: str,
+    user: Decision | None,
+    when: tuple[str, str | None] | None,
+    member_of: Sequence[Group],
+    final: Mapping[PhotoId, str],
+    analysis: Mapping[str, Any],
+    files: list[dict[str, Any]] | None,
+    subjects: Subjects | None,
+    focus: FocusReport | None,
+    faces: Faces | None,
+    exposure: ExposureReport | None,
+    keywords: Iterable[str],
+    revision: int,
+) -> dict[str, Any]:
+    c = rec.capture
+    v = vote.verdict
+    u = user if user is not None and not user.is_default else None
+    rating = -1 if value == "reject" else (u.rating if u and u.rating else SYSTEM_RATING[value])
+    rel = min(loc.rel_path for loc in locs)
+    stored = rel.rsplit("/", 1)[-1]
+    source = "raw_preview" if shoot.kind is ShootKind.UPLOAD and stored != pid else "file"
+    series = None
+    if member_of:
+        g = member_of[0]
+        series = {
+            "id": g.id,
+            "position": g.members.index(pid) + 1,
+            "size": len(g.members),
+            "best": [m for m in g.members if final.get(m) == "best"],
+        }
+    return {
+        "photo_id": pid,
+        "revision": revision,
+        "client": None if not files else {"files": files},
+        "image": {
+            "format": rec.format.value,
+            "source": source,
+            "width": rec.size.width,
+            "height": rec.size.height,
+        },
+        "capture": {
+            "time": _iso(c.captured_at),
+            "time_zone": _zone(c.captured_at),
+            "time_source": _TIME_SOURCE.get(c.time_source),
+            "camera": camera_text(c) or None,
+            "lens": c.lens,
+            "focal_mm": _r(c.focal_length_mm, 1),
+            "f_number": _r(c.f_number, 1),
+            "exposure_s": _r(c.exposure_time_s, 6),
+            "iso": c.iso,
+            "gps": None,
+        },
+        "analysis": dict(analysis),
+        "decision": {
+            "value": value,
+            "rating": rating,
+            "color": u.color.value if u and u.color else None,
+            "source": "user" if u else "system",
+            "system": {
+                "value": vote.value,
+                "rating": SYSTEM_RATING[vote.value],
+                "color": None,
+                "rank": vote.rank,
+                "of": vote.of,
+                "score": vote.score,
+                "contested": vote.contested,
+                "reason": vote.reason,
+            },
+            "user": None
+            if u is None
+            else {
+                "value": u.choice.value if u.choice else None,
+                "rating": u.rating,
+                "color": u.color.value if u.color else None,
+                "at": when[0] if when else None,
+            },
+        },
+        "series": series,
+        "main": _main(focus, subjects, v),
+        "findings": []
+        if v is None
+        else [
+            {
+                "code": f.code.value,
+                "effect": effect(f, v),
+                "severity": _r(f.severity, 2),
+                "confidence": _r(f.confidence, 2),
+                "subject": f.subject,
+                "region": _box(f.region),
+                "text": finding_text(f, subjects),
+                "evidence": {k: _r(x) for k, x in f.evidence.items()},
+            }
+            for f in v.findings
+        ],
+        "contributions": []
+        if v is None
+        else [
+            {
+                "code": x.feature,
+                "value": _r(x.value),
+                "weight": x.weight,
+                "amount": _r(x.amount),
+                "text": FEATURE_TEXT.get(x.feature, x.feature),
+            }
+            for x in v.contributions
+        ],
+        "subjects": None
+        if subjects is None
+        else [
+            {
+                "index": s.index,
+                "kind": s.category.value,
+                "label": s.label,
+                "box": _box(s.box),
+                "score": _r(s.score),
+                "prominence": _r(s.prominence),
+                "face": _box(s.face.box) if s.face is not None else None,
+                "person": None,
+            }
+            for s in subjects.items
+        ],
+        "people": _people(subjects, faces),
+        "animals": None
+        if subjects is None
+        else {
+            "count": sum(s.category is SubjectCategory.ANIMAL for s in subjects.items),
+            "labels": sorted(
+                {s.label for s in subjects.items if s.category is SubjectCategory.ANIMAL}
+            ),
+        },
+        "exposure": _exposure(exposure, v),
+        "keywords": list(keywords),
+        "groups": [g.id for g in member_of],
+        "duplicate_of": None,
+        "place": None,
+        "ui_path": f"/#/s/{shoot.id}/p/{pid}",
+    }
+
+
+def _main(
+    report: FocusReport | None, subjects: Subjects | None, v: PhotoVerdict | None
+) -> dict[str, Any] | None:
+    if report is None:
+        return None
+    if v is not None and v.analyzed:
+        subject = v.main_subject
+    else:
+        subject = rules.main_subject(report, FINDING_RULES, subjects)
+    targets = rules.subject_targets(report, subject, FINDING_RULES)
+    found = None
+    if subject is not None and subjects is not None:
+        found = next((s for s in subjects.items if s.index == subject), None)
+    t = targets[0] if targets else None
+    rel = None
+    if v is not None:
+        rel = next((c.value for c in v.contributions if c.feature == "focus.target_rel"), None)
+    return {
+        "kind": found.category.value if found is not None else "scene",
+        "label": found.label if found is not None else None,
+        "subject": subject,
+        "target": (t.target.level if t is not None else TargetLevel.FRAME).name.lower(),
+        "sharpness": {
+            "sigma": _r(t.edge_sigma_frame if t is not None else report.frame_sigma_frame),
+            "vs_best": _r(rel),
+        },
+    }
+
+
+def _people(subjects: Subjects | None, faces: Faces | None) -> dict[str, Any] | None:
+    if subjects is None and faces is None:
+        return None
+    count = None
+    if subjects is not None:
+        count = sum(s.category is SubjectCategory.PERSON for s in subjects.items)
+    closed = smiling = None
+    if faces is not None:
+        states = [rules.face_eyes_state(f, FINDING_RULES) for f in faces.items]
+        closed = states.count("closed")
+        smiling = sum(rules.smiling(f, FINDING_RULES) for f in faces.items)
+        count = max(count or 0, len(faces.items))
+    return {"count": count, "eyes_closed": closed, "smiling": smiling}
+
+
+def _exposure(r: ExposureReport | None, v: PhotoVerdict | None) -> dict[str, Any] | None:
+    if r is None:
+        return None
+    median = None
+    main = v.main_subject if v is not None else None
+    for s in r.subjects:
+        if s.subject == main:
+            tones = s.face or s.body
+            median = None if tones is None else tones.p50
+    return {
+        "subject_median": _r(median),
+        "clipped_high": _r(r.frame.clipped),
+        "clipped_low": _r(r.frame.crushed),
+    }
+
+
+def _group(
+    g: Group,
+    shoot: Shoot,
+    records: Mapping[PhotoId, PhotoRecord],
+    final: Mapping[PhotoId, str],
+    revisions: Mapping[tuple[str, str], int],
+) -> dict[str, Any]:
+    members = [m for m in g.members if m in records]
+    times = [t for m in members if (t := records[m].capture.captured_at) is not None]
+    clock = lambda t: t.replace(tzinfo=None)  # noqa: E731
+    best = [m for m in members if final.get(m) == "best"]
+    cover = best[0] if best else (members[0] if members else None)
+    return {
+        "id": g.id,
+        "revision": revisions.get(("group", g.id), 0),
+        "kind": g.kind.value,
+        "name": g.name,
+        "name_source": g.name_source,
+        "parent": g.parent,
+        "size": len(members),
+        "cover": cover,
+        "time": {
+            "first": _iso(min(times, key=clock)) if times else None,
+            "last": _iso(max(times, key=clock)) if times else None,
+        },
+        "stats": {
+            v: sum(1 for m in members if final.get(m) == v)
+            for v in ("best", "keep", "review", "reject")
+        },
+        "geo": None,
+        "rule": None,
+        "ui_path": f"/#/s/{shoot.id}/p/{cover}" if cover else f"/#/s/{shoot.id}",
+    }
+
+
+def to_csv(manifest: Mapping[str, Any]) -> bytes:
+    """Одна строка — один кадр (PLATFORM, раздел 4.4); UTF-8 с BOM — так его открывает
+    Excel; списки — через «; », группы — по именам."""
+    names = {g["id"]: g["name"] for g in manifest["groups"]}
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\r\n")
+    w.writerow(CSV_COLUMNS)
+    for p in manifest["photos"]:
+        files = (p["client"] or {}).get("files", [])
+        primary = next((f["path"] for f in files if f["role"] == "primary"), "")
+        raw = "; ".join(f["path"] for f in files if f["role"] == "raw")
+        c, d, s = p["capture"], p["decision"], p["decision"]["system"]
+        series = p["series"]["id"] if p["series"] else None
+        w.writerow(
+            [
+                p["photo_id"], primary, raw, c["time"] or "", c["camera"] or "", c["lens"] or "",
+                _cell(c["focal_mm"]), _cell(c["f_number"]), _cell(c["exposure_s"]), _cell(c["iso"]),
+                d["value"], d["source"], d["rating"], d["color"] or "", s["value"],
+                _cell(s["rank"]), _cell(s["of"]), _cell(s["score"]),
+                "да" if s["contested"] else "", s["reason"],
+                names.get(series, "") if series else "", "", "", "",
+                "", "; ".join((p["animals"] or {}).get("labels", [])),
+                "; ".join(f["code"] for f in p["findings"]), "; ".join(p["keywords"]),
+                p["duplicate_of"] or "",
+            ]
+        )  # fmt: skip
+    return "﻿".encode() + buf.getvalue().encode("utf-8")
+
+
+def _cell(x: object) -> str:
+    return "" if x is None else str(x)
+
+
+__all__ = ["CSV_COLUMNS", "SCHEMA_ID", "FindingCode", "Requester", "build", "refresh", "to_csv"]

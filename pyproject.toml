@@ -36,6 +36,7 @@ dev = [
     "httpx2>=2.13",  # TestClient для веб-сервера (Starlette ≥ 1.7 ждёт httpx2)
     "ruff>=0.14",
     "mypy>=1.18",
+    "types-jsonschema>=4.23",
 ]
 
 [project.scripts]
@@ -46,6 +47,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "photoranker.web" = ["static/*", "static/ui/*"]
+"photoranker.server" = ["schemas/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

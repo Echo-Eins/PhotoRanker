@@ -171,9 +171,18 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
             "<p><a href='/'>← к библиотеке</a></p>"
         )
 
-    from photoranker.server.api import devices, events, jobs, media, shoots, system, uploads
+    from photoranker.server.api import (
+        devices,
+        events,
+        jobs,
+        manifest,
+        media,
+        shoots,
+        system,
+        uploads,
+    )
 
-    for module in (system, devices, shoots, jobs, media, events, uploads):
+    for module in (system, devices, shoots, jobs, media, events, uploads, manifest):
         app.include_router(module.router)
     app.include_router(devices.page)
     return app

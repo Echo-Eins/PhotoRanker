@@ -24,6 +24,29 @@ class FindingCode(StrEnum):
     CUT_AT_JOINT = "framing.cut_at_joint"  # край кадра проходит по суставу
 
 
+# Слова для людей: манифест, CSV, отчёты. Страница держит тот же словарь (static/ui/core.js,
+# FINDING_TEXT) — их равенство проверяет test_manifest.py.
+FINDING_TEXT: Mapping[FindingCode, str] = {
+    FindingCode.FOCUS_MISSED: "фокус мимо",
+    FindingCode.SOFT_OVERALL: "мягко",
+    FindingCode.CAMERA_SHAKE: "шевелёнка",
+    FindingCode.SUBJECT_MOTION: "смаз объекта",
+    FindingCode.EYES_CLOSED: "закрыты глаза",
+    FindingCode.EYES_HALF_CLOSED: "полузакрыты глаза",
+    FindingCode.HIGHLIGHTS_CLIPPED: "выбиты света",
+    FindingCode.SHADOWS_CRUSHED: "провалены тени",
+    FindingCode.SUBJECT_UNDEREXPOSED: "недодержка",
+    FindingCode.SUBJECT_OVEREXPOSED: "пересвет",
+    FindingCode.SUBJECT_CUT: "срезано лицо",
+    FindingCode.CUT_AT_JOINT: "край по суставу",
+}
+FEATURE_TEXT: Mapping[str, str] = {
+    "focus.target_rel": "резкость главного (от лучшего в серии)",
+    "focus.frame_rel": "резкость кадра (от лучшего в серии)",
+    **{code.value: text for code, text in FINDING_TEXT.items()},
+}
+
+
 @dataclass(frozen=True, slots=True)
 class Finding:
     code: FindingCode

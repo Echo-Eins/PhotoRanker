@@ -21,6 +21,7 @@ class ServerConfig:
     network: bool = False  # слушатель сети (HTTPS) — только явно
     network_host: str = "0.0.0.0"
     network_port: int = NETWORK_PORT
+    strict: bool = False  # каждый манифест проверяется схемой перед ответом (отладка клиентов)
     # пределы загрузки (недоверенный ввод, docs/SERVER.md, раздел 6)
     max_object_bytes: int = 1 << 30
     max_chunk_bytes: int = 64 << 20

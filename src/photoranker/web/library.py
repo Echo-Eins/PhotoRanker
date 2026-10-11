@@ -386,6 +386,7 @@ class Library:
 
     def __init__(self, catalog_path: Path, display: Pipeline) -> None:
         self.catalog_path = catalog_path
+        self.display = display
         self._catalog = Catalog(catalog_path)  # заодно миграции
         self._lock = threading.RLock()
         self._fp = {role: display.fingerprint(role) for role in DISPLAY_ROLES}

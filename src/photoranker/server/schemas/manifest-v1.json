@@ -1,0 +1,369 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://photoranker.local/schemas/manifest-v1.json",
+  "title": "Манифест PhotoRanker v1",
+  "description": "Ответ сервера по съёмке (docs/PLATFORM.md, раздел 4). Новые поля добавляются без смены версии — клиенты пропускают незнакомые, поэтому лишние поля схема не запрещает. Закрытые перечисления (decision.value, decision.user.value, findings[].effect, analysis.status) меняются только с версией; открытые (коды находок, виды групп, time_source, image.format, image.source, роли файлов, main.kind, main.target) пополняются без неё.",
+  "type": "object",
+  "required": ["schema", "generated_at", "revision", "base_revision", "server", "shoot", "device", "preset", "summary", "groups", "photos", "removed", "errors"],
+  "properties": {
+    "schema": {"const": "photoranker.manifest/1"},
+    "generated_at": {"$ref": "#/$defs/time"},
+    "revision": {"type": "integer", "minimum": 0},
+    "base_revision": {"type": ["integer", "null"], "minimum": 0},
+    "server": {
+      "type": "object",
+      "required": ["name", "version", "code", "pipeline"],
+      "properties": {
+        "name": {"type": "string"},
+        "version": {"type": "string"},
+        "code": {"type": "string"},
+        "pipeline": {"type": "string"}
+      }
+    },
+    "shoot": {
+      "type": "object",
+      "required": ["id", "name", "first", "last"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "kind": {"type": "string"},
+        "first": {"$ref": "#/$defs/time_or_null"},
+        "last": {"$ref": "#/$defs/time_or_null"}
+      }
+    },
+    "device": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {"id": {"type": "string"}, "name": {"type": "string"}}
+    },
+    "preset": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {"name": {"type": "string"}, "version": {"type": "integer"}}
+    },
+    "summary": {
+      "type": "object",
+      "required": ["photos", "analyzed", "series", "best", "keep", "review", "reject", "duplicates", "errors"],
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "groups": {"type": "array", "items": {"$ref": "#/$defs/group"}},
+    "photos": {"type": "array", "items": {"$ref": "#/$defs/photo"}},
+    "removed": {
+      "type": "object",
+      "required": ["photos", "groups"],
+      "properties": {
+        "photos": {"type": "array", "items": {"$ref": "#/$defs/photo_id"}},
+        "groups": {"type": "array", "items": {"$ref": "#/$defs/group_id"}}
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["photo_id", "stage", "message"],
+        "properties": {
+          "photo_id": {"$ref": "#/$defs/photo_id"},
+          "stage": {"type": "string"},
+          "message": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "photo_id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+    "group_id": {"type": "string", "pattern": "^[a-z]{3}_[0-9a-z]+$"},
+    "time": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?([+-]\\d{2}:\\d{2}|Z)?$"},
+    "time_or_null": {"anyOf": [{"$ref": "#/$defs/time"}, {"type": "null"}]},
+    "box": {
+      "type": "array",
+      "items": {"type": "integer"},
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "box_or_null": {"anyOf": [{"$ref": "#/$defs/box"}, {"type": "null"}]},
+    "unit": {"type": "number", "minimum": 0, "maximum": 1},
+    "number_or_null": {"type": ["number", "null"]},
+    "decision_value": {"enum": ["best", "keep", "review", "reject", "duplicate"]},
+    "color": {"enum": ["red", "yellow", "green", "blue", "purple", null]},
+    "rating": {"type": "integer", "minimum": -1, "maximum": 5},
+    "file": {
+      "type": "object",
+      "required": ["path", "role", "size", "mtime"],
+      "properties": {
+        "path": {"type": "string"},
+        "role": {"type": "string", "description": "открытое перечисление: primary, copy, raw"},
+        "size": {"type": "integer", "minimum": 0},
+        "mtime": {"type": ["string", "null"]}
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": ["id", "revision", "kind", "name", "name_source", "parent", "size", "cover", "time", "stats", "geo", "rule", "ui_path"],
+      "properties": {
+        "id": {"$ref": "#/$defs/group_id"},
+        "revision": {"type": "integer", "minimum": 0},
+        "kind": {"type": "string", "description": "открытое перечисление: event, scene, series, visual, person, animal, place, finding, decision, album, manual"},
+        "name": {"type": "string"},
+        "name_source": {"enum": ["auto", "user"]},
+        "parent": {"anyOf": [{"$ref": "#/$defs/group_id"}, {"type": "null"}]},
+        "size": {"type": "integer", "minimum": 0},
+        "cover": {"anyOf": [{"$ref": "#/$defs/photo_id"}, {"type": "null"}]},
+        "time": {
+          "type": "object",
+          "required": ["first", "last"],
+          "properties": {"first": {"$ref": "#/$defs/time_or_null"}, "last": {"$ref": "#/$defs/time_or_null"}}
+        },
+        "stats": {
+          "type": "object",
+          "required": ["best", "keep", "review", "reject"],
+          "additionalProperties": {"type": "integer", "minimum": 0}
+        },
+        "geo": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["lat", "lon", "radius_m"],
+              "properties": {
+                "lat": {"type": "number", "minimum": -90, "maximum": 90},
+                "lon": {"type": "number", "minimum": -180, "maximum": 180},
+                "radius_m": {"type": "number", "minimum": 0}
+              }
+            }
+          ]
+        },
+        "rule": {"type": ["string", "null"]},
+        "ui_path": {"type": "string"}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["code", "effect", "severity", "confidence", "subject", "region", "text", "evidence"],
+      "properties": {
+        "code": {"type": "string", "description": "открытое перечисление FindingCode"},
+        "effect": {"enum": ["reject", "warn", "info"]},
+        "severity": {"$ref": "#/$defs/unit"},
+        "confidence": {"$ref": "#/$defs/unit"},
+        "subject": {"type": ["integer", "null"], "minimum": 0},
+        "region": {"$ref": "#/$defs/box_or_null"},
+        "text": {"type": "string"},
+        "evidence": {"type": "object", "additionalProperties": {"$ref": "#/$defs/number_or_null"}}
+      }
+    },
+    "contribution": {
+      "type": "object",
+      "required": ["code", "value", "weight", "amount", "text"],
+      "properties": {
+        "code": {"type": "string"},
+        "value": {"$ref": "#/$defs/number_or_null"},
+        "weight": {"type": "number"},
+        "amount": {"$ref": "#/$defs/number_or_null"},
+        "text": {"type": "string"}
+      }
+    },
+    "subject": {
+      "type": "object",
+      "required": ["index", "kind", "label", "box", "score", "prominence", "face", "person"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "kind": {"type": "string", "description": "открытое перечисление: person, animal, object"},
+        "label": {"type": "string"},
+        "box": {"$ref": "#/$defs/box"},
+        "score": {"$ref": "#/$defs/unit"},
+        "prominence": {"$ref": "#/$defs/unit"},
+        "face": {"$ref": "#/$defs/box_or_null"},
+        "person": {"anyOf": [{"$ref": "#/$defs/group_id"}, {"type": "null"}]}
+      }
+    },
+    "photo": {
+      "type": "object",
+      "required": ["photo_id", "revision", "client", "image", "capture", "analysis", "decision", "series", "main", "findings", "contributions", "subjects", "people", "animals", "exposure", "keywords", "groups", "duplicate_of", "place", "ui_path"],
+      "properties": {
+        "photo_id": {"$ref": "#/$defs/photo_id"},
+        "revision": {"type": "integer", "minimum": 0},
+        "client": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["files"],
+              "properties": {"files": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file"}}}
+            }
+          ]
+        },
+        "image": {
+          "type": "object",
+          "required": ["format", "source", "width", "height"],
+          "properties": {
+            "format": {"type": "string"},
+            "source": {"type": "string", "description": "открытое перечисление: file, raw_preview"},
+            "width": {"type": "integer", "minimum": 1},
+            "height": {"type": "integer", "minimum": 1}
+          }
+        },
+        "capture": {
+          "type": "object",
+          "required": ["time", "time_zone", "time_source", "camera", "lens", "focal_mm", "f_number", "exposure_s", "iso", "gps"],
+          "properties": {
+            "time": {"$ref": "#/$defs/time_or_null"},
+            "time_zone": {"type": ["string", "null"], "pattern": "^[+-]\\d{2}:\\d{2}$"},
+            "time_source": {"type": ["string", "null"]},
+            "camera": {"type": ["string", "null"]},
+            "lens": {"type": ["string", "null"]},
+            "focal_mm": {"$ref": "#/$defs/number_or_null"},
+            "f_number": {"$ref": "#/$defs/number_or_null"},
+            "exposure_s": {"$ref": "#/$defs/number_or_null"},
+            "iso": {"type": ["integer", "null"]},
+            "gps": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "required": ["lat", "lon", "source"],
+                  "properties": {
+                    "lat": {"type": "number", "minimum": -90, "maximum": 90},
+                    "lon": {"type": "number", "minimum": -180, "maximum": 180},
+                    "source": {"type": "string"}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "analysis": {
+          "type": "object",
+          "required": ["status", "missing"],
+          "properties": {
+            "status": {"enum": ["done", "partial", "error"]},
+            "missing": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "decision": {
+          "type": "object",
+          "required": ["value", "rating", "color", "source", "system", "user"],
+          "properties": {
+            "value": {"$ref": "#/$defs/decision_value"},
+            "rating": {"$ref": "#/$defs/rating"},
+            "color": {"$ref": "#/$defs/color"},
+            "source": {"enum": ["user", "system"]},
+            "system": {
+              "type": "object",
+              "required": ["value", "rating", "color", "rank", "of", "score", "contested", "reason"],
+              "properties": {
+                "value": {"$ref": "#/$defs/decision_value"},
+                "rating": {"$ref": "#/$defs/rating"},
+                "color": {"$ref": "#/$defs/color"},
+                "rank": {"type": ["integer", "null"], "minimum": 1},
+                "of": {"type": ["integer", "null"], "minimum": 1},
+                "score": {"$ref": "#/$defs/number_or_null"},
+                "contested": {"type": "boolean"},
+                "reason": {"type": "string"}
+              }
+            },
+            "user": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "required": ["value", "rating", "color", "at"],
+                  "properties": {
+                    "value": {"enum": ["best", "keep", "reject", null]},
+                    "rating": {"type": "integer", "minimum": 0, "maximum": 5},
+                    "color": {"$ref": "#/$defs/color"},
+                    "at": {"type": ["string", "null"]}
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "series": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["id", "position", "size", "best"],
+              "properties": {
+                "id": {"$ref": "#/$defs/group_id"},
+                "position": {"type": "integer", "minimum": 1},
+                "size": {"type": "integer", "minimum": 1},
+                "best": {"type": "array", "items": {"$ref": "#/$defs/photo_id"}}
+              }
+            }
+          ]
+        },
+        "main": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["kind", "label", "subject", "target", "sharpness"],
+              "properties": {
+                "kind": {"type": "string"},
+                "label": {"type": ["string", "null"]},
+                "subject": {"type": ["integer", "null"], "minimum": 0},
+                "target": {"type": "string"},
+                "sharpness": {
+                  "type": "object",
+                  "required": ["sigma", "vs_best"],
+                  "properties": {"sigma": {"$ref": "#/$defs/number_or_null"}, "vs_best": {"$ref": "#/$defs/number_or_null"}}
+                }
+              }
+            }
+          ]
+        },
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+        "contributions": {"type": "array", "items": {"$ref": "#/$defs/contribution"}},
+        "subjects": {"anyOf": [{"type": "null"}, {"type": "array", "items": {"$ref": "#/$defs/subject"}}]},
+        "people": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["count", "eyes_closed", "smiling"],
+              "properties": {
+                "count": {"type": ["integer", "null"], "minimum": 0},
+                "eyes_closed": {"type": ["integer", "null"], "minimum": 0},
+                "smiling": {"type": ["integer", "null"], "minimum": 0}
+              }
+            }
+          ]
+        },
+        "animals": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["count", "labels"],
+              "properties": {"count": {"type": "integer", "minimum": 0}, "labels": {"type": "array", "items": {"type": "string"}}}
+            }
+          ]
+        },
+        "exposure": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["subject_median", "clipped_high", "clipped_low"],
+              "properties": {
+                "subject_median": {"anyOf": [{"$ref": "#/$defs/unit"}, {"type": "null"}]},
+                "clipped_high": {"$ref": "#/$defs/unit"},
+                "clipped_low": {"$ref": "#/$defs/unit"}
+              }
+            }
+          ]
+        },
+        "keywords": {"type": "array", "items": {"type": "string"}},
+        "groups": {"type": "array", "items": {"$ref": "#/$defs/group_id"}},
+        "duplicate_of": {"anyOf": [{"$ref": "#/$defs/photo_id"}, {"type": "null"}]},
+        "place": {
+          "anyOf": [
+            {"type": "null"},
+            {"type": "object", "required": ["id", "name"], "properties": {"id": {"$ref": "#/$defs/group_id"}, "name": {"type": "string"}}}
+          ]
+        },
+        "ui_path": {"type": "string"}
+      }
+    }
+  }
+}

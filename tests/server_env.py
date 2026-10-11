@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 
+from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server.app import create_app
 from photoranker.server.config import NETWORK_PORT, ServerConfig
@@ -28,6 +29,7 @@ def server(
     catalog: Path | None = None,
     network: bool = False,
     workers: int = 0,
+    display: Pipeline | None = None,
     **overrides: Any,
 ) -> Iterator[tuple[Services, TestClient]]:
     """overrides — поля ServerConfig (пределы загрузки и прочее)."""
@@ -38,7 +40,7 @@ def server(
         name="Тест-ПК",
         **overrides,
     )
-    services = start(config, setup=setup, previews_dir=root / "previews")
+    services = start(config, setup=setup, previews_dir=root / "previews", display=display)
     app = create_app(services, local_hosts=["testserver"])
     try:
         with TestClient(app) as client:

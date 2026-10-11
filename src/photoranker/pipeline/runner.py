@@ -23,6 +23,7 @@
 """
 
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -68,6 +69,7 @@ def default_workers() -> int:
     return max(1, min(8, (os.cpu_count() or 2) // 2))
 
 
+@functools.cache
 def code_version() -> str:
     """Версия пакета и коммит (с пометкой о незакоммиченных изменениях), если есть git."""
     version = photoranker.__version__

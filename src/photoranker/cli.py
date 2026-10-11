@@ -322,6 +322,7 @@ def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
         device=args.device,
         no_models=args.no_models,
         worker_memory_bytes=args.worker_memory,
+        strict=getattr(args, "strict", False),
         **extra,
     )
 
@@ -511,6 +512,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             p.add_argument("--network-port", type=int, default=8767)
             p.add_argument("--name", help="имя сервера в сети (по умолчанию — имя компьютера)")
+            p.add_argument("--strict", action="store_true", help="проверять каждый манифест схемой")
         p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
         p.add_argument(
             "--workers",

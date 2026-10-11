@@ -596,8 +596,17 @@ table.devices tr.revoked td { color: var(--faint); }
 .tower-labels { position: absolute; inset: 0; overflow: hidden; }
 .tower-label { position: absolute; left: 0; top: 0; font-size: 13px; padding: 2px 8px; border-radius: 6px; background: rgba(11, 13, 18, .82); border-left: 3px solid var(--accent); white-space: nowrap; }
 .tower-floors { position: absolute; right: 10px; top: 56px; bottom: 44px; width: 190px; display: flex; gap: 8px; pointer-events: auto; }
-.tower-track { position: relative; flex: none; width: 4px; background: var(--surface-3); border-radius: 2px; }
-.tower-track i { position: absolute; left: -4px; width: 12px; height: 4px; background: var(--accent); border-radius: 2px; transform: translateY(-50%); transition: top .12s linear; }
+/* ползунок места: широкая зона захвата (18 px), тонкая дорожка, отметки разделов, подсказка */
+.tower-track { position: relative; flex: none; width: 18px; cursor: ns-resize; touch-action: none; }
+.tower-track::before { content: ""; position: absolute; left: 7px; top: 0; bottom: 0; width: 4px; background: var(--surface-3); border-radius: 2px; }
+.tower-track:hover::before, .tower-track.dragging::before { background: var(--border); }
+.tower-track i { position: absolute; left: 1px; width: 16px; height: 8px; background: var(--accent); border-radius: 4px; transform: translateY(-50%); transition: top .12s linear; box-shadow: 0 0 0 2px rgba(11, 13, 18, .9); }
+.tower-track.dragging i { transition: none; }
+.tower-ticks s { position: absolute; left: 4px; width: 10px; height: 2px; background: var(--accent); opacity: .55; transform: translateY(-50%); }
+.tower-tip { position: absolute; right: 22px; transform: translateY(-50%); white-space: nowrap; font-size: 12px; font-weight: 400; padding: 2px 8px; border-radius: 6px; background: rgba(11, 13, 18, .9); border: 1px solid var(--border); pointer-events: none; }
+.tower-speed { display: inline-flex; align-items: center; gap: 2px; }
+.tower-speed .btn { min-width: 28px; padding-left: 6px; padding-right: 6px; }
+.tower-speed-value { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
 .tower-floors ol { list-style: none; margin: 0; padding: 0; overflow: auto; display: grid; align-content: start; gap: 4px; font-size: 12px; min-width: 0; }
 .tower-floors li { cursor: pointer; padding: 3px 6px; border-radius: 4px; background: rgba(11, 13, 18, .72); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tower-floors li.here { outline: 1px solid var(--accent); }

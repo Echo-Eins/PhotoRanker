@@ -355,6 +355,20 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert r["towerClosed"] == {"tower": None, "override": None, "hidden": True, "mode": "focus"}, (
         r["towerClosed"]
     )
+    # ползунок места тянется мышью: посередине — середина порядка, внизу — конец
+    n = r["trackEnd"][1]
+    assert abs(r["trackMid"] - (n - 1) / 2) <= 1, (r["trackMid"], n)
+    assert r["trackEnd"][0] == n - 1, r["trackEnd"]
+    # скорость проезда — ×4 после двух «быстрее», запомнена
+    assert r["towerSpeed"] == [4, 4, "×4"], r["towerSpeed"]
+    # листание: заглушка, пока листают (чёткий — не сразу), в движении превью ≤ 640; встали —
+    # чёткий снимок выбранного
+    assert all(d == ["CANVAS", None] for d in r["flip"]["during"]), r["flip"]
+    assert all(t <= 640 for t in r["flip"]["tiers"]), r["flip"]
+    assert r["flip"]["after"] == ["IMG", "1", True], r["flip"]
+    # цвет внутри группы — только её события: одно событие на все её кадры
+    sl = r["scopedLegend"]
+    assert sl["events"] > 1 and sl["legend"] == [[sl["legend"][0][0], sl["size"]]], sl
     # выбор: в панели сразу снимок (заглушка или готовый); сосед — чёткий без ожидания
     assert r["instant"]["one"]["first"] in ("CANVAS", "IMG"), r["instant"]
     assert r["instant"]["next"]["first"] == "IMG" and r["instant"]["next"]["ms"] < 100, r["instant"]

@@ -44,9 +44,11 @@ class Emitter {
   }
 }
 
-export function quantileAxis(values, lo = 2, hi = 98) {
+/** Шкала 0…1 (−50…50) по квантилям lo–hi; ref — по каким кадрам строить шкалу (внутри
+ * группы — по её кадрам: «высокий балл» — среди них, а не среди всей библиотеки). */
+export function quantileAxis(values, lo = 2, hi = 98, ref = null) {
   const ok = [];
-  for (const v of values) if (Number.isFinite(v)) ok.push(v);
+  if (ref) { for (const i of ref) if (Number.isFinite(values[i])) ok.push(values[i]); } else for (const v of values) if (Number.isFinite(v)) ok.push(v);
   ok.sort((a, b) => a - b);
   const q = (p) => ok[Math.min(ok.length - 1, Math.max(0, Math.round((p / 100) * (ok.length - 1))))];
   const a = ok.length ? q(lo) : 0;
@@ -297,6 +299,8 @@ export class AtlasModel extends Emitter {
       vis[i] = okTime && (!inFocus || inFocus[i]) ? 1 : 0;
     }
     this.emit('visibility');
+    // цвет внутри группы — по её видимым кадрам: вошли, вышли, сменился отрезок времени
+    if ((g || this.scopedColors) && this.colors) this.recolor();
   }
 
   crumbs() {
@@ -397,28 +401,61 @@ export class AtlasModel extends Emitter {
   }
 
   // ---- цвет и размер ----
+  /** Кадры, по которым строятся шкалы цвета и легенда: внутри группы (вид группы, башня) —
+   * её видимые кадры (балл «высокий» — среди них; цвета — только её событий, людей, сгустков,
+   * без номеров групп всей библиотеки); на уровне библиотеки — null (все). */
+  colorScope() {
+    const g = this.focusGroup;
+    if (!g) return null;
+    const out = [];
+    for (const i of g.members) if (this.visible[i]) out.push(i);
+    return out.length ? out : null;
+  }
+
+  /** Группа кадра вида kind (для цвета): событие, место, сгусток, серия — одна; человек — первый. */
+  groupOf(kind, i) {
+    if (kind === 'person') {
+      const g = this.photoGroups[i].find((k) => this.groups[k].kind === 'person');
+      return g ?? -1;
+    }
+    return this.of[kind]?.[i] ?? -1;
+  }
+
   recolor() {
     const n = this.n;
     const col = new Float32Array(n * 3);
     const frame = new Float32Array(n * 3);
     const size = new Float32Array(n).fill(1);
     const by = this.colorBy;
+    const scope = this.colorScope();
+    this.scopedColors = Boolean(scope);
     const pal = (k) => PALETTE[((k % PALETTE.length) + PALETTE.length) % PALETTE.length];
+    // внутри группы цвета групп — по их месту среди её кадров (крупнейшая — первый цвет):
+    // соседние по номеру в библиотеке группы не получают похожих цветов, а чужих нет вовсе
+    const rank = new Map();
+    if (scope && ['event', 'place', 'visual', 'series', 'person'].includes(by)) {
+      const counts = new Map();
+      for (const i of scope) {
+        const g = this.groupOf(by, i);
+        if (g >= 0) counts.set(g, (counts.get(g) ?? 0) + 1);
+      }
+      [...counts].sort((a, b) => b[1] - a[1] || a[0] - b[0]).forEach(([g], k) => rank.set(g, k));
+    }
+    const palOf = (g) => pal(scope ? (rank.get(g) ?? PALETTE.length - 1) : g);
     const ramp = (x) => {
       // от синего через жёлтый к зелёному: «плохо — хорошо», не только красный/зелёный
       const v = Math.min(1, Math.max(0, x));
       return v < 0.5 ? [0.27 + v * 1.1, 0.4 + v * 0.8, 0.85 - v * 1.2] : [0.82 - (v - 0.5) * 1.1, 0.8 - (v - 0.5) * 0.15, 0.25 + (v - 0.5) * 0.1];
     };
-    const qScore = quantileAxis(Array.from(this.score));
+    const qScore = quantileAxis(this.score, 2, 98, scope);
     for (let i = 0; i < n; i++) {
       let c;
       const dc = DECISION_COLORS[this.decisionNames[this.decision[i]]] ?? [0.6, 0.6, 0.6];
       if (by === 'photo') c = this.tone && this.tone[i * 3] >= 0 ? this.tone.subarray(i * 3, i * 3 + 3) : [0.35, 0.37, 0.42];
       else if (by === 'decision') c = dc;
-      else if (by === 'event' || by === 'place' || by === 'visual' || by === 'series') c = this.of[by][i] < 0 ? [0.35, 0.37, 0.42] : pal(this.of[by][i]);
-      else if (by === 'person') {
-        const g = this.photoGroups[i].find((k) => this.groups[k].kind === 'person');
-        c = g == null ? [0.35, 0.37, 0.42] : pal(g);
+      else if (['event', 'place', 'visual', 'series', 'person'].includes(by)) {
+        const g = this.groupOf(by, i);
+        c = g < 0 ? [0.35, 0.37, 0.42] : palOf(g);
       } else if (by === 'finding') c = this.findings[i].length ? pal(FINDING_ORDER(this.findings[i][0])) : [0.35, 0.37, 0.42];
       else if (by === 'score') c = Number.isFinite(this.score[i]) ? ramp((qScore[i] + 50) / 100) : [0.35, 0.37, 0.42];
       else if (by === 'rating') c = this.rating[i] < 0 ? DECISION_COLORS.reject : ramp(this.rating[i] / 5);
@@ -436,66 +473,71 @@ export class AtlasModel extends Emitter {
     this.frames = frame;
     this.sizes = size;
     this.colorsVersion = (this.colorsVersion ?? 0) + 1;
-    this.legend = this.makeLegend(col);
+    this.legend = this.makeLegend(col, scope);
     this.emit('colors');
   }
 
   /** Что значат цвета сейчас: [{ label, color, count, test(i) }] — для легенды (щелчок —
    * подсветить эти кадры). Группы — крупнейшие десять и «прочие». */
-  makeLegend(col) {
+  makeLegend(col, scope = null) {
     const by = this.colorBy;
     const n = this.n;
     const out = [];
     const grey = [0.35, 0.37, 0.42];
-    const count = (test) => { let c = 0; for (let i = 0; i < n; i++) if (test(i)) c++; return c; };
+    // внутри группы — считаются только её кадры (и подсветка по строке — только их)
+    const all = scope ?? null;
+    const inScope = scope ? new Uint8Array(n) : null;
+    if (scope) for (const i of scope) inScope[i] = 1;
+    const each = (fn) => { if (all) { for (const i of all) fn(i); } else for (let i = 0; i < n; i++) fn(i); };
+    const count = (test) => { let c = 0; each((i) => { if (test(i)) c++; }); return c; };
+    const first = (test) => { if (all) return all.find(test); for (let i = 0; i < n; i++) if (test(i)) return i; return undefined; };
+    const limit = (test) => (inScope ? (i) => inScope[i] === 1 && test(i) : test);
     if (by === 'decision') {
       this.decisionNames.forEach((d, k) => {
-        const test = (i) => this.decision[i] === k;
-        out.push({ label: DECISION_NAMES[d] ?? d, color: DECISION_COLORS[d] ?? grey, count: count(test), test });
+        const test = limit((i) => this.decision[i] === k);
+        const c = count(test);
+        if (c || !scope) out.push({ label: DECISION_NAMES[d] ?? d, color: DECISION_COLORS[d] ?? grey, count: c, test });
       });
     } else if (['event', 'place', 'visual', 'series', 'person'].includes(by)) {
       const kind = by;
-      const groups = (this.byKind[kind] ?? []).filter((g) => g.members.length).sort((a, b) => b.members.length - a.members.length);
-      for (const g of groups.slice(0, 10)) {
-        const k = g.index;
-        const at = (i) => (kind === 'person' ? this.photoGroups[i].find((x) => this.groups[x].kind === 'person') === k : this.of[kind][i] === k);
-        const i0 = g.members[0];
-        out.push({ label: g.name, color: Array.from(col.subarray(i0 * 3, i0 * 3 + 3)), count: g.members.length, test: at, group: k });
+      // группы по числу кадров — в области (внутри группы — только встречающиеся в ней)
+      const counts = new Map();
+      each((i) => { const g = this.groupOf(kind, i); if (g >= 0) counts.set(g, (counts.get(g) ?? 0) + 1); });
+      const groups = [...counts].filter(([g]) => !this.groups[g]?.gone).sort((a, b) => b[1] - a[1] || a[0] - b[0]);
+      for (const [k, c] of groups.slice(0, 10)) {
+        const at = limit((i) => this.groupOf(kind, i) === k);
+        const i0 = first(at);
+        out.push({ label: this.groups[k].name, color: i0 != null ? Array.from(col.subarray(i0 * 3, i0 * 3 + 3)) : grey, count: c, test: at, group: k });
       }
       if (groups.length > 10) {
-        const top = new Set(groups.slice(0, 10).map((g) => g.index));
-        const rest = (i) => {
-          const g = kind === 'person' ? this.photoGroups[i].find((x) => this.groups[x].kind === 'person') : this.of[kind][i];
-          return g != null && g >= 0 && !top.has(g);
-        };
+        const top = new Set(groups.slice(0, 10).map(([g]) => g));
+        const rest = limit((i) => { const g = this.groupOf(kind, i); return g >= 0 && !top.has(g); });
         out.push({ label: `ещё ${groups.length - 10}`, color: null, count: count(rest), test: rest });
       }
-      const none = kind === 'person'
-        ? (i) => !this.photoGroups[i].some((x) => this.groups[x].kind === 'person')
-        : (i) => this.of[kind][i] < 0;
+      const none = limit((i) => this.groupOf(kind, i) < 0);
       const c = count(none);
       if (c) out.push({ label: 'нет', color: grey, count: c, test: none });
     } else if (by === 'score' || by === 'rating') {
-      const q = by === 'score' ? quantileAxis(Array.from(this.score)) : null;
+      const q = by === 'score' ? quantileAxis(this.score, 2, 98, scope) : null;
       const value = (i) => (by === 'score' ? (Number.isFinite(this.score[i]) ? (q[i] + 50) / 100 : NaN) : (this.rating[i] > 0 ? this.rating[i] / 5 : NaN));
       const bins = [[0, 0.34, 'низкий'], [0.34, 0.67, 'средний'], [0.67, 1.01, 'высокий']];
       for (const [lo, hi, label] of bins) {
-        const test = (i) => { const v = value(i); return v >= lo && v < hi; };
-        const i0 = [...Array(n).keys()].find(test);
-        out.push({ label, color: i0 != null ? Array.from(col.subarray(i0 * 3, i0 * 3 + 3)) : grey, count: count(test), test });
+        const test = limit((i) => { const v = value(i); return v >= lo && v < hi; });
+        const i0 = first(test);
+        out.push({ label: scope && by === 'score' ? `${label} в группе` : label, color: i0 != null ? Array.from(col.subarray(i0 * 3, i0 * 3 + 3)) : grey, count: count(test), test });
       }
-      const none = (i) => Number.isNaN(value(i));
+      const none = limit((i) => Number.isNaN(value(i)));
       const c = count(none);
       if (c) out.push({ label: by === 'score' ? 'без балла' : 'без звёзд', color: grey, count: c, test: none });
     } else if (by === 'finding') {
       const codes = new Map();
-      for (let i = 0; i < n; i++) if (this.findings[i].length) codes.set(this.findings[i][0], (codes.get(this.findings[i][0]) ?? 0) + 1);
+      each((i) => { if (this.findings[i].length) codes.set(this.findings[i][0], (codes.get(this.findings[i][0]) ?? 0) + 1); });
       for (const [code, c] of [...codes].sort((a, b) => b[1] - a[1]).slice(0, 10)) {
-        const test = (i) => this.findings[i][0] === code;
-        const i0 = [...Array(n).keys()].find(test);
+        const test = limit((i) => this.findings[i][0] === code);
+        const i0 = first(test);
         out.push({ label: code, color: Array.from(col.subarray(i0 * 3, i0 * 3 + 3)), count: c, test });
       }
-      const none = (i) => !this.findings[i].length;
+      const none = limit((i) => !this.findings[i].length);
       out.push({ label: 'без находок', color: grey, count: count(none), test: none });
     }
     return out;

@@ -214,3 +214,38 @@ def test_warm_api_and_lock_free_source(tmp_path: Path, photo_factory: Any) -> No
         bad = client.post("/api/v1/photos/warm", json={"ids": ids, "sizes": [9999]}, headers=H)
         assert bad.status_code == 400
         assert client.post("/api/v1/photos/warm", json={"ids": ids}, headers=H).status_code == 202
+
+
+def test_heavy_sources_decoded_at_most_two_at_once(
+    tmp_path: Path, source: tuple[PhotoRecord, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Быстрое листание: шесть разных дорогих кадров разом — декодируются не больше двух
+    одновременно (остальные ждут), а не все ядра сразу."""
+    _, path = source
+    monkeypatch.setattr(P, "EXPENSIVE_PIXELS", 1000)
+    now = [0]
+    peak = [0]
+    guard = threading.Lock()
+    real = P.render_preview
+
+    def slow(src: Path, orientation: Orientation, max_side: int) -> Image.Image:
+        with guard:
+            now[0] += 1
+            peak[0] = max(peak[0], now[0])
+        try:
+            time.sleep(0.15)
+            return real(src, orientation, max_side)
+        finally:
+            with guard:
+                now[0] -= 1
+
+    monkeypatch.setattr(P, "render_preview", slow)
+    cache = P.PreviewCache(tmp_path / "cache", background=False)
+    recs = [record(str(k) * 64, 1536, 1024) for k in range(6)]
+    threads = [threading.Thread(target=cache.get, args=(r, path, 640)) for r in recs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak[0] == P.HEAVY_AT_ONCE, peak
+    assert all(cache.path_for(r, 640).exists() for r in recs)

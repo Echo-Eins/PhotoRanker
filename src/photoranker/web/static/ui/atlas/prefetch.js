@@ -36,6 +36,12 @@ export function readyImage(url) {
   return it?.done ? it.img : null;
 }
 
+/** Забыть раскодированные картинки (ушли из Атласа — память странице больше не нужна). */
+export function forget() {
+  for (const it of decoded.values()) if (!it.done) it.img.src = ''; // незавершённые — отменить
+  decoded.clear();
+}
+
 /** Загрузить и раскодировать заранее. */
 export function prefetch(urls) {
   for (const url of urls) image(url);
@@ -59,11 +65,14 @@ export function warmServer(ids, sizes = [640]) {
  * Заглушка, пока чёткое превью в пути: лучшее, что уже есть на странице, — превью графа
  * (ImageBitmap) или клетка страницы атласа (HTMLImageElement), — на холст размером w × h.
  */
-export function placeholder(renderer, model, i, w, h) {
+export function placeholder(renderer, model, i, w, h, bitmap = null) {
   let src = null;
   let sx = 0; let sy = 0; let sw = 0; let sh = 0;
   const tile = renderer?.tiles?.best?.(i, 1280);
-  if (tile?.tex?.image) {
+  if (bitmap?.width) {
+    src = bitmap; // превью, которое уже показывает башня
+    sw = src.width; sh = src.height;
+  } else if (tile?.tex?.image) {
     src = tile.tex.image;
     sw = src.width; sh = src.height;
   } else if (model.cell[i] >= 0 && renderer?.pages) {

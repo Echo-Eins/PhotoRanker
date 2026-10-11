@@ -17,7 +17,10 @@ const TIERS = [256, 640, 1280, 1920];
 const PARALLEL = 6;
 const BUDGET = 256 * 2 ** 20; // байт текстур превью (с мип-картами)
 const MAX_HI = 64; // превью разом на экране
-const AUTO_SPEED = 1.6; // кадров в секунду в проезде
+const AUTO_SPEED = 1.6; // кадров в секунду в проезде при ×1
+export const AUTO_SPEEDS = [0.25, 0.5, 1, 2, 4, 8]; // множители скорости проезда
+const MOVING_TIER = 640; // пока башня движется — превью не крупнее (крупные — когда встанет)
+const SETTLE_MS = 260; // столько без движения — «встала»
 const AUTO_PAUSE = 1400; // мс у начала раздела
 
 const CARD_VERTEX = /* glsl */ `
@@ -102,6 +105,8 @@ export class Tower {
     this.dist = 4.6; // от стены до камеры
     this.distGoal = 4.6;
     this.auto = null;
+    this.speed = AUTO_SPEEDS.includes(opts.speed) ? opts.speed : 1;
+    this.lastMove = 0; // когда башня последний раз двигалась (превью крупнее — после остановки)
     this.hover = -1;
     this.dirty = true;
     this.listeners = [];
@@ -269,6 +274,11 @@ export class Tower {
   // ---- превью своего размера ----
 
   /** План превью — не чаще раза в 100 мс (и во время проезда: движение не кончается). */
+  /** Башня в движении: проезд, плавный переход или шаг меньше SETTLE_MS назад. */
+  isMoving() {
+    return Boolean(this.auto && !this.auto.pause) || Math.abs(this.goal - this.s) > 0.02 || performance.now() - this.lastMove < SETTLE_MS;
+  }
+
   planSoon() {
     if (this.planTimer) return;
     this.planTimer = setTimeout(() => { this.planTimer = null; if (!this.closed) this.plan(); }, 100);
@@ -287,6 +297,9 @@ export class Tower {
     const v = new THREE.Vector3();
     const camPos = this.camera.position;
     const pxPerUnit = this.host.height / (2 * Math.tan((FOV * Math.PI) / 360));
+    // движется (проезд, листание) — превью не крупнее MOVING_TIER и только у середины экрана:
+    // за каждым шагом не тянутся 1920-пиксельные снимки, которые через миг уже не нужны
+    const moving = this.isMoving();
     for (let k = k0; k <= k1; k++) {
       const th = T.theta[k];
       v.set(T.R * Math.sin(th), T.y[k], T.R * Math.cos(th));
@@ -297,8 +310,11 @@ export class Tower {
       if (Math.abs(v.x) > 1.15 || Math.abs(v.y) > 1.15 || v.z > 1) continue;
       const need = (pxPerUnit / depth) * this.host.dpr; // длинная сторона снимка, пиксели
       if (need < m.texture.cell * 1.1) continue;
-      const tier = TIERS.find((t) => t >= need) ?? TIERS[TIERS.length - 1];
-      near.push({ k, tier, need, d: Math.hypot(v.x, v.y) });
+      const d = Math.hypot(v.x, v.y);
+      if (moving && d > 0.45) continue;
+      let tier = TIERS.find((t) => t >= need) ?? TIERS[TIERS.length - 1];
+      if (moving) tier = Math.min(tier, MOVING_TIER);
+      near.push({ k, tier, need, d });
     }
     near.sort((a, b) => b.need - a.need || a.d - b.d);
     this.wanted = new Map(near.slice(0, MAX_HI).map((it) => [it.k, it.tier]));
@@ -459,8 +475,26 @@ export class Tower {
   go(k, { instant = false } = {}) {
     this.goal = Math.max(0, Math.min(this.seq.length - 1, k));
     if (instant || this.reduceMotion) this.s = this.goal;
-    this.planSoon();
+    this.moved();
     this.invalidate();
+  }
+
+  /** Сдвинулись: план превью сейчас (мелкие) и после остановки (своего размера). */
+  moved() {
+    this.lastMove = performance.now();
+    this.planSoon();
+    this.settleSoon();
+  }
+
+  /** Через SETTLE_MS без движения — план своего размера и onSettle; ещё движется — цикл кадров
+   * вызовет снова, когда встанет. */
+  settleSoon() {
+    clearTimeout(this.settleTimer);
+    this.settleTimer = setTimeout(() => {
+      if (this.closed || this.isMoving()) return;
+      this.plan();
+      this.opts.onSettle?.();
+    }, SETTLE_MS + 40);
   }
 
   /** Кадр модели — перед глазами (выбран в другом месте: поиск, панель). */
@@ -485,10 +519,18 @@ export class Tower {
   }
 
   toggleAuto() {
-    if (this.auto) { this.auto = null; this.renderFloors(); return; }
+    if (this.auto) { this.auto = null; this.renderFloors(); this.moved(); return; }
     this.auto = { last: performance.now(), pause: 0 };
     this.renderFloors();
     this.invalidate();
+  }
+
+  /** Скорость проезда: шаг по AUTO_SPEEDS (+1 — быстрее, −1 — медленнее). */
+  setSpeed(step) {
+    const k = AUTO_SPEEDS.indexOf(this.speed);
+    this.speed = AUTO_SPEEDS[Math.max(0, Math.min(AUTO_SPEEDS.length - 1, (k < 0 ? 2 : k) + step))];
+    this.opts.onSpeed?.(this.speed);
+    this.renderFloors();
   }
 
   // ---- ввод ----
@@ -622,18 +664,78 @@ export class Tower {
     this.overlay.innerHTML = `
       <div class="tower-head"><b class="tower-title"></b><span class="muted tower-pos"></span>
         <button type="button" class="btn" data-tower="auto" title="Проезд по порядку (пробел)">▶ проезд</button>
+        <span class="tower-speed" role="group" aria-label="Скорость проезда">
+          <button type="button" class="btn" data-tower="slower" title="Медленнее ([)">−</button><output class="tower-speed-value" title="Скорость проезда: кадров в секунду"></output><button type="button" class="btn" data-tower="faster" title="Быстрее (])">+</button>
+        </span>
         <button type="button" class="btn" data-tower="close" title="Выйти из башни (Esc)">✕</button></div>
       <div class="tower-labels"></div>
-      <nav class="tower-floors" aria-label="Разделы башни: щелчок — перейти"><div class="tower-track"><i></i></div><ol></ol></nav>
+      <nav class="tower-floors" aria-label="Разделы башни: щелчок — перейти">
+        <div class="tower-track" role="slider" tabindex="-1" aria-label="Место в башне: тянуть или щёлкнуть" aria-valuemin="1"><span class="tower-ticks"></span><i></i><b class="tower-tip" hidden></b></div><ol></ol></nav>
       <p class="tower-hint muted">колесо, ↑ ↓ — по порядку · перетаскивание — по витку и этажам · Ctrl + колесо — ближе · ← → — соседний кадр · двойной щелчок — открыть</p>`;
     this.overlay.querySelector('[data-tower=close]').addEventListener('click', () => this.opts.onClose?.());
     this.overlay.querySelector('[data-tower=auto]').addEventListener('click', () => this.toggleAuto());
+    this.overlay.querySelector('[data-tower=slower]').addEventListener('click', () => this.setSpeed(-1));
+    this.overlay.querySelector('[data-tower=faster]').addEventListener('click', () => this.setSpeed(1));
+    this.bindTrack(this.overlay.querySelector('.tower-track'));
     this.overlay.querySelector('.tower-floors ol').addEventListener('click', (e) => {
       const li = e.target.closest('[data-start]');
       if (!li) return;
       this.auto = null;
       this.go(Number(li.dataset.start));
     });
+  }
+
+  /** Ползунок места: щелчок — туда, перетаскивание — следом (кадр и раздел — в подсказке),
+   * колесо над ним — по кадру. */
+  bindTrack(track) {
+    const tip = track.querySelector('.tower-tip');
+    const at = (e) => {
+      const r = track.getBoundingClientRect();
+      const f = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+      return Math.round(f * Math.max(0, this.seq.length - 1));
+    };
+    const show = (k, e) => {
+      const sec = this.T.sections.find((x) => k >= x.start && k < x.end);
+      tip.hidden = false;
+      tip.textContent = `${k + 1} из ${this.seq.length}${sec?.title ? ` · ${sec.title}` : ''}`;
+      tip.style.top = `${e.clientY - track.getBoundingClientRect().top}px`;
+    };
+    let dragging = false;
+    track.addEventListener('pointerdown', (e) => {
+      if (!this.seq?.length || e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dragging = true;
+      try { track.setPointerCapture(e.pointerId); } catch { /* указатель уже отпущен */ }
+      track.classList.add('dragging');
+      this.auto = null;
+      const k = at(e);
+      show(k, e);
+      this.go(k, { instant: true });
+      this.renderFloors();
+    });
+    track.addEventListener('pointermove', (e) => {
+      if (!this.seq?.length) return;
+      const k = at(e);
+      if (dragging) this.go(k, { instant: true });
+      show(k, e);
+    });
+    const end = (e) => {
+      if (dragging) {
+        dragging = false;
+        track.classList.remove('dragging');
+        try { track.releasePointerCapture(e.pointerId); } catch { /* уже отпущен */ }
+        this.opts.onScrub?.(this.seq[Math.round(this.goal)]);
+      }
+    };
+    track.addEventListener('pointerup', end);
+    track.addEventListener('pointercancel', end);
+    track.addEventListener('pointerleave', () => { if (!dragging) tip.hidden = true; });
+    track.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.go(this.goal + Math.sign(e.deltaY));
+    }, { passive: false });
   }
 
   renderFloors() {
@@ -643,6 +745,16 @@ export class Tower {
     const list = this.overlay.querySelector('.tower-floors ol');
     list.innerHTML = this.T.sections.map((s) => `<li data-start="${s.start}"><span>${esc(s.title || 'все кадры')}</span> <span class="muted">${s.end - s.start}</span></li>`).join('');
     this.overlay.querySelector('[data-tower=auto]').textContent = this.auto ? '❚❚ пауза' : '▶ проезд';
+    const speed = this.overlay.querySelector('.tower-speed-value');
+    speed.textContent = `×${this.speed < 1 ? String(this.speed).replace('.', ',') : this.speed}`;
+    speed.title = `Скорость проезда: ${String(+(AUTO_SPEED * this.speed).toFixed(2)).replace('.', ',')} кадра в секунду`;
+    this.overlay.querySelector('[data-tower=slower]').disabled = this.speed <= AUTO_SPEEDS[0];
+    this.overlay.querySelector('[data-tower=faster]').disabled = this.speed >= AUTO_SPEEDS[AUTO_SPEEDS.length - 1];
+    // отметки разделов на ползунке
+    const n = Math.max(1, this.seq.length - 1);
+    const track = this.overlay.querySelector('.tower-track');
+    track.setAttribute('aria-valuemax', String(this.seq.length));
+    this.overlay.querySelector('.tower-ticks').innerHTML = this.T.sections.slice(1).map((sec) => `<s style="top:${(100 * sec.start) / n}%"></s>`).join('');
     this.overlay.querySelector('[data-tower=auto]').setAttribute('aria-pressed', this.auto ? 'true' : 'false');
     // подписи колец — по одной на раздел (место — каждый кадр, см. labels())
     this.overlay.querySelector('.tower-labels').innerHTML = this.T.sections.map((s, k) => (s.title ? `<div class="tower-label" data-sec="${k}" hidden>${esc(s.title)} <span class="muted">${s.end - s.start}</span></div>` : '')).join('');
@@ -666,6 +778,7 @@ export class Tower {
     const sec = T.sections.findIndex((x) => k >= x.start && k < x.end);
     this.overlay.querySelector('.tower-pos').textContent = n ? ` · ${k + 1} из ${n}${this.orderName ? ` · ${this.orderName}` : ''}` : '';
     this.overlay.querySelector('.tower-track i').style.top = `${n > 1 ? (100 * k) / (n - 1) : 0}%`;
+    this.overlay.querySelector('.tower-track').setAttribute('aria-valuenow', String(k + 1));
     this.overlay.querySelectorAll('.tower-floors li').forEach((li, j) => li.classList.toggle('here', j === sec));
   }
 
@@ -691,19 +804,26 @@ export class Tower {
       if (this.auto.pause > 0) this.auto.pause -= dt * 1000;
       else {
         const before = Math.floor(this.goal);
-        this.goal = Math.min(this.seq.length - 1, this.goal + (this.reduceMotion ? 0 : AUTO_SPEED * dt));
-        if (this.reduceMotion && now - (this.auto.stepAt ?? 0) > 2200) { this.goal = Math.min(this.seq.length - 1, Math.floor(this.goal) + 1); this.auto.stepAt = now; }
+        this.goal = Math.min(this.seq.length - 1, this.goal + (this.reduceMotion ? 0 : AUTO_SPEED * this.speed * dt));
+        if (this.reduceMotion && now - (this.auto.stepAt ?? 0) > 2200 / this.speed) { this.goal = Math.min(this.seq.length - 1, Math.floor(this.goal) + 1); this.auto.stepAt = now; }
         const k = Math.floor(this.goal);
         if (k !== before && this.T.sections.some((x) => x.start === k && k > 0)) this.auto.pause = AUTO_PAUSE;
         if (this.goal >= this.seq.length - 1) { this.auto = null; this.renderFloors(); }
+        moving = true; // пауза у раздела — стоит: превью своего размера успевают прийти
       }
-      moving = true;
     }
     const ds = this.goal - this.s;
     if (Math.abs(ds) > 1e-3) { this.s += this.reduceMotion ? ds : ds * 0.18; moving = true; } else this.s = this.goal;
     const dd = this.distGoal - this.dist;
     if (Math.abs(dd) > 1e-3) { this.dist += this.reduceMotion ? dd : dd * 0.25; moving = true; } else this.dist = this.distGoal;
-    if (moving) this.planSoon();
+    if (moving) {
+      this.lastMove = performance.now();
+      this.planSoon();
+      this.wasMoving = true;
+    } else if (this.wasMoving) {
+      this.wasMoving = false;
+      this.settleSoon(); // встала — превью своего размера и чёткий снимок в панели
+    }
     if (!this.dirty && !moving) return;
     this.dirty = moving;
     this.updateCamera();
@@ -715,6 +835,7 @@ export class Tower {
   close() {
     this.closed = true;
     clearTimeout(this.planTimer);
+    clearTimeout(this.settleTimer);
     for (const off of this.listeners) off();
     for (const [, ctl] of this.loading) ctl.abort();
     this.loading.clear();

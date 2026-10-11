@@ -36,6 +36,9 @@ BASE = 1920
 EXPENSIVE_PIXELS = 4 * BASE * BASE
 """Исходник больше (≈ 15 Мп) — дорогой: декодирование даже в 1/8 читает весь файл."""
 BASE_QUALITY = 95  # основа — источник других размеров: сжатие мягче
+HEAVY_AT_ONCE = 2
+"""Дорогих исходников декодируется разом не больше: быстрое листание (каждый шаг — запрос)
+иначе занимает все ядра, и вместе с сервером встаёт страница на той же машине."""
 
 _TRANSPOSE = {
     Orientation.MIRROR_HORIZONTAL: Image.Transpose.FLIP_LEFT_RIGHT,
@@ -101,6 +104,7 @@ class PreviewCache:
             ThreadPoolExecutor(1, thread_name_prefix="preview-base") if background else None
         )
         self._pending: set[str] = set()
+        self._heavy = threading.BoundedSemaphore(HEAVY_AT_ONCE)
 
     def _lock(self, photo: str) -> threading.Lock:
         with self._locks_guard:
@@ -157,16 +161,21 @@ class PreviewCache:
             if target.exists():  # пока ждали — сделал другой поток
                 return target
             larger = self.larger_cached(record, size)
-            if larger is None and via_base and size < BASE and self.expensive(record, source):
+            heavy = larger is None and self.expensive(record, source)
+            if heavy and via_base and size < BASE:
                 base = self.path_for(record, BASE)
-                self._save(render_preview(source, record.orientation, BASE), base, BASE_QUALITY)
+                with self._heavy:
+                    self._save(render_preview(source, record.orientation, BASE), base, BASE_QUALITY)
                 larger = base
             if larger is not None:
                 image = derive_preview(larger, size)
+            elif heavy:
+                with self._heavy:
+                    image = render_preview(source, record.orientation, size)
+                if size < BASE:
+                    self._base_later(record, source)
             else:
                 image = render_preview(source, record.orientation, size)
-                if size < BASE and self.expensive(record, source):
-                    self._base_later(record, source)
             self._save(image, target, BASE_QUALITY if size == BASE else self.quality)
         return target
 

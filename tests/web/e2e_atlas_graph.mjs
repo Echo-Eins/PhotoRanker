@@ -210,6 +210,40 @@ try {
   for (let k = 0; k < 6; k++) { await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: mid[0], y: mid[1], deltaX: 0, deltaY: -240, modifiers: 2 }); await sleep(120); }
   await waitFor(`window.__atlas.tower().pool.some((m) => m.visible)`, 15000).catch(() => null);
   out.towerHi = await evaluate(`(() => { const t = window.__atlas.tower(); return { dist: t.distGoal, shown: t.pool.filter((m) => m.visible).length, wanted: t.wanted?.size ?? 0 }; })()`);
+  // ползунок места: нажать посередине и протянуть вниз до конца — башня в конце порядка
+  const track = await evaluate(`(() => { const b = document.querySelector('.atlas-tower .tower-track').getBoundingClientRect(); return [b.left + b.width / 2, b.top, b.height]; })()`);
+  await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: track[0], y: track[1] + track[2] / 2, button: 'left', buttons: 1, clickCount: 1 });
+  await sleep(150);
+  out.trackMid = await evaluate('window.__atlas.tower().goal');
+  for (const f of [0.7, 0.9, 1.0]) { await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: track[0], y: track[1] + track[2] * f, button: 'left', buttons: 1 }); await sleep(80); }
+  await page('Input.dispatchMouseEvent', { type: 'mouseReleased', x: track[0], y: track[1] + track[2], button: 'left', buttons: 0, clickCount: 1 });
+  await sleep(200);
+  out.trackEnd = await evaluate('[window.__atlas.tower().goal, window.__atlas.tower().seq.length]');
+  // скорость проезда: два шага быстрее — ×4, запоминается
+  await evaluate(`(() => { const b = document.querySelector('[data-tower=faster]'); b.click(); b.click(); })()`);
+  out.towerSpeed = await evaluate(`[window.__atlas.tower().speed, JSON.parse(localStorage.getItem('photoranker.atlas.v2')).towerSpeed, document.querySelector('.tower-speed-value').textContent]`);
+  // листание стрелками: пока листают — в панели то, что уже есть (заглушка), чёткий снимок —
+  // когда встали; в движении превью башни не крупнее 640
+  await evaluate('window.__atlas.tower().go(0, { instant: true })');
+  await sleep(700); // встала: соседи по порядку загружены заранее — их забыть,
+  await evaluate("import('/static/ui/atlas/prefetch.js').then((m) => m.forget())"); // чтобы листать «по новым»
+  out.flip = { during: [], tiers: [] };
+  for (let k = 0; k < 5; k++) {
+    await press('ArrowRight', 'ArrowRight', 39);
+    out.flip.during.push(await evaluate(`(() => { const f = document.querySelector('.atlas-card'); return f ? [f.firstElementChild?.tagName ?? null, f.dataset.sharp ?? null] : null; })()`));
+    out.flip.tiers.push(await evaluate('Math.max(0, ...[...(window.__atlas.tower().wanted?.values() ?? [])])'));
+  }
+  await waitFor(`document.querySelector('.atlas-card')?.dataset.sharp === '1'`, 8000).catch(() => null);
+  out.flip.after = await evaluate(`(() => { const f = document.querySelector('.atlas-card'); const s = window.__atlas.model.selectedIndices(); return [f?.firstElementChild?.tagName ?? null, f?.dataset.sharp ?? null, f?.dataset.photo === String(s[0])]; })()`);
+  // цвет внутри группы: легенда событий — только её событие (а не все события библиотеки)
+  out.scopedLegend = await evaluate(`(async () => {
+    const s = document.querySelector('[data-color]'); s.value = 'event'; s.dispatchEvent(new Event('change'));
+    await new Promise((r) => setTimeout(r, 300));
+    const m = window.__atlas.model;
+    const legend = m.legend.map((x) => [x.label, x.count]);
+    s.value = 'photo'; s.dispatchEvent(new Event('change'));
+    return { legend, size: m.focusGroup.members.length, events: m.byKind.event.length };
+  })()`);
   await press('Escape', 'Escape', 27);
   await sleep(300);
   out.towerClosed = await evaluate(`({ tower: window.__atlas.tower(), override: window.__atlas.renderer().override, hidden: document.querySelector('.atlas-tower').hidden, mode: window.__atlas.layout().mode })`);

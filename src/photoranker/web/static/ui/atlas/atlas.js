@@ -7,7 +7,7 @@ import { Flat2D } from './flat2d.js';
 import { Graph2D, loadPageTexture } from './graph2d.js';
 import { focusLayout, graphLayout, ORDERS } from './graphlayout.js';
 import { chooseScope, existingScope, normalizeScope, scopeOptions, scopeTitle } from './scope.js';
-import { image, placeholder, prefetch, previewUrl, readyImage, warmServer } from './prefetch.js';
+import { forget, image, placeholder, prefetch, previewUrl, readyImage, warmServer } from './prefetch.js';
 import { Tower } from './tower.js';
 import { showGraph } from './graph.js';
 import { Labels } from './labels.js';
@@ -512,18 +512,46 @@ export async function renderAtlas(view, hash) {
 
   /** Снимок выбранного: раскодированный заранее — сразу; иначе сразу то, что уже есть на
    * странице (превью графа, клетка атласа), и чёткое превью — на его место, как придёт. */
+  // Снимок выбранного: пока листают (стрелки, проезд башни), — только то, что уже есть на
+  // странице; чёткое превью — когда выбор постоял CARD_SETTLE мс (или башня встала): за
+  // каждым шагом не запрашивается и не декодируется снимок, который через миг не нужен
+  const CARD_SETTLE = 280;
+  let settleTimer = null;
   function showCard(fig, i) {
     const url = previewUrl(model.ids[i], 640);
     const ready = readyImage(url);
-    if (ready) { fig.replaceChildren(ready.cloneNode()); return; }
-    const ph = placeholder(renderer, model, i, Math.max(160, fig.clientWidth || 320) * (window.devicePixelRatio || 1), 640);
+    fig.dataset.photo = String(i);
+    if (ready) { fig.replaceChildren(ready.cloneNode()); fig.dataset.sharp = '1'; return; }
+    // в башне — её превью этого кадра (часто уже своего размера), иначе — превью графа, клетка
+    const bitmap = tower?.bestHi(tower.index.get(i) === undefined ? -1 : i, 1280)?.tex?.image ?? null;
+    const ph = placeholder(renderer, model, i, Math.max(160, fig.clientWidth || 320) * (window.devicePixelRatio || 1), 640, bitmap);
     if (ph) fig.replaceChildren(ph);
     fig.classList.add('loading');
-    image(url).ready.then((img) => {
-      if (!fig.isConnected) return;
-      fig.classList.remove('loading');
-      fig.replaceChildren(img.cloneNode());
-    });
+  }
+
+  /** Выбор постоял — чёткий снимок, соседи в память, граф выбранного. */
+  function selectionSettled() {
+    clearTimeout(settleTimer);
+    settleTimer = null;
+    const fig = $('.atlas-selection .atlas-card');
+    const sel = model.selectedIndices();
+    if (fig && !fig.dataset.sharp && sel.length === 1 && fig.dataset.photo === String(sel[0])) {
+      const i = sel[0];
+      image(previewUrl(model.ids[i], 640)).ready.then((img) => {
+        if (!fig.isConnected || fig.dataset.photo !== String(i)) return;
+        fig.classList.remove('loading');
+        fig.dataset.sharp = '1';
+        fig.replaceChildren(img.cloneNode());
+      });
+    }
+    prefetchAround();
+    if (!$('.atlas-graph-panel').hidden) toggleGraph(true);
+  }
+
+  function selectionChanged() {
+    clearTimeout(settleTimer);
+    // башня в движении — дождаться её остановки (onSettle), иначе — паузы в выборе
+    settleTimer = tower?.isMoving() ? null : setTimeout(selectionSettled, CARD_SETTLE);
   }
 
   /** Башня группы: кадры раскладки группы по спирали в том же порядке (tower.js). */
@@ -533,6 +561,9 @@ export async function renderAtlas(view, hash) {
     if (tower) return true;
     tower = new Tower(renderer, $('.atlas-tower'), {
       reduceMotion: $('[data-reduce]').checked,
+      speed: prefs().towerSpeed,
+      onSpeed: (speed) => savePrefs({ towerSpeed: speed }),
+      onSettle: () => selectionSettled(),
       onSelect: (i) => model.select([i]),
       onOpen: (i) => openPhoto(i),
       onClose: () => closeTower(),
@@ -553,7 +584,12 @@ export async function renderAtlas(view, hash) {
     if (!tower) return;
     tower.close();
     tower = null;
-    if (renderer) { renderer.override = null; renderer.invalidate(); }
+    if (renderer) {
+      renderer.override = null;
+      renderer.refreshState(); // выбор в башне — и в графе
+      renderer.invalidate();
+      updateEdges();
+    }
     $('.atlas-tower').hidden = true;
     for (const s of ['.atlas-labels', '.atlas-minimap']) $(s).classList.remove('under-tower');
     $('.atlas-tower-btn').classList.remove('on');
@@ -790,7 +826,13 @@ export async function renderAtlas(view, hash) {
 
   // ---- события модели ----
   // события модели до создания рисовальщика (начальный фильтр из адреса) — ему ещё нечего обновлять
-  offs.push(model.on('selection', () => { renderer?.refreshState(); tower?.refreshState(); renderSelection(); prefetchAround(); updateEdges(); if (!$('.atlas-graph-panel').hidden) toggleGraph(true); }));
+  offs.push(model.on('selection', () => {
+    // граф под башней не виден — его состояние обновится, когда башню закроют
+    if (!tower) { renderer?.refreshState(); updateEdges(); }
+    tower?.refreshState();
+    renderSelection();
+    selectionChanged();
+  }));
   offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); renderer.refreshEdges(); minimap.rebuild(); syncUrlSoon(); relayoutSoon(); }));
   offs.push(model.on('edges', () => renderer?.refreshEdges()));
   offs.push(model.on('colors', () => { renderLegend(); if (!renderer) return; renderer.refreshColors(); tower?.refreshColors(); minimap.rebuild(); }));
@@ -928,6 +970,8 @@ export async function renderAtlas(view, hash) {
       clearTimeout(urlTimer); // ушли из Атласа — его адрес не записывать поверх нового
       clearTimeout(hoverPrefetch);
       clearTimeout(searchTimer);
+      clearTimeout(settleTimer);
+      forget();
       window.removeEventListener('keyup', keyup);
       tour.stop();
       offs.forEach((f) => f());
@@ -964,6 +1008,8 @@ export async function renderAtlas(view, hash) {
           Home: () => tower.go(0),
           End: () => tower.go(tower.seq.length - 1),
           Space: () => tower.toggleAuto(),
+          BracketLeft: () => tower.setSpeed(-1),
+          BracketRight: () => tower.setSpeed(1),
           Equal: () => tower.zoom(1 / 1.25),
           Minus: () => tower.zoom(1.25),
           KeyQ: () => tower.zoom(1.25),

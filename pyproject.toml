@@ -65,6 +65,8 @@ target-version = "py314"
 # Сборка моделей (tools/export_onnx.py, models_env.py) идёт в среде с torch на Python 3.12;
 # проверки окна (desktop/tests) — в контейнере сборки на Python 3.13 (Debian trixie).
 per-file-target-version = { "tools/**" = "py312", "desktop/tests/**" = "py313" }
+# Перенесённый код RAM/DAPE для сборки OSEDiff — как в исходнике (сверка с ним — построчно)
+extend-exclude = ["tools/osediff_ram"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "NPY", "PERF"]

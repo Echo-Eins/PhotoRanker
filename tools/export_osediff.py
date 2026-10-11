@@ -26,7 +26,6 @@ peft, timm, loralib; tools/models_env.py).
 import argparse
 import hashlib
 import json
-import math
 import shutil
 import sys
 from pathlib import Path
@@ -51,7 +50,9 @@ def sha256_of(path: Path) -> str:
 def load_base(sd: Path, dtype: Any) -> tuple[Any, Any]:
     from diffusers import AutoencoderKL, UNet2DConditionModel
 
-    unet = UNet2DConditionModel.from_pretrained(sd / "unet", torch_dtype=dtype, local_files_only=True)
+    unet = UNet2DConditionModel.from_pretrained(
+        sd / "unet", torch_dtype=dtype, local_files_only=True
+    )
     vae = AutoencoderKL.from_pretrained(sd / "vae", torch_dtype=dtype, local_files_only=True)
     return unet, vae
 
@@ -65,14 +66,18 @@ def add_osediff_lora(unet: Any, vae: Any, ckpt: dict[str, Any]) -> None:
         ("default_decoder", "unet_lora_decoder_modules"),
         ("default_others", "unet_lora_others_modules"),
     ):
-        conf = LoraConfig(r=ckpt["rank_unet"], init_lora_weights="gaussian", target_modules=ckpt[key])
+        conf = LoraConfig(
+            r=ckpt["rank_unet"], init_lora_weights="gaussian", target_modules=ckpt[key]
+        )
         unet.add_adapter(conf, adapter_name=name)
     for n, p in unet.named_parameters():
         if "lora" in n or "conv_in" in n:
             p.data.copy_(ckpt["state_dict_unet"][n])
     unet.set_adapter(["default_encoder", "default_decoder", "default_others"])
     conf = LoraConfig(
-        r=ckpt["rank_vae"], init_lora_weights="gaussian", target_modules=ckpt["vae_lora_encoder_modules"]
+        r=ckpt["rank_vae"],
+        init_lora_weights="gaussian",
+        target_modules=ckpt["vae_lora_encoder_modules"],
     )
     vae.add_adapter(conf, adapter_name="default_encoder")
     for n, p in vae.named_parameters():
@@ -146,7 +151,9 @@ def build_dape(src: Path, device: str) -> tuple[Any, list[str], list[float], Any
     return Tagger().eval().to(device), tags, thresholds, model
 
 
-def reference_step(unet: Any, vae: Any, text: Any, tokenizer: Any, sd: Path, x: Any, prompt: str) -> Any:
+def reference_step(
+    unet: Any, vae: Any, text: Any, tokenizer: Any, sd: Path, x: Any, prompt: str
+) -> Any:
     """Исходная схема OSEDiff_test.forward (без тайлов: плитка 512 — латент 64 < 96) с
     DDPMScheduler — эталон для склеенной модели."""
     import torch
@@ -223,20 +230,34 @@ def build(src: Path, out: Path) -> None:
         tags_ref = ram_model.generate_tag(ram_img)[0][0]
         traced = torch.jit.trace(dape, ram_img, check_trace=False)
         logits = traced(ram_img).numpy()[0]
-    tags_traced = ", ".join(t for t, p, th in zip(tags, 1 / (1 + np.exp(-logits)), thresholds, strict=True) if p > th)
+    tags_traced = ", ".join(
+        t for t, p, th in zip(tags, 1 / (1 + np.exp(-logits)), thresholds, strict=True) if p > th
+    )
     print(f"теги эталона: {tags_ref!r}\nтеги трассировки: {tags_traced!r}")
     if tags_ref != tags_traced:
         raise SystemExit("трассированный тегер расходится с исходным")
     prompt = f"{tags_ref}, ,"
     traced.save(str(tmp / "dape.pt"))
-    (tmp / "dape-tags.json").write_text(json.dumps({"tags": tags, "thresholds": thresholds}, ensure_ascii=False), encoding="utf-8")
+    (tmp / "dape-tags.json").write_text(
+        json.dumps({"tags": tags, "thresholds": thresholds}, ensure_ascii=False), encoding="utf-8"
+    )
     del ram_model
 
     half = torch.float16 if cuda else torch.float32
     with torch.no_grad():
-        ref = reference_step(
-            unet.to(dev, half), vae.to(dev, half), text.to(dev, half), tokenizer, sd, x.to(dev, half), prompt
-        ).float().cpu()
+        ref = (
+            reference_step(
+                unet.to(dev, half),
+                vae.to(dev, half),
+                text.to(dev, half),
+                tokenizer,
+                sd,
+                x.to(dev, half),
+                prompt,
+            )
+            .float()
+            .cpu()
+        )
 
     # склейка — в fp32 (точнее), сохранение — fp16
     unet = merge(unet.to("cpu", torch.float32))
@@ -264,9 +285,11 @@ def build(src: Path, out: Path) -> None:
         "prediction": str(sched.config.prediction_type),
         "sources": sources,
         "versions": {
-            "torch": torch.__version__, "diffusers": diffusers.__version__,
-            "transformers": transformers.__version__, "peft": peft.__version__,
-        },  # fmt: skip
+            "torch": torch.__version__,
+            "diffusers": diffusers.__version__,
+            "transformers": transformers.__version__,
+            "peft": peft.__version__,
+        },
         "licenses": {
             "OSEDiff": "Apache-2.0 (github.com/cswry/OSEDiff)",
             "Stable Diffusion 2.1 base": "CreativeML Open RAIL++-M",
@@ -274,7 +297,9 @@ def build(src: Path, out: Path) -> None:
             "bert-base-uncased": "Apache-2.0",
         },
     }
-    (tmp / "osediff.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    (tmp / "osediff.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8"
+    )
     if sched.config.prediction_type != "epsilon":
         raise SystemExit(f"ожидалось предсказание шума, а не {sched.config.prediction_type}")
 
@@ -288,7 +313,10 @@ def build(src: Path, out: Path) -> None:
     ref8 = np.floor((ref[0].permute(1, 2, 0).numpy() * 0.5 + 0.5) * 255 + 0.5).clip(0, 255)
     d = np.abs(out - ref8)
     print(f"подсказка приложения: {got_prompt!r}")
-    print(f"склеенная против исходной схемы: max {d.max():.0f}, среднее {d.mean():.3f}, > 4 — {(d > 4).mean() * 100:.3f} %")
+    print(
+        f"склеенная против исходной схемы: max {d.max():.0f}, среднее {d.mean():.3f}, "
+        f"> 4 — {(d > 4).mean() * 100:.3f} %"
+    )
     if d.mean() > 1.0 or (d > 8).mean() > 0.005:
         raise SystemExit("склеенная модель заметно расходится с исходной схемой OSEDiff")
     shutil.rmtree(target, ignore_errors=True)

@@ -375,7 +375,10 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     sz = r["relSizes"]
     assert sz["s0"] < sz["s1"] < sz["s2"] and sz["back"] == sz["s0"] and sz["min"] < 60, sz
     assert r["relKeepsSelection"], r
-    assert r.get("relPick") == [True, True, True] and r.get("relBack"), (r.get("relPick"), r.get("relBack"))
+    assert r.get("relPick") == [True, True, True] and r.get("relBack"), (
+        r.get("relPick"),
+        r.get("relBack"),
+    )
     assert r["relClosed"], r
     # цвет внутри группы — только её события: одно событие на все её кадры
     sl = r["scopedLegend"]

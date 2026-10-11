@@ -35,10 +35,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 """
 
-# ruff: noqa: N801, N803, N806 — имена параметров исходника (LayerNorm_type) сохранены
+# Имена классов и параметров исходника (LayerNorm_type, F) сохранены: веса релиза v1.0
+# загружаются по ним как есть.
 
 import torch
-import torch.nn.functional as F  # noqa: N812
+import torch.nn.functional as F
 from torch import nn
 
 
@@ -174,7 +175,10 @@ class Restormer(nn.Module):
 
         def blocks(n: int, d: int, h: int) -> nn.Sequential:
             return nn.Sequential(
-                *[TransformerBlock(d, h, ffn_expansion_factor, bias, LayerNorm_type) for _ in range(n)]
+                *[
+                    TransformerBlock(d, h, ffn_expansion_factor, bias, LayerNorm_type)
+                    for _ in range(n)
+                ]
             )
 
         self.patch_embed = OverlapPatchEmbed(inp_channels, dim)
@@ -194,7 +198,9 @@ class Restormer(nn.Module):
         self.up2_1 = Upsample(dim * 2)
         self.decoder_level1 = blocks(num_blocks[0], dim * 2, heads[0])
         self.refinement = blocks(num_refinement_blocks, dim * 2, heads[0])
-        self.output = nn.Conv2d(dim * 2, out_channels, kernel_size=3, stride=1, padding=1, bias=bias)
+        self.output = nn.Conv2d(
+            dim * 2, out_channels, kernel_size=3, stride=1, padding=1, bias=bias
+        )
 
     def forward(self, inp_img: torch.Tensor) -> torch.Tensor:
         e1 = self.encoder_level1(self.patch_embed(inp_img))

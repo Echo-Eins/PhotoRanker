@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Среда сборки моделей PhotoRanker: venv с torch, ultralytics, transformers и onnx плюс
-исходные веса — для tools/export_onnx.py.
+исходные веса — для tools/export_onnx.py и tools/export_osediff.py (OSEDiff исполняется в
+этой же среде — docs/RESTORE.md).
 
 Приложение исполняет модели через ONNX Runtime и этой среды не требует (docs/MODELS.md);
 она нужна только тому, кто собирает файлы ONNX. Версии инструментов закреплены точно: от
@@ -97,27 +98,27 @@ _OSEDIFF = (
     "https://raw.githubusercontent.com/cswry/OSEDiff/"
     "cdd3b7b04850fa9bb7faf8f2187edd279cc96507/preset/models"
 )
-# путь в osediff-src → адрес; sha256 — OSEDIFF_PINS
-OSEDIFF_FILES = {
-    "sd21/model_index.json": f"{_SD21}/model_index.json",
-    "sd21/scheduler/scheduler_config.json": f"{_SD21}/scheduler/scheduler_config.json",
-    "sd21/text_encoder/config.json": f"{_SD21}/text_encoder/config.json",
-    "sd21/text_encoder/model.fp16.safetensors": f"{_SD21}/text_encoder/model.fp16.safetensors",
-    "sd21/tokenizer/merges.txt": f"{_SD21}/tokenizer/merges.txt",
-    "sd21/tokenizer/special_tokens_map.json": f"{_SD21}/tokenizer/special_tokens_map.json",
-    "sd21/tokenizer/tokenizer_config.json": f"{_SD21}/tokenizer/tokenizer_config.json",
-    "sd21/tokenizer/vocab.json": f"{_SD21}/tokenizer/vocab.json",
-    "sd21/unet/config.json": f"{_SD21}/unet/config.json",
-    "sd21/unet/diffusion_pytorch_model.safetensors": f"{_SD21}/unet/diffusion_pytorch_model.safetensors",
-    "sd21/vae/config.json": f"{_SD21}/vae/config.json",
-    "sd21/vae/diffusion_pytorch_model.safetensors": f"{_SD21}/vae/diffusion_pytorch_model.safetensors",
-    "osediff/osediff.pkl": f"{_OSEDIFF}/osediff.pkl",
-    "osediff/DAPE.pth": f"{_OSEDIFF}/DAPE.pth",
-    "ram/ram_swin_large_14m.pth": f"{_RAM}/ram_swin_large_14m.pth",
-    "bert/vocab.txt": f"{_BERT}/vocab.txt",
-    "bert/tokenizer_config.json": f"{_BERT}/tokenizer_config.json",
-    "bert/config.json": f"{_BERT}/config.json",
-}
+_SOURCES = {"sd21": _SD21, "osediff": _OSEDIFF, "ram": _RAM, "bert": _BERT}
+OSEDIFF_FILES = (  # пути в osediff-src; адрес — источник по первой папке; sha256 — OSEDIFF_PINS
+    "sd21/model_index.json",
+    "sd21/scheduler/scheduler_config.json",
+    "sd21/text_encoder/config.json",
+    "sd21/text_encoder/model.fp16.safetensors",
+    "sd21/tokenizer/merges.txt",
+    "sd21/tokenizer/special_tokens_map.json",
+    "sd21/tokenizer/tokenizer_config.json",
+    "sd21/tokenizer/vocab.json",
+    "sd21/unet/config.json",
+    "sd21/unet/diffusion_pytorch_model.safetensors",
+    "sd21/vae/config.json",
+    "sd21/vae/diffusion_pytorch_model.safetensors",
+    "osediff/osediff.pkl",
+    "osediff/DAPE.pth",
+    "ram/ram_swin_large_14m.pth",
+    "bert/vocab.txt",
+    "bert/tokenizer_config.json",
+    "bert/config.json",
+)
 OSEDIFF_PINS = {  # sha256 по путям OSEDIFF_FILES
     "sd21/text_encoder/model.fp16.safetensors": (
         "681c555376658c81dc273f2d737a2aeb23ddb6d1d8e5b3a7064636d359a22668"
@@ -151,7 +152,9 @@ OSEDIFF_PINS = {  # sha256 по путям OSEDIFF_FILES
     "osediff/osediff.pkl": "94821389ce33e2bd314e6e782547b26fcff248715993ad9c754c06f7e6c27804",
     "osediff/DAPE.pth": "a7028be2edcbe9ab0bd1c4ab6f2a2a86f4b44d32261a4faa50ae10fdd9b2feba",
     "bert/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
-    "bert/tokenizer_config.json": "a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10",
+    "bert/tokenizer_config.json": (
+        "a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10"
+    ),
     "bert/config.json": "7160e1553ad2ca51d8c1cb066be533db31826e12d173824c1bb0cb1a4f187d20",
 }
 
@@ -212,7 +215,9 @@ def fetch_restormer(models_dir: Path) -> None:
 def fetch_osediff(models_dir: Path) -> None:
     """Исходники OSEDiff (около 10 ГБ; повтор — только недостающее и несовпавшее)."""
     target = models_dir / "osediff-src"
-    for rel, url in OSEDIFF_FILES.items():
+    for rel in OSEDIFF_FILES:
+        source, tail = rel.split("/", 1)
+        url = f"{_SOURCES[source]}/{tail}"
         path = target / rel
         digest = OSEDIFF_PINS.get(rel)
         path.parent.mkdir(parents=True, exist_ok=True)

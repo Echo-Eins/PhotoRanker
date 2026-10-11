@@ -9,7 +9,8 @@ tools/models_env.py), из закреплённых исходных весов:
     SigLIP 2 base-patch16-256  (Google, Apache-2.0)      → siglip2-base-patch16-256-vision-fp32.onnx
                                                            и siglip2-vocab-ru.npz (векторы
                                                            подсказок tools/siglip_vocabulary.tsv)
-    Restormer                  (Zamir и др., MIT)        → restormer-{defocus,motion}-fp16/fp32.onnx,
+    Restormer                  (Zamir и др., MIT)        → restormer-{defocus,motion}-fp16.onnx,
+                                                           restormer-{defocus,motion}-fp32.onnx,
                                                            restormer-denoise-fp32.onnx
                                промах фокуса (DPDD), смаз (GoPro), шум (SIDD); вход и выход —
                                RGB uint8 NHWC того же размера (кратного 8), архитектура —

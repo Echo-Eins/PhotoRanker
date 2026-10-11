@@ -377,6 +377,22 @@ ONNX из SDK MMDeploy исполняет OpenCV DNN, пакет mmpose не н�
 --only restormer`; исполнитель — бэкенд `restore` процесса моделей, своя служба сервера
 (не анализ). Подробно — docs/RESTORE.md.
 
+## Улучшение деталей (OSEDiff)
+
+«Улучшить детали (ИИ)» — OSEDiff (Apache-2.0) поверх Stable Diffusion 2.1 base
+(CreativeML Open RAIL++-M), подсказка — теги DAPE (Recognize Anything Swin-L, MIT). Не ONNX:
+диффузия исполняется на torch в процессе моделей **среды сборки** (бэкенд `osediff`,
+интерпретатор — `serve --torch-python`, иначе `.venv-models` рядом с исходниками), поэтому
+режим есть только там, где эта среда стоит. Сборка — в каталог моделей приложения:
+
+```bash
+python3.12 tools/models_env.py --torch-from ~/Coding/Python/CERBER/.venv   # среда и исходники (~10 ГБ)
+.venv-models/bin/python tools/export_osediff.py   # → ~/.cache/photoranker/models/osediff (3,2 ГБ)
+```
+
+Исходники (`osediff-src`) после сборки не нужны и удаляются руками. Подробно — что
+вклеивается, чем проверено, замеры — docs/RESTORE.md.
+
 ## Узнавание людей (SFace)
 
 `FaceEmbeddingStage` — SFace (MobileFaceNet, OpenCV Zoo `face_recognition_sface_2021dec.onnx`,

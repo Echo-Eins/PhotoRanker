@@ -15,11 +15,13 @@ from typing import Any
 from photoranker.domain.photo import ShootId
 from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
+from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server.groups import sync_series
 from photoranker.server.jobs import Handler, JobContext, JobKind
 from photoranker.server.objects import ObjectStore
+from photoranker.server.regroup import refresh_library, refresh_shoot
 from photoranker.server.uploads import BATCH_IDLE_S
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.web.library import Library, Which, copy_selection
@@ -197,6 +199,20 @@ def gc(objects: ObjectStore) -> Handler:
     return run
 
 
+def regroup(display: Pipeline) -> Handler:
+    """Пересчёт групп: съёмки (если задание её) или библиотеки."""
+
+    def run(ctx: JobContext) -> Mapping[str, Any]:
+        if ctx.job.shoot_id is not None:
+            ctx.say("группы съёмки")
+            changed = refresh_shoot(ctx.catalog, ShootId(ctx.job.shoot_id), display)
+            return {"changed": changed}
+        ctx.say("группы библиотеки")
+        return {"changed": refresh_library(ctx.catalog, display, cancelled=ctx.cancelled)}
+
+    return run
+
+
 def handlers(
     setup: Callable[[], AnalysisSetup],
     library: Library,
@@ -213,4 +229,5 @@ def handlers(
         ),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
+        JobKind.GROUPS: regroup(library.display),
     }

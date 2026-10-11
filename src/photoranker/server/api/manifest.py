@@ -14,12 +14,10 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
 
 import photoranker
 from photoranker.domain.photo import ShootId
 from photoranker.pipeline.runner import code_version
-from photoranker.server import groups as group_store
 from photoranker.server import manifest as mf
 from photoranker.server.api import services
 from photoranker.server.app import principal
@@ -131,19 +129,3 @@ def manifest(
         body = gzip.compress(body, compresslevel=6)
         headers["Content-Encoding"] = "gzip"
     return Response(body, media_type=media, headers=headers)
-
-
-class GroupPatch(BaseModel):
-    name: str = Field(max_length=200)
-
-
-@router.patch("/groups/{group_id}")
-def rename_group(group_id: str, body: GroupPatch, request: Request) -> dict[str, Any]:
-    """Имя группы от пользователя; пустое — вернуть автоматическое."""
-    try:
-        g = group_store.rename(services(request).db.catalog(), group_id, body.name)
-    except KeyError as e:
-        raise HTTPException(404, str(e.args[0])) from e
-    return {
-        "group": {"id": g.id, "kind": g.kind.value, "name": g.name, "name_source": g.name_source}
-    }

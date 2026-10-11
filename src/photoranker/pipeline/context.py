@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+from photoranker.domain.edits import Edit
 from photoranker.domain.geometry import Rescale
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
 from photoranker.imaging.decode import RGB8, Gray32, load_rgb, load_working, luminance, resize_area
@@ -91,11 +92,13 @@ class LocalShootContext:
         photos: Sequence[PhotoRecord],
         photo_loader: Callable[[Role[Any], PhotoId], object | None],
         shoot_loader: Callable[[Role[Any]], object],
+        edits_loader: Callable[[str], Sequence[Edit]] = lambda _: (),
     ) -> None:
         self._shoot = shoot
         self._photos = tuple(photos)
         self._photo_loader = photo_loader
         self._shoot_loader = shoot_loader
+        self._edits_loader = edits_loader
         self._artifacts: dict[str, object] = {}
 
     @property
@@ -111,6 +114,9 @@ class LocalShootContext:
 
     def provide(self, role: Role[Any], value: object) -> None:
         self._artifacts[role.name] = value
+
+    def edits(self, kind: str) -> Sequence[Edit]:
+        return self._edits_loader(kind)
 
     def require[T](self, role: Role[T]) -> T:
         if role.name not in self._artifacts:

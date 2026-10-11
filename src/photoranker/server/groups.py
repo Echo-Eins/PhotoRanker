@@ -17,7 +17,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Any
 
+from photoranker.domain.edits import EditOp
 from photoranker.domain.photo import PhotoId, PhotoRecord, ShootId
 from photoranker.domain.series import SeriesSet
 from photoranker.storage.catalog import Catalog, StoredArtifact, capture_sort_key
@@ -62,8 +64,13 @@ class Group:
     name: str
     name_source: str  # auto / user
     parent: str | None
-    members: tuple[PhotoId, ...]  # по позиции
+    members: tuple[PhotoId, ...]  # кадры по позиции
     extra: Mapping[str, object]
+    units: tuple[str, ...] = ()  # единицы правок: кадры, у людей — «кадр#лицо»
+
+    @property
+    def scope(self) -> str:
+        return "library" if self.shoot_id is None else f"shoot:{self.shoot_id}"
 
 
 def new_id(kind: GroupKind) -> str:
@@ -118,24 +125,17 @@ def series_name(members: Sequence[PhotoRecord], *, many_days: bool, number: int)
     return f"{clock} · {_plural(len(members))}"
 
 
-def groups(catalog: Catalog, shoot: ShootId, kind: GroupKind | None = None) -> list[Group]:
-    """Действующие группы съёмки с составом."""
-    sql = "SELECT * FROM groups WHERE shoot_id = ? AND deleted_at IS NULL"
+def groups(catalog: Catalog, shoot: ShootId | None, kind: GroupKind | None = None) -> list[Group]:
+    """Действующие группы съёмки (shoot=None — библиотеки) с составом."""
+    sql = "SELECT * FROM groups WHERE shoot_id IS ? AND deleted_at IS NULL"
     params: list[object] = [shoot]
     if kind is not None:
         sql += " AND kind = ?"
         params.append(kind.value)
     rows = catalog.fetch(sql + " ORDER BY created_at, id", params)
-    members: dict[str, list[PhotoId]] = {r["id"]: [] for r in rows}
-    if rows:
-        for m in catalog.fetch(
-            "SELECT m.group_id, m.photo_id FROM group_members AS m JOIN groups AS g"
-            " ON g.id = m.group_id WHERE g.shoot_id = ? AND g.deleted_at IS NULL"
-            " ORDER BY m.group_id, m.position",
-            (shoot,),
-        ):
-            if m["group_id"] in members:
-                members[m["group_id"]].append(PhotoId(m["photo_id"]))
+    ids = [r["id"] for r in rows]
+    members = _members(catalog, ids)
+    faces = _faces(catalog, [r["id"] for r in rows if r["kind"] == GroupKind.PERSON])
     return [
         Group(
             r["id"],
@@ -144,90 +144,238 @@ def groups(catalog: Catalog, shoot: ShootId, kind: GroupKind | None = None) -> l
             r["name"],
             r["name_source"],
             r["parent"],
-            tuple(members[r["id"]]),
+            tuple(members.get(r["id"], ())),
             json.loads(r["extra"]) if r["extra"] else {},
+            tuple(faces.get(r["id"], ())) or tuple(members.get(r["id"], ())),
         )
         for r in rows
     ]
 
 
-def sync_series(catalog: Catalog, shoot: ShootId, artifact: StoredArtifact | None) -> bool:
-    """Привести группы-серии съёмки к результату стадии серий. Один и тот же результат
-    второй раз ничего не делает (метка в settings). True — группы изменились."""
-    if artifact is None or artifact.status != "ok" or artifact.payload is None:
-        return False
-    from photoranker.storage.codec import decode
+def group(catalog: Catalog, group_id: str) -> Group | None:
+    row = catalog.fetch_one(
+        "SELECT shoot_id, kind FROM groups WHERE id = ? AND deleted_at IS NULL", (group_id,)
+    )
+    if row is None:
+        return None
+    shoot = None if row["shoot_id"] is None else ShootId(row["shoot_id"])
+    return next(
+        (g for g in groups(catalog, shoot, GroupKind(row["kind"])) if g.id == group_id), None
+    )
 
-    marker_key = f"groups.series:{shoot}"
-    marker = f"{artifact.fingerprint}@{artifact.created_at}"
-    if catalog.setting(marker_key) == marker:
+
+def _in(catalog: Catalog, sql: str, ids: Sequence[str]) -> list[Any]:
+    out: list[Any] = []
+    for i in range(0, len(ids), 500):
+        chunk = list(ids[i : i + 500])
+        out.extend(catalog.fetch(sql.format(",".join("?" * len(chunk))), chunk))
+    return out
+
+
+def _members(catalog: Catalog, ids: Sequence[str]) -> dict[str, list[PhotoId]]:
+    out: dict[str, list[PhotoId]] = {}
+    rows = _in(
+        catalog,
+        "SELECT group_id, photo_id FROM group_members WHERE group_id IN ({})"
+        " ORDER BY group_id, position",
+        ids,
+    )
+    for m in rows:
+        out.setdefault(m["group_id"], []).append(PhotoId(m["photo_id"]))
+    return out
+
+
+def _faces(catalog: Catalog, ids: Sequence[str]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    rows = _in(
+        catalog,
+        "SELECT group_id, photo_id, face FROM face_members WHERE group_id IN ({})"
+        " ORDER BY group_id, photo_id, face",
+        ids,
+    )
+    for m in rows:
+        out.setdefault(m["group_id"], []).append(f"{m['photo_id']}#{m['face']}")
+    return out
+
+
+def photo_of(unit: str) -> PhotoId:
+    """Кадр единицы: у людей единица — «кадр#лицо»."""
+    return PhotoId(unit.split("#", 1)[0])
+
+
+@dataclass(frozen=True, slots=True)
+class Planned:
+    """Группа нового разбиения: единицы по позиции, имя (автоматическое), родитель, поля."""
+
+    units: tuple[str, ...]
+    name: str
+    parent: str | None = None
+    extra: Mapping[str, object] | None = None
+    # id по смыслу, а не по составу (животное — по метке): сопоставление не нужно
+    fixed_id: str | None = None
+
+
+def sync(
+    catalog: Catalog,
+    *,
+    shoot: ShootId | None,
+    kind: GroupKind,
+    planned: Sequence[Planned],
+    marker: str | None = None,
+) -> bool:
+    """Привести группы вида kind области (съёмка или библиотека) к новому разбиению:
+    сопоставление по Жаккару (раздел 2), имя пользователя не трогается, ревизии — у всех
+    съёмок, где лежат затронутые кадры. marker — метка входов: тот же marker второй раз
+    ничего не делает. True — группы изменились."""
+    scope = "library" if shoot is None else f"shoot:{shoot}"
+    marker_key = f"groups.{kind.value}:{scope}"
+    if marker is not None and catalog.setting(marker_key) == marker:
         return False
-    series = decode(SeriesSet, artifact.payload)
-    records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot)}
-    new = [
-        tuple(p for p in s.photos if p in records)  # кадр могли убрать после расчёта серий
-        for s in series.items
-    ]
-    new = [m for m in new if m]
-    ordered = [tuple(sorted(m, key=lambda p: _time_key(records[p]))) for m in new]
-    sets = [frozenset(m) for m in ordered]
-    old = {g.id: g for g in groups(catalog, shoot, GroupKind.SERIES)}
-    pairs = match({gid: frozenset(g.members) for gid, g in old.items()}, sets)
-    days = {t.date() for rec in records.values() if (t := rec.capture.captured_at) is not None}
+    old = {g.id: g for g in groups(catalog, shoot, kind)}
+    plans = [p for p in planned if p.units]
+    fixed = {i: p.fixed_id for i, p in enumerate(plans) if p.fixed_id is not None}
+    free = [i for i in range(len(plans)) if i not in fixed]
+    loose = {gid: frozenset(g.units) for gid, g in old.items() if gid not in fixed.values()}
+    pairs = {
+        free[j]: gid for j, gid in match(loose, [frozenset(plans[i].units) for i in free]).items()
+    }
+    pairs.update({i: gid for i, gid in fixed.items() if gid in old})
     now = datetime.now(UTC).isoformat()
     changed_groups: set[str] = set()
     changed_photos: set[str] = set()
-    removed_groups: list[str] = []
+    removed: dict[str, set[str]] = {}  # удалённая группа → её кадры
     with catalog.transaction() as conn:
-        for i, members in enumerate(ordered):
-            name = series_name([records[p] for p in members], many_days=len(days) > 1, number=i + 1)
+        for i, plan in enumerate(plans):
+            photos = tuple(dict.fromkeys(photo_of(u) for u in plan.units))
+            extra = json.dumps(dict(plan.extra), ensure_ascii=False) if plan.extra else None
             gid = pairs.get(i)
             if gid is None:
-                gid = new_id(GroupKind.SERIES)
+                gid = plan.fixed_id or new_id(kind)
                 conn.execute(
                     "INSERT INTO groups (id, shoot_id, kind, name, name_source, parent, extra,"
-                    " created_at) VALUES (?, ?, 'series', ?, 'auto', NULL, NULL, ?)",
-                    (gid, shoot, name, now),
+                    " created_at) VALUES (?, ?, ?, ?, 'auto', ?, ?, ?)",
+                    (gid, shoot, kind.value, plan.name, plan.parent, extra, now),
                 )
                 changed_groups.add(gid)
-                changed_photos.update(members)
+                changed_photos.update(photos)
             else:
                 before = old[gid]
-                if before.members != members:
+                same = before.units == plan.units and before.members == photos
+                if not same:
                     changed_groups.add(gid)
-                    changed_photos.update(set(before.members) ^ set(members))
-                    changed_photos.update(members)  # позиция и размер — у всех
-                if before.name_source == "auto" and before.name != name:
-                    conn.execute("UPDATE groups SET name = ? WHERE id = ?", (name, gid))
+                    changed_photos.update(set(before.members) ^ set(photos))
+                    changed_photos.update(photos)  # позиция и размер — у всех
+                if before.name_source == "auto" and before.name != plan.name:
+                    conn.execute("UPDATE groups SET name = ? WHERE id = ?", (plan.name, gid))
                     changed_groups.add(gid)
-                if before.members == members:
+                old_extra = dict(before.extra) or None
+                if before.parent != plan.parent or old_extra != (
+                    dict(plan.extra) if plan.extra else None
+                ):
+                    conn.execute(
+                        "UPDATE groups SET parent = ?, extra = ? WHERE id = ?",
+                        (plan.parent, extra, gid),
+                    )
+                    changed_groups.add(gid)
+                if same:
                     continue
             conn.execute("DELETE FROM group_members WHERE group_id = ?", (gid,))
+            conn.execute("DELETE FROM face_members WHERE group_id = ?", (gid,))
             conn.executemany(
                 "INSERT INTO group_members (group_id, photo_id, position) VALUES (?, ?, ?)",
-                [(gid, p, pos) for pos, p in enumerate(members)],
+                [(gid, p, pos) for pos, p in enumerate(photos)],
             )
+            if kind is GroupKind.PERSON:
+                conn.executemany(
+                    "INSERT INTO face_members (group_id, photo_id, face) VALUES (?, ?, ?)",
+                    [(gid, *u.split("#", 1)) for u in plan.units],
+                )
         matched = set(pairs.values())
         for gid, g in old.items():
             if gid in matched:
                 continue
             conn.execute("UPDATE groups SET deleted_at = ? WHERE id = ?", (now, gid))
             conn.execute("DELETE FROM group_members WHERE group_id = ?", (gid,))
-            removed_groups.append(gid)
+            conn.execute("DELETE FROM face_members WHERE group_id = ?", (gid,))
+            removed[gid] = set(g.members)
             changed_photos.update(g.members)
+        _mark(catalog, conn, shoot, changed_photos, changed_groups, removed)
+        if marker is not None:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (marker_key, marker),
+            )
+    return bool(changed_groups or removed)
+
+
+def _mark(
+    catalog: Catalog,
+    conn: Any,
+    shoot: ShootId | None,
+    photos: set[str],
+    changed: set[str],
+    removed: Mapping[str, set[str]],
+) -> None:
+    """Ревизии: у съёмки — её кадры и группы; у библиотеки — каждая съёмка, где лежат
+    затронутые кадры, получает свои кадры и группы, у которых в ней есть кадры."""
+    if shoot is not None:
+        present = {
+            r[0]
+            for r in conn.execute(
+                "SELECT DISTINCT photo_id FROM photo_locations WHERE shoot_id = ?", (shoot,)
+            )
+        }
         catalog.mark_changes(
-            conn,
-            shoot,
-            photos=changed_photos & set(records),
-            groups=changed_groups,
-            removed_groups=removed_groups,
+            conn, shoot, photos=photos & present, groups=changed, removed_groups=list(removed)
         )
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?, ?)"
-            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            (marker_key, marker),
+        return
+    group_photos: dict[str, set[str]] = {gid: set(ph) for gid, ph in removed.items()}
+    ids = list(photos)
+    shoots_of: dict[str, set[str]] = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i : i + 500]
+        for r in conn.execute(
+            "SELECT DISTINCT shoot_id, photo_id FROM photo_locations"
+            f" WHERE photo_id IN ({','.join('?' * len(chunk))})",
+            chunk,
+        ):
+            shoots_of.setdefault(r[0], set()).add(r[1])
+    members_now = _members(catalog, list(changed)) if changed else {}
+    for sid, in_shoot in shoots_of.items():
+        groups_here = {g for g, ms in members_now.items() if set(ms) & in_shoot}
+        removed_here = [g for g, ms in group_photos.items() if ms & in_shoot]
+        catalog.mark_changes(
+            conn, ShootId(sid), photos=in_shoot, groups=groups_here, removed_groups=removed_here
         )
-    return bool(changed_groups or removed_groups)
+
+
+def sync_series(catalog: Catalog, shoot: ShootId, artifact: StoredArtifact | None) -> bool:
+    """Привести группы-серии съёмки к результату стадии серий (правки пользователя в нём
+    уже учтены). Тот же результат второй раз ничего не делает. True — группы изменились."""
+    if artifact is None or artifact.status != "ok" or artifact.payload is None:
+        return False
+    from photoranker.storage.codec import decode
+
+    marker = f"{artifact.fingerprint}@{artifact.created_at}"
+    applied = catalog.setting(f"groups.series:shoot:{shoot}")
+    # только вперёд: результат не новее применённого (другой конвейер — показа или старой
+    # версии — посчитал его раньше) не откатывает группы назад
+    if applied is not None and applied.rsplit("@", 1)[-1] >= str(artifact.created_at):
+        return False
+    series = decode(SeriesSet, artifact.payload)
+    records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot)}
+    days = {t.date() for rec in records.values() if (t := rec.capture.captured_at) is not None}
+    planned: list[Planned] = []
+    for s in series.items:
+        members = sorted((p for p in s.photos if p in records), key=lambda p: _time_key(records[p]))
+        if not members:  # кадры могли убрать после расчёта серий
+            continue
+        name = series_name(
+            [records[p] for p in members], many_days=len(days) > 1, number=len(planned) + 1
+        )
+        planned.append(Planned(tuple(members), name, extra={"index": s.index}))
+    return sync(catalog, shoot=shoot, kind=GroupKind.SERIES, planned=planned, marker=marker)
 
 
 def _time_key(rec: PhotoRecord) -> tuple[int, float, str]:
@@ -249,11 +397,199 @@ def rename(catalog: Catalog, group_id: str, name: str) -> Group:
             )
         else:
             conn.execute("UPDATE groups SET name_source = 'auto' WHERE id = ?", (group_id,))
-            if row["shoot_id"] is not None:  # имя пересчитает следующая синхронизация
-                conn.execute(
-                    "DELETE FROM settings WHERE key = ?", (f"groups.series:{row['shoot_id']}",)
-                )
+            scope = "library" if row["shoot_id"] is None else f"shoot:{row['shoot_id']}"
+            # имя пересчитает следующая синхронизация
+            conn.execute("DELETE FROM settings WHERE key = ?", (f"groups.{row['kind']}:{scope}",))
         if row["shoot_id"] is not None:
             catalog.mark_changes(conn, ShootId(row["shoot_id"]), groups=[group_id])
-    (group,) = [g for g in groups(catalog, ShootId(row["shoot_id"])) if g.id == group_id]
-    return group
+        else:
+            for (sid,) in conn.execute(
+                "SELECT DISTINCT l.shoot_id FROM group_members AS m JOIN photo_locations AS l"
+                " ON l.photo_id = m.photo_id WHERE m.group_id = ?",
+                (group_id,),
+            ).fetchall():
+                catalog.mark_changes(conn, ShootId(sid), groups=[group_id])
+    found = group(catalog, group_id)
+    assert found is not None
+    return found
+
+
+# --- правки (docs/GROUPS.md, раздел 3) ---------------------------------------------------
+
+EDITABLE = frozenset(
+    {GroupKind.SERIES, GroupKind.EVENT, GroupKind.PLACE, GroupKind.VISUAL, GroupKind.PERSON}
+)
+
+
+class EditError(ValueError):
+    pass
+
+
+def _anchor(g: Group, exclude: set[str]) -> str:
+    """Опора правки — первая единица группы, которой правка не касается."""
+    for u in g.units:
+        if u not in exclude:
+            return u
+    raise EditError("в группе не остаётся ни одного кадра, к которому привязать правку")
+
+
+def _check(g: Group, units: Sequence[str]) -> None:
+    if g.kind not in EDITABLE:
+        raise EditError(f"группы вида {g.kind.value} не правятся (это вид на данные)")
+    if not units:
+        raise EditError("не выбрано ни одного кадра")
+
+
+def move_into(
+    catalog: Catalog, g: Group, units: Sequence[str], *, device_id: str | None = None
+) -> list[int]:
+    """Перенести единицы в группу g: together(u, опора g)."""
+    _check(g, units)
+    anchor = _anchor(g, set(units))
+    return [
+        catalog.add_edit(g.scope, g.kind.value, EditOp.TOGETHER, u, anchor, device_id=device_id)
+        for u in units
+        if u not in g.units
+    ]
+
+
+def remove_from(
+    catalog: Catalog, g: Group, units: Sequence[str], *, device_id: str | None = None
+) -> list[int]:
+    """Убрать единицы из группы g («не из этой серии», «это не Анна»): apart(u, опора g)."""
+    _check(g, units)
+    anchor = _anchor(g, set(units))
+    missing = [u for u in units if u not in g.units]
+    if missing:
+        raise EditError(f"не в этой группе: {', '.join(missing[:3])}")
+    return [
+        catalog.add_edit(g.scope, g.kind.value, EditOp.APART, u, anchor, device_id=device_id)
+        for u in units
+    ]
+
+
+def merge_into(
+    catalog: Catalog, g: Group, target: Group, *, device_id: str | None = None
+) -> list[int]:
+    if g.kind is not target.kind or g.shoot_id != target.shoot_id:
+        raise EditError("объединяются группы одного вида и одной съёмки (или обе — библиотеки)")
+    if g.id == target.id:
+        raise EditError("группа объединяется сама с собой")
+    _check(g, g.units)
+    edit = catalog.add_edit(
+        g.scope, g.kind.value, EditOp.MERGE, g.units[0], target.units[0], device_id=device_id
+    )
+    return [edit]
+
+
+def split(
+    catalog: Catalog, g: Group, units: Sequence[str], *, device_id: str | None = None
+) -> list[int]:
+    """Выделенное — отдельной группой: together(s, s₀) и apart(s₀, опора остатка)."""
+    _check(g, units)
+    chosen = [u for u in g.units if u in set(units)]
+    if len(chosen) != len(set(units)):
+        raise EditError("выделены кадры не из этой группы")
+    if len(chosen) == len(g.units):
+        raise EditError("выделено всё: разделять нечего")
+    head = chosen[0]
+    ids = [
+        catalog.add_edit(
+            g.scope, g.kind.value, EditOp.APART, head, _anchor(g, set(chosen)), device_id=device_id
+        )
+    ]
+    ids += [
+        catalog.add_edit(g.scope, g.kind.value, EditOp.TOGETHER, u, head, device_id=device_id)
+        for u in chosen[1:]
+    ]
+    return ids
+
+
+# --- ручные коллекции ------------------------------------------------------------------
+
+
+def create_manual(
+    catalog: Catalog, name: str, photos: Sequence[str], *, shoot: ShootId | None = None
+) -> Group:
+    name = name.strip()
+    if not name:
+        raise EditError("у коллекции нужно имя")
+    gid = new_id(GroupKind.MANUAL)
+    with catalog.transaction() as conn:
+        conn.execute(
+            "INSERT INTO groups (id, shoot_id, kind, name, name_source, parent, extra,"
+            " created_at) VALUES (?, ?, 'manual', ?, 'user', NULL, NULL, ?)",
+            (gid, shoot, name, datetime.now(UTC).isoformat()),
+        )
+    set_manual(catalog, gid, add=photos)
+    found = group(catalog, gid)
+    assert found is not None
+    return found
+
+
+def set_manual(
+    catalog: Catalog, group_id: str, *, add: Sequence[str] = (), remove: Sequence[str] = ()
+) -> Group:
+    """Состав ручной коллекции: добавить в конец, убрать."""
+    g = group(catalog, group_id)
+    if g is None:
+        raise KeyError(f"нет группы {group_id}")
+    if g.kind is not GroupKind.MANUAL:
+        raise EditError("состав напрямую меняется только у ручной коллекции")
+    known = {r[0] for r in _in(catalog, "SELECT id FROM photos WHERE id IN ({})", list(add))}
+    unknown = [p for p in add if p not in known]
+    if unknown:
+        raise EditError(f"нет кадров: {', '.join(unknown[:3])}")
+    members = [p for p in g.members if p not in set(remove)]
+    members += [PhotoId(p) for p in dict.fromkeys(add) if p not in set(members)]
+    changed = set(add) | set(remove)
+    with catalog.transaction() as conn:
+        conn.execute("DELETE FROM group_members WHERE group_id = ?", (group_id,))
+        conn.executemany(
+            "INSERT INTO group_members (group_id, photo_id, position) VALUES (?, ?, ?)",
+            [(group_id, p, pos) for pos, p in enumerate(members)],
+        )
+        _mark(
+            catalog,
+            conn,
+            None if g.shoot_id is None else ShootId(g.shoot_id),
+            changed,
+            {group_id},
+            {},
+        )
+    found = group(catalog, group_id)
+    assert found is not None
+    return found
+
+
+def delete_group(catalog: Catalog, group_id: str) -> None:
+    """Удалить коллекцию или альбом (вычисляемые группы удаляет только пересчёт)."""
+    g = group(catalog, group_id)
+    if g is None:
+        raise KeyError(f"нет группы {group_id}")
+    if g.kind not in (GroupKind.MANUAL, GroupKind.ALBUM):
+        raise EditError("удаляются только коллекции и альбомы")
+    with catalog.transaction() as conn:
+        conn.execute(
+            "UPDATE groups SET deleted_at = ? WHERE id = ?", (datetime.now(UTC).isoformat(), g.id)
+        )
+        conn.execute("DELETE FROM group_members WHERE group_id = ?", (g.id,))
+        shoot = None if g.shoot_id is None else ShootId(g.shoot_id)
+        _mark(catalog, conn, shoot, set(g.members), set(), {g.id: set(g.members)})
+
+
+def library_groups_for(catalog: Catalog, photos: Sequence[str]) -> list[Group]:
+    """Группы библиотеки, у которых есть хоть один из этих кадров (для манифеста съёмки)."""
+    ids = {
+        r[0]
+        for r in _in(
+            catalog,
+            "SELECT DISTINCT m.group_id FROM group_members AS m JOIN groups AS g"
+            " ON g.id = m.group_id WHERE g.shoot_id IS NULL AND g.deleted_at IS NULL"
+            " AND m.photo_id IN ({})",
+            list(photos),
+        )
+    }
+    if not ids:
+        return []
+    return [g for g in groups(catalog, None) if g.id in ids]

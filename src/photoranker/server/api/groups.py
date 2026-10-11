@@ -1,0 +1,200 @@
+"""Группы и правки пользователя (docs/GROUPS.md, разделы 3 и 9).
+
+Правка вычисляемой группы (серия, событие, место, сгусток, человек) записывается связью
+между кадрами и применяется при пересчёте: у серий — анализом съёмки (серии и выбор лучшего
+пересчитываются по исправленной серии, кадры берутся из кэша), у видов библиотеки —
+заданием пересчёта групп. Ответ — сразу; новый состав приходит событием revision."""
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from photoranker.domain.photo import ShootId
+from photoranker.server import groups as G
+from photoranker.server import jobs
+from photoranker.server.api import services
+from photoranker.server.app import principal
+from photoranker.server.groups import EditError, Group, GroupKind
+from photoranker.server.jobs import JobKind
+
+router = APIRouter(prefix="/api/v1", tags=["группы"])
+
+
+def group_json(g: Group) -> dict[str, Any]:
+    return {
+        "id": g.id,
+        "kind": g.kind.value,
+        "shoot_id": g.shoot_id,
+        "name": g.name,
+        "name_source": g.name_source,
+        "parent": g.parent,
+        "size": len(g.members),
+        "photos": list(g.members),
+        "units": list(g.units) if g.kind is GroupKind.PERSON else None,
+    }
+
+
+def _group(request: Request, group_id: str) -> Group:
+    g = G.group(services(request).db.catalog(), group_id)
+    if g is None:
+        raise HTTPException(404, f"нет группы {group_id!r}")
+    return g
+
+
+def regroup(request: Request, g: Group) -> None:
+    """Пересчитать вид группы после правки."""
+    s = services(request)
+    catalog = s.db.catalog()
+    if g.kind is GroupKind.SERIES and g.shoot_id is not None:
+        jobs.submit(catalog, JobKind.ANALYZE, ShootId(g.shoot_id), {}, merge_running=False)
+    elif g.shoot_id is None:
+        jobs.submit(catalog, JobKind.GROUPS, None, {}, merge_running=False)
+    else:  # события съёмки — без моделей, тем же заданием групп
+        jobs.submit(catalog, JobKind.GROUPS, ShootId(g.shoot_id), {}, merge_running=False)
+    s.runner.wake()
+
+
+@router.get("/groups")
+def list_groups(
+    request: Request, shoot_id: str | None = None, kind: GroupKind | None = None
+) -> dict[str, Any]:
+    """Группы съёмки (shoot_id) или библиотеки (без него)."""
+    catalog = services(request).db.catalog()
+    shoot = None if shoot_id is None else ShootId(shoot_id)
+    return {"groups": [group_json(g) for g in G.groups(catalog, shoot, kind)]}
+
+
+@router.get("/groups/{group_id}")
+def get_group(group_id: str, request: Request) -> dict[str, Any]:
+    return {"group": group_json(_group(request, group_id))}
+
+
+class GroupPatch(BaseModel):
+    name: str = Field(max_length=200)
+
+
+@router.patch("/groups/{group_id}")
+def rename_group(group_id: str, body: GroupPatch, request: Request) -> dict[str, Any]:
+    """Имя группы от пользователя; пустое — вернуть автоматическое."""
+    try:
+        g = G.rename(services(request).db.catalog(), group_id, body.name)
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0])) from e
+    return {"group": group_json(g)}
+
+
+class PhotosIn(BaseModel):
+    add: list[str] = Field(default_factory=list, max_length=10_000)
+    remove: list[str] = Field(default_factory=list, max_length=10_000)
+
+
+@router.post("/groups/{group_id}/photos")
+def edit_photos(group_id: str, body: PhotosIn, request: Request) -> dict[str, Any]:
+    """Перенести кадры в группу и убрать из неё; у людей — единицы «photo_id#лицо». У ручной
+    коллекции — просто её состав."""
+    catalog = services(request).db.catalog()
+    g = _group(request, group_id)
+    device = principal(request).device_id
+    try:
+        if g.kind is GroupKind.MANUAL:
+            return {
+                "group": group_json(G.set_manual(catalog, g.id, add=body.add, remove=body.remove)),
+                "edits": [],
+            }
+        ids = G.move_into(catalog, g, body.add, device_id=device) if body.add else []
+        ids += G.remove_from(catalog, g, body.remove, device_id=device) if body.remove else []
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
+    regroup(request, g)
+    return {"group": group_json(g), "edits": ids}
+
+
+class MergeIn(BaseModel):
+    into: str = Field(min_length=1, max_length=64)
+
+
+@router.post("/groups/{group_id}/merge")
+def merge(group_id: str, body: MergeIn, request: Request) -> dict[str, Any]:
+    g, target = _group(request, group_id), _group(request, body.into)
+    try:
+        ids = G.merge_into(
+            services(request).db.catalog(), g, target, device_id=principal(request).device_id
+        )
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
+    regroup(request, target)
+    return {"edits": ids}
+
+
+class SplitIn(BaseModel):
+    photos: list[str] = Field(min_length=1, max_length=10_000)
+
+
+@router.post("/groups/{group_id}/split")
+def split(group_id: str, body: SplitIn, request: Request) -> dict[str, Any]:
+    g = _group(request, group_id)
+    try:
+        ids = G.split(
+            services(request).db.catalog(), g, body.photos, device_id=principal(request).device_id
+        )
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
+    regroup(request, g)
+    return {"edits": ids}
+
+
+class CreateIn(BaseModel):
+    kind: Literal["manual"]
+    name: str = Field(min_length=1, max_length=200)
+    photos: list[str] = Field(default_factory=list, max_length=100_000)
+
+
+@router.post("/groups")
+def create(body: CreateIn, request: Request) -> dict[str, Any]:
+    """Ручная коллекция библиотеки."""
+    try:
+        g = G.create_manual(services(request).db.catalog(), body.name, body.photos)
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"group": group_json(g)}
+
+
+@router.delete("/groups/{group_id}")
+def delete(group_id: str, request: Request) -> dict[str, Any]:
+    try:
+        G.delete_group(services(request).db.catalog(), group_id)
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0])) from e
+    except EditError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"deleted": group_id}
+
+
+@router.get("/edits")
+def list_edits(request: Request, scope: str, kind: GroupKind) -> dict[str, Any]:
+    edits = services(request).db.catalog().edits(scope, kind.value)
+    return {
+        "edits": [
+            {"id": e.id, "op": e.op.value, "unit": e.unit, "anchor": e.anchor, "at": e.at}
+            for e in edits
+        ]
+    }
+
+
+@router.delete("/edits/{edit_id}")
+def undo_edit(edit_id: int, request: Request) -> dict[str, Any]:
+    """Отменить правку: состав вернётся к автоматике при пересчёте."""
+    catalog = services(request).db.catalog()
+    found = catalog.delete_edit(edit_id)
+    if found is None:
+        raise HTTPException(404, f"нет правки {edit_id}")
+    scope, kind = found
+    s = services(request)
+    shoot = ShootId(scope.removeprefix("shoot:")) if scope.startswith("shoot:") else None
+    if kind == GroupKind.SERIES and shoot is not None:
+        jobs.submit(catalog, JobKind.ANALYZE, shoot, {}, merge_running=False)
+    else:
+        jobs.submit(catalog, JobKind.GROUPS, shoot, {}, merge_running=False)
+    s.runner.wake()
+    return {"deleted": edit_id}

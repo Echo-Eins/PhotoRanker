@@ -20,6 +20,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, ClassVar, Protocol
 
+from photoranker.domain.edits import Edit
 from photoranker.domain.geometry import Rescale
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
 from photoranker.imaging.decode import RGB8, Gray32
@@ -74,6 +75,10 @@ class ShootContext(Protocol):
         """Результат другой стадии уровня съёмки."""
         ...
 
+    def edits(self, kind: str) -> Sequence[Edit]:
+        """Правки пользователя этой съёмки для групп вида kind (docs/GROUPS.md, раздел 3)."""
+        ...
+
 
 class _StageBase:
     implementation: ClassVar[str]
@@ -111,5 +116,9 @@ class PhotoStage[T](_StageBase, ABC):
 
 
 class ShootStage[T](_StageBase, ABC):
+    # вид групп, правки которых стадия учитывает: их отпечаток входит в подпись входов
+    # результата — правка пересчитывает стадию (и всё, что от неё зависит)
+    uses_edits: ClassVar[str | None] = None
+
     @abstractmethod
     def run(self, ctx: ShootContext) -> T: ...

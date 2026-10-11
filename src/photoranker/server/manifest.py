@@ -42,7 +42,7 @@ from photoranker.domain.sharpness import FocusReport
 from photoranker.domain.subjects import Faces, SubjectCategory, Subjects, TargetLevel
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
-from photoranker.server.groups import Group, GroupKind, groups, sync_series
+from photoranker.server.groups import Group, GroupKind, groups, library_groups_for, sync_series
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import decode
 from photoranker.web.library import camera_text
@@ -318,11 +318,14 @@ def build(
     final = final_values(votes, user, mates)
     keywords = catalog.keywords(shoot.id)
 
-    series_groups = groups(catalog, shoot.id, GroupKind.SERIES)
+    # группы съёмки любого вида и группы библиотеки, у которых есть кадры этой съёмки
+    all_groups = groups(catalog, shoot.id) + library_groups_for(catalog, list(records))
+    series_groups = [g for g in all_groups if g.kind is GroupKind.SERIES]
     member_of: dict[PhotoId, list[Group]] = {}
-    for g in series_groups:
+    for g in all_groups:
         for pid in g.members:
-            member_of.setdefault(pid, []).append(g)
+            if pid in records:
+                member_of.setdefault(pid, []).append(g)
 
     revisions: dict[tuple[str, str], int] = {
         (c.entity, c.entity_id): c.revision for c in catalog.changes(shoot.id)
@@ -343,16 +346,14 @@ def build(
         removed_groups = sorted(
             c.entity_id
             for c in changed
-            if c.entity == "group"
-            and c.deleted
-            and c.entity_id not in {g.id for g in series_groups}
+            if c.entity == "group" and c.deleted and c.entity_id not in {g.id for g in all_groups}
         )
         selected = [p for p in order if p in photo_ids]
-        shown_groups = [g for g in series_groups if g.id in group_ids]
+        shown_groups = [g for g in all_groups if g.id in group_ids]
     else:
         removed_photos, removed_groups = [], []
         selected = order
-        shown_groups = series_groups
+        shown_groups = all_groups
 
     files = _client_files(catalog, shoot, requester, locations)
     errors: list[dict[str, Any]] = []
@@ -517,8 +518,9 @@ def _photo(
     stored = rel.rsplit("/", 1)[-1]
     source = "raw_preview" if shoot.kind is ShootKind.UPLOAD and stored != pid else "file"
     series = None
-    if member_of:
-        g = member_of[0]
+    in_series = [g for g in member_of if g.kind is GroupKind.SERIES]
+    if in_series:
+        g = in_series[0]
         series = {
             "id": g.id,
             "position": g.members.index(pid) + 1,
@@ -714,6 +716,7 @@ def _group(
         "name_source": g.name_source,
         "parent": g.parent,
         "size": len(members),
+        **({"library_size": len(g.members)} if g.shoot_id is None else {}),
         "cover": cover,
         "time": {
             "first": _iso(min(times, key=clock)) if times else None,

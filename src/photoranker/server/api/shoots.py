@@ -204,6 +204,7 @@ _KIND = {
     JobKind.ANALYZE: "анализ",
     JobKind.EXPORT: "экспорт",
     JobKind.GC: "очистка хранилища",
+    JobKind.GROUPS: "пересчёт групп",
 }
 
 

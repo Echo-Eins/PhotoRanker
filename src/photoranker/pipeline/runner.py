@@ -43,6 +43,7 @@ from typing import Any, Literal
 import cv2
 
 import photoranker
+from photoranker.domain.edits import Edit
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
 from photoranker.pipeline.context import LocalPhotoContext, LocalShootContext
 from photoranker.pipeline.limits import limit_memory
@@ -645,7 +646,10 @@ class Runner:
                 raise MissingArtifactError(f"нет готового результата {role.name!r} для съёмки")
             return decode(role.output, stored.payload)
 
-        ctx = LocalShootContext(shoot, records, photo_loader, shoot_loader)
+        def edits_loader(kind: str) -> Sequence[Edit]:
+            return self.catalog.edits(scope, kind)
+
+        ctx = LocalShootContext(shoot, records, photo_loader, shoot_loader, edits_loader)
         started = time.perf_counter()
         try:
             value = stage.run(ctx)
@@ -695,6 +699,9 @@ class Runner:
             else:
                 a = self.catalog.artifact(shoot_scope(shoot.id), role.name, fp)
                 h.update(f"{role.name}|{None if a is None else a.created_at}".encode())
+        if stage.uses_edits is not None:  # правки пользователя — тоже вход
+            digest = self.catalog.edits_digest(shoot_scope(shoot.id), stage.uses_edits)
+            h.update(f"edits|{stage.uses_edits}|{digest}".encode())
         return h.hexdigest()
 
 

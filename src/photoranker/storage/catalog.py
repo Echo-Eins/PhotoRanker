@@ -10,6 +10,7 @@
 делает недействительными только её результаты и результаты зависящих от неё стадий.
 """
 
+import hashlib
 import sqlite3
 import uuid
 from collections.abc import Iterable, Iterator, Sequence
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Literal
 
 from photoranker.domain.decisions import UNDECIDED, Choice, ColorLabel, Decision
+from photoranker.domain.edits import Edit, EditOp
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import (
     CaptureInfo,
@@ -287,6 +289,43 @@ _MIGRATIONS: tuple[str, ...] = (
     ALTER TABLE batches ADD COLUMN updated_at TEXT;
     CREATE INDEX batch_files_by_object ON batch_files(object_id);
     CREATE INDEX batches_by_state ON batches(state, shoot_id);
+    """,
+    # 6: группы Ф2 (docs/GROUPS.md, раздел 4): правки пользователя — связи между кадрами
+    # (лицами), а не id групп; рёбра графа; версия чтения заголовка (GPS появился — старые
+    # кадры перечитываются без хэширования); лица людей — кадр может быть в нескольких
+    """
+    CREATE TABLE group_edits (
+        id          INTEGER PRIMARY KEY,
+        scope       TEXT NOT NULL,         -- shoot:<id> или library
+        kind        TEXT NOT NULL,
+        op          TEXT NOT NULL CHECK (op IN ('together', 'apart', 'merge')),
+        unit        TEXT NOT NULL,
+        anchor      TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        device_id   TEXT
+    ) STRICT;
+    CREATE INDEX group_edits_by_scope ON group_edits(scope, kind, created_at);
+
+    CREATE TABLE edges (
+        scope   TEXT NOT NULL,             -- shoot:<id> или library
+        kind    TEXT NOT NULL,
+        a       TEXT NOT NULL,
+        b       TEXT NOT NULL,
+        weight  REAL NOT NULL,
+        PRIMARY KEY (scope, kind, a, b)
+    ) STRICT;
+    CREATE INDEX edges_by_a ON edges(a);
+    CREATE INDEX edges_by_b ON edges(b);
+
+    CREATE TABLE face_members (
+        group_id    TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+        photo_id    TEXT NOT NULL,
+        face        INTEGER NOT NULL,
+        PRIMARY KEY (group_id, photo_id, face)
+    ) STRICT;
+    CREATE INDEX face_members_by_photo ON face_members(photo_id);
+
+    ALTER TABLE photos ADD COLUMN header_version INTEGER NOT NULL DEFAULT 0;
     """,
 )
 
@@ -971,6 +1010,52 @@ class Catalog:
             Change(r["entity"], r["entity_id"], int(r["revision"]), bool(r["deleted"]))
             for r in rows
         ]
+
+    # --- правки групп ------------------------------------------------------------
+
+    def add_edit(
+        self,
+        scope: str,
+        kind: str,
+        op: EditOp,
+        unit: str,
+        anchor: str,
+        *,
+        device_id: str | None = None,
+    ) -> int:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO group_edits (scope, kind, op, unit, anchor, created_at, device_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (scope, kind, op.value, unit, anchor, _now(), device_id),
+            )
+            return int(cur.fetchone()[0])
+
+    def edits(self, scope: str, kind: str) -> list[Edit]:
+        rows = self._conn.execute(
+            "SELECT id, op, unit, anchor, created_at FROM group_edits"
+            " WHERE scope = ? AND kind = ? ORDER BY created_at, id",
+            (scope, kind),
+        ).fetchall()
+        return [
+            Edit(EditOp(r["op"]), r["unit"], r["anchor"], r["created_at"], int(r["id"]))
+            for r in rows
+        ]
+
+    def edits_digest(self, scope: str, kind: str) -> str:
+        """Отпечаток правок: входит в подпись входов стадии, которая их учитывает."""
+        h = hashlib.sha256()
+        for e in self.edits(scope, kind):
+            h.update(f"{e.id}|{e.op}|{e.unit}|{e.anchor}|{e.at}".encode())
+        return h.hexdigest()
+
+    def delete_edit(self, edit_id: int) -> tuple[str, str] | None:
+        """Отменить правку; возвращает её (область, вид) или None."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "DELETE FROM group_edits WHERE id = ? RETURNING scope, kind", (edit_id,)
+            ).fetchone()
+        return None if row is None else (str(row[0]), str(row[1]))
 
     # --- запуски -----------------------------------------------------------------
 

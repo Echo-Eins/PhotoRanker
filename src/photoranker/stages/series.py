@@ -1,12 +1,16 @@
 """Серии похожих кадров на всю съёмку (analysis.series): сходство эмбеддингов, крупность и
 состав людей из объектов кадра (analysis.people)."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, ClassVar
 
 from photoranker.analysis import people, series
 from photoranker.analysis.people import frame_people
 from photoranker.analysis.series import Frame, SeriesParams, find_series
+from photoranker.domain.edits import apply_edits
+from photoranker.domain.photo import PhotoId
 from photoranker.domain.series import Series, SeriesSet
 from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS, Role
 from photoranker.pipeline.stage import ShootContext, ShootStage, source_digest
@@ -17,10 +21,13 @@ from photoranker.storage.catalog import capture_sort_key
 class SeriesStage(ShootStage[SeriesSet]):
     implementation: ClassVar[str] = "series.similarity"
     # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав;
-    # 5: прохожий по развороту корпуса (LABELING v1.1)
-    version: ClassVar[int] = 5
+    # 5: прохожий по развороту корпуса (LABELING v1.1); 6: правки пользователя поверх
+    version: ClassVar[int] = 6
     provides: ClassVar[Role[Any]] = SERIES
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
+    # перенос кадра между сериями, разделение, объединение (docs/GROUPS.md, раздел 3):
+    # ранжирование идёт по исправленным сериям
+    uses_edits: ClassVar[str | None] = "series"
 
     settings: SeriesParams = SeriesParams()
 
@@ -53,8 +60,28 @@ class SeriesStage(ShootStage[SeriesSet]):
         items = [Series(0, tuple(f.photo for f in s.frames), s.cohesion) for s in segments]
         items += [Series(0, (rec.id,), 1.0) for rec in alone]
         order = {rec.id: i for i, rec in enumerate(ctx.photos)}
+        edits = ctx.edits("series")
+        if edits:
+            auto = {s.photos: s.cohesion for s in items}
+            vectors = {f.photo: f.vector for f in frames}
+            edited = apply_edits([list(s.photos) for s in items], edits)
+            items = []
+            for group in edited:
+                photos = tuple(sorted((PhotoId(p) for p in group), key=order.__getitem__))
+                cohesion = auto.get(photos)
+                if cohesion is None:  # серию собрала правка
+                    cohesion = _cohesion(photos, vectors)
+                items.append(Series(0, photos, cohesion))
         items.sort(key=lambda s: order[s.photos[0]])
         return SeriesSet(
             self.implementation,
             tuple(Series(i, s.photos, s.cohesion) for i, s in enumerate(items)),
         )
+
+
+def _cohesion(photos: tuple[PhotoId, ...], vectors: Mapping[PhotoId, Any]) -> float:
+    """Среднее сходство соседних кадров серии, собранной правкой (как у автоматической)."""
+    sims = [
+        float(vectors[a] @ vectors[b]) for a, b in pairwise(photos) if a in vectors and b in vectors
+    ]
+    return sum(sims) / len(sims) if sims else 1.0

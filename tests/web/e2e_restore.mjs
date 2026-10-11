@@ -106,14 +106,14 @@ try {
   await evaluate(`document.querySelector('[data-restore] [data-rx=save]').click()`);
   await waitFor(`document.querySelector('[data-restore] .rx-saved a')`, 15000);
   out.saved = await evaluate(`(() => { const a = document.querySelector('[data-restore] .rx-saved a'); return [a.textContent, a.getAttribute('href')]; })()`);
-  // «Улучшить детали (ИИ)»: масштаб и «сначала убрать», ×2 — итог вдвое больше области,
-  // теги подсказки, сохранение — «область ×2»
+  // «Улучшить детали (ИИ)»: масштаб и «сначала убрать», ×4 — итог вчетверо больше области,
+  // теги подсказки, сохранение — «область ×4»
   await evaluate(`document.querySelector('[data-restore] [data-rx-mode=enhance]').click()`);
   await waitFor(`document.querySelector('[data-restore] .rx-enhance')`, 5000);
   out.enhanceUi = await evaluate(`(() => { const s = document.querySelector('[data-restore]');
     return { scales: [...s.querySelectorAll('[data-rx-scale]')].map((b) => b.textContent), warn: Boolean(s.querySelector('.rx-generative')),
       chains: [...s.querySelectorAll('[data-rx=chain] option')].map((o) => [o.value, o.disabled]) }; })()`);
-  await evaluate(`document.querySelector('[data-restore] [data-rx-scale="2"]').click()`);
+  await evaluate(`document.querySelector('[data-restore] [data-rx-scale="4"]').click()`);
   await evaluate(`(() => { const c = document.querySelector('[data-restore] [data-rx=chain]'); c.value = 'motion'; c.dispatchEvent(new Event('input', { bubbles: true })); })()`);
   const boxBefore = await evaluate(`document.querySelector('[data-restore] .rx-size output').textContent`);
   await evaluate(`document.querySelector('[data-restore] [data-rx=run]').click()`);

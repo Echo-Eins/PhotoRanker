@@ -295,7 +295,7 @@ def test_service_restores_region_and_saves_a_new_file(tmp_path: Path) -> None:
         status = svc.status()
         # шума нет, среды с torch для «Улучшить детали» — тоже
         assert [m["available"] for m in status["modes"]] == [True, True, False, False]
-        assert "torch" in status["modes"][3]["why"] and status["modes"][3]["scales"] == [1, 2]
+        assert "torch" in status["modes"][3]["why"] and status["modes"][3]["scales"] == [1, 2, 4]
         record, path = photo(tmp_path)
         with pytest.raises(Exception, match="«Шум» недоступно"):
             svc.submit(record, path, "denoise", (0, 0, 100, 100), path.name)
@@ -505,12 +505,12 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
         "/api/v1/restore/files/"
     )
     ui = r["enhanceUi"]
-    assert ui["scales"] == ["×1", "×2"] and ui["warn"], ui
+    assert ui["scales"] == ["×1", "×2", "×4"] and ui["warn"], ui
     assert ["motion", False] in ui["chains"] and ["denoise", True] in ui["chains"], ui  # шума нет
     e = r["enhanced"]
     w, h = (int(v) for v in e["box"].split(" ")[0].split("×"))
-    assert e["natural"] == [2 * w, 2 * h], e  # ×2
-    assert "cat, dog" in e["prompt"] and e["save"] == "Сохранить область ×2", e
+    assert e["natural"] == [4 * w, 4 * h], e  # ×4
+    assert "cat, dog" in e["prompt"] and e["save"] == "Сохранить область ×4", e
 
 
 def test_upscale_adain_and_dape_input() -> None:
@@ -525,10 +525,10 @@ def test_upscale_adain_and_dape_input() -> None:
     assert np.abs(fixed.std(axis=(0, 1)) - src.std(axis=(0, 1))).max() < 1.5
 
 
-def test_enhance_chain_scale_and_save(tmp_path: Path) -> None:
-    """«Улучшить детали»: сначала смаз (Restormer, процесс ONNX), затем OSEDiff (процесс torch,
-    ONNX закрыт — видеопамять одна), ×2 — итог вдвое больше, подсказка — по области;
-    сохранение ×2 — отдельным кадром области."""
+def test_enhance_chain_scale_and_save(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """«Улучшить детали»: сначала смаз (Restormer, процесс ONNX), затем OSEDiff (процесс torch;
+    оба держатся), ×2 и ×4 — итог в 2 и 4 раза больше, подсказка — по области; сохранение с
+    увеличением — отдельным кадром области; область — не больше предела итога / увеличение."""
     svc = make_enhance_service(tmp_path)
     try:
         st = {m["key"]: m for m in svc.status()["modes"]}
@@ -575,6 +575,24 @@ def test_enhance_chain_scale_and_save(tmp_path: Path) -> None:
             svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name, chain="enhance")
         with pytest.raises(Exception, match="увеличение"):
             svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name, scale=3)
+        # ×4 — итог вчетверо больше; область ужимается вокруг середины до предела / 4
+        # (предел итога здесь 1024 вместо 3072 — кадр теста 512 px)
+        import dataclasses
+
+        monkeypatch.setitem(
+            R.MODES, "enhance", dataclasses.replace(R.MODES["enhance"], max_out=1024)
+        )
+        t4 = wait(svc, svc.submit(record, path, "enhance", (0, 0, 512, 400), path.name, scale=4).id)
+        assert t4.state == "done" and t4.done == t4.total, t4.json()
+        assert (t4.box.x0, t4.box.y0, t4.box.x1, t4.box.y1) == (128, 72, 384, 328)
+        with (
+            Image.open(svc.result(t4.id, "after")) as a,
+            Image.open(svc.result(t4.id, "before")) as b,
+        ):
+            assert a.size == (1024, 1024) and b.size == (256, 256)
+        saved4 = svc.save(t4.id, 1.0)
+        assert saved4["file"] == "IMG_0001_x4-enhance-1.jpg"
+        assert (saved4["width"], saved4["height"]) == (1024, 1024)
     finally:
         svc.close()
     assert all(w.closed for w in svc.fake_workers)
@@ -606,6 +624,13 @@ def test_out_of_video_memory_retries_engines_one_at_a_time(tmp_path: Path) -> No
             FakeEnhancer.oom_while = None
         assert t.state == "done" and t.done == t.total, t.json()
         assert onnx.closed and svc._exclusive
+        # и поодиночке не хватает (память держит чужой процесс) — ошибка понятная, без CUDA
+        FakeEnhancer.oom_while = staticmethod(lambda: True)
+        try:
+            t = wait(svc, svc.submit(record, path, "enhance", (0, 0, 120, 120), path.name).id)
+        finally:
+            FakeEnhancer.oom_while = None
+        assert t.state == "error" and "видеопамяти" in t.error and "CUDA" not in t.error, t.error
     finally:
         svc.close()
 
@@ -620,7 +645,8 @@ TORCH_PYTHON = Path(__file__).resolve().parents[1] / ".venv-models" / "bin" / "p
 )
 def test_real_osediff_through_the_torch_process(tmp_path: Path) -> None:
     """Настоящая OSEDiff в процессе среды с torch: размытая область становится резче (дисперсия
-    лапласиана — к уровню резкого исходника), подсказка — теги по области, ×2 — вдвое больше."""
+    лапласиана — к уровню резкого исходника), подсказка — теги по области, ×2 и ×4 — в 2 и 4 раза
+    больше."""
     from scipy import ndimage
 
     from photoranker.pipeline.models import ModelRuntime
@@ -666,10 +692,12 @@ def test_real_osediff_through_the_torch_process(tmp_path: Path) -> None:
             lap(np.asarray(Image.open(src))),
         )
         assert lap(after) > 0.5 * lap(sharp)
-        t2 = svc.submit(record, src, "enhance", (64, 64, 192, 192), src.name, scale=2)
-        while svc.get(t2.id).state not in ("done", "error", "cancelled"):
-            time.sleep(0.2)
-        with Image.open(svc.result(t2.id, "after")) as a:
-            assert a.size == (256, 256)
+        for box, scale in (((64, 64, 192, 192), 2), ((96, 96, 160, 160), 4)):
+            t2 = svc.submit(record, src, "enhance", box, src.name, scale=scale)
+            while svc.get(t2.id).state not in ("done", "error", "cancelled"):
+                time.sleep(0.2)
+            assert svc.get(t2.id).state == "done", svc.get(t2.id).json()
+            with Image.open(svc.result(t2.id, "after")) as a:
+                assert a.size == (256, 256)  # 128 × 2 и 64 × 4
     finally:
         svc.close()

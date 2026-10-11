@@ -155,7 +155,7 @@ export class RestoreTool {
         <button type="button" class="btn${this.picking ? ' on' : ''}" data-rx="pick" title="Щёлкнуть по месту, которое должно стать резким; колесо с Alt и [ ] — размер">✛ указать на снимке</button></div>
       ${enhance ? `
       <div class="rx-enhance">
-        <span class="seg" role="group" aria-label="Увеличение">${info.scales.map((k) => `<button type="button" data-rx-scale="${k}" aria-pressed="${k === this.scale}">×${k}</button>`).join('')}</span>
+        <span class="seg" role="group" aria-label="Увеличение">${info.scales.map((k) => `<button type="button" data-rx-scale="${k}" aria-pressed="${k === this.scale}" title="${k === 1 ? 'без увеличения — вклеить в кадр' : `итог в ${k} раза больше, отдельным файлом; область — до ${Math.floor(info.maxOut / k)} px`}">×${k}</button>`).join('')}</span>
         <label>сначала убрать <select data-rx="chain"><option value="">ничего</option>${info.chains.map((k) => `<option value="${k}" ${k === this.chain ? 'selected' : ''} ${st.modes.find((m) => m.key === k)?.available ? '' : 'disabled'}>${escapeHtml(chainTitle(k))}</option>`).join('')}</select></label>
       </div>
       <div class="warn rx-generative">Детали дорисовывает нейросеть (OSEDiff): лица, глаза и мелкий текст могут измениться — для печати и показа, а не для решения «резкий ли кадр».</div>` : ''}

@@ -51,6 +51,10 @@ from photoranker.pipeline.models import (
 log = logging.getLogger(__name__)
 
 IDLE_S = 600.0
+NO_VIDEO_MEMORY = (
+    "не хватило видеопамяти: её держат другие программы или идущий анализ — освободите её"
+    " и повторите (меньшая область не поможет: плитка та же)"
+)
 KEEP = 60
 KEEP_S = 7 * 24 * 3600.0
 BATCH = 1  # плиток за вызов: на 8 ГБ видеопамяти больше одной 512² в fp32 — тесно
@@ -267,7 +271,7 @@ class RestoreService:
         return self.task_dir(task.id) / f"{which}.jpg"
 
     def save(self, task_id: str, strength: float) -> dict[str, Any]:
-        """Полный кадр с исправленной областью — новым файлом; увеличенная область (×2) —
+        """Полный кадр с исправленной областью — новым файлом; увеличенная область (×2, ×4) —
         отдельным кадром этой области (в кадр исходного размера её не вклеить без потери
         увеличения). Исходник не трогается."""
         task = self.get(task_id)
@@ -343,6 +347,11 @@ class RestoreService:
                 task.state = "done"
             except InterruptedError:
                 task.state = "cancelled"
+            except ModelError as e:
+                log.exception("исправление %s", task.id)
+                task.state = "error"
+                # и поодиночке не хватило: память держат чужие процессы — текст CUDA не нужен
+                task.error = NO_VIDEO_MEMORY if e.oom else (str(e) or type(e).__name__)
             except Exception as e:
                 log.exception("исправление %s", task.id)
                 task.state = "error"

@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -254,6 +255,8 @@ def refresh_library(
         out["visual"] = visual(catalog, display, load_vocabulary(models_dir))
     if not cancelled() and people_enabled(catalog):
         out["person"] = persons(catalog, display)
+    if not cancelled():
+        out["group_similar"] = group_similarity(catalog, display)
     if not cancelled():  # имя события — по месту: места изменились — события тоже
         out["event"] = False
         for shoot in catalog.shoots():
@@ -778,3 +781,79 @@ def erase_people(catalog: Catalog) -> dict[str, int]:
         conn.execute("DELETE FROM settings WHERE key LIKE 'groups.person:%'")
     catalog.vacuum()
     return removed
+
+
+# --- похожие группы ------------------------------------------------------------------------
+
+GROUP_SIMILAR_MIN = 0.8
+SIMILAR_GROUP_KINDS = ("event", "place", "visual", "person", "animal", "manual")
+
+
+def group_similarity(catalog: Catalog, display: Pipeline) -> bool:
+    """Рёбра «похожие группы»: косинус средних смысловых векторов кадров (SigLIP 2, без него —
+    DINOv2) не ниже GROUP_SIMILAR_MIN; группы от двух кадров. Пересчёт — при изменении
+    состава групп или векторов."""
+    from photoranker.domain.series import Embedding
+
+    role = "semantic" if display.has("semantic") else "embedding"
+    if not display.has(role):
+        return False
+    rows = catalog.fetch(
+        "SELECT g.id, m.photo_id FROM groups AS g JOIN group_members AS m ON m.group_id = g.id"
+        f" WHERE g.deleted_at IS NULL AND g.kind IN ({','.join('?' * len(SIMILAR_GROUP_KINDS))})"
+        " ORDER BY g.id, m.photo_id",
+        SIMILAR_GROUP_KINDS,
+    )
+    members: dict[str, list[str]] = {}
+    for r in rows:
+        members.setdefault(r["id"], []).append(r["photo_id"])
+    members = {g: ps for g, ps in members.items() if len(ps) >= 2}
+    fp = display.fingerprint(role)
+    photos = sorted({p for ps in members.values() for p in ps})
+    arts: dict[str, Any] = {}
+    for i in range(0, len(photos), 500):
+        chunk = [f"photo:{p}" for p in photos[i : i + 500]]
+        marks = ",".join("?" * len(chunk))
+        for r in catalog.fetch(
+            "SELECT scope, created_at, body, arrays FROM artifacts WHERE role = ?"
+            f" AND fingerprint = ? AND status = 'ok' AND scope IN ({marks})",
+            (role, fp, *chunk),
+        ):
+            arts[r["scope"].removeprefix("photo:")] = r
+    marker = hashlib.sha256(
+        "|".join(
+            [role, fp, *(f"{g}:{','.join(ps)}" for g, ps in sorted(members.items())),
+             *(f"{p}@{arts[p]['created_at']}" for p in sorted(arts))]
+        ).encode()
+    ).hexdigest()  # fmt: skip
+    if catalog.setting("edges:group_similar") == marker:
+        return False
+    vectors = {
+        p: decode(Embedding, Encoded(a["body"], a["arrays"])).vector for p, a in arts.items()
+    }
+    ids, centres = [], []
+    for g, ps in sorted(members.items()):
+        vs = [vectors[p] for p in ps if p in vectors]
+        if len(vs) < 2:
+            continue
+        c = np.mean(vs, axis=0)
+        ids.append(g)
+        centres.append(c / max(float(np.linalg.norm(c)), 1e-12))
+    rows_out: list[tuple[str, str, float]] = []
+    if centres:
+        m = np.stack(centres) @ np.stack(centres).T
+        rows_out = [
+            (ids[i], ids[j], round(float(m[i, j]), 4))
+            for i in range(len(ids))
+            for j in range(i + 1, len(ids))
+            if m[i, j] >= GROUP_SIMILAR_MIN
+        ]
+    with catalog.transaction() as conn:
+        conn.execute("DELETE FROM edges WHERE scope = 'library' AND kind = 'group_similar'")
+        conn.executemany("INSERT INTO edges VALUES ('library', 'group_similar', ?, ?, ?)", rows_out)
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('edges:group_similar', ?)"
+            " ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (marker,),
+        )
+    return True

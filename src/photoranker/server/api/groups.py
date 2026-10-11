@@ -273,3 +273,32 @@ def set_people(body: PeopleIn, request: Request, _: LocalOnly) -> dict[str, Any]
     jobs.submit(catalog, JobKind.GROUPS, None, {})
     s.runner.wake()
     return {"enabled": True}
+
+
+@router.get("/graph")
+def get_graph(
+    request: Request,
+    scope: str = "library",
+    level: Literal["groups", "photos"] = "groups",
+    kinds: str | None = None,
+    edges: str | None = None,
+    cursor: int = 0,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Граф постранично (docs/GROUPS.md, раздел 7): kinds и edges — через запятую."""
+    from photoranker.server.graph import GraphError, build
+
+    if limit < 1 or limit > 5000 or cursor < 0:
+        raise HTTPException(400, "limit — от 1 до 5000, cursor — не меньше 0")
+    try:
+        return build(
+            services(request).db.catalog(),
+            scope=scope,
+            level=level,
+            kinds=set(kinds.split(",")) if kinds else None,
+            edges=set(edges.split(",")) if edges else None,
+            cursor=cursor,
+            limit=limit,
+        )
+    except GraphError as e:
+        raise HTTPException(400, str(e)) from e

@@ -297,3 +297,66 @@ def test_animal_groups_by_label(env: Env) -> None:
     env.wait()
     assert env.manifest()["revision"] == rev
     _ = ShootId
+
+
+def test_graph_levels_edges_and_pages(env: Env) -> None:
+    g = env.client.get("/api/v1/graph", params={"scope": f"shoot:{env.shoot}"}).json()
+    kinds = {n["kind"] for n in g["nodes"]}
+    assert {"event", "series"} <= kinds and "decision" not in kinds  # выводимые — не узлы
+    series = [n for n in g["nodes"] if n["kind"] == "series"]
+    contains = [e for e in g["edges"] if e["kind"] == "contains"]
+    assert len(contains) == len(series)  # каждая серия — в событии
+    photos = env.client.get(
+        "/api/v1/graph", params={"scope": f"shoot:{env.shoot}", "level": "photos"}
+    ).json()
+    assert photos["total"] == 4 and len(photos["nodes"]) == 4 and photos["next"] is None
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for e in photos["edges"]:
+        by_kind.setdefault(e["kind"], []).append(e)
+    assert len(by_kind["member"]) == 8  # каждый кадр — в серии и в событии
+    assert by_kind["time"] and all(0 < e["weight"] <= 1 for e in by_kind["time"])
+    page = env.client.get(
+        "/api/v1/graph",
+        params={"scope": f"shoot:{env.shoot}", "level": "photos", "limit": 2, "edges": "member"},
+    ).json()
+    assert page["next"] == 2 and len(page["nodes"]) == 2
+    assert {e["kind"] for e in page["edges"]} == {"member"}
+    pair = env.series_id("a/1.jpg")
+    one = env.client.get(
+        "/api/v1/graph", params={"scope": f"group:{pair}", "level": "photos"}
+    ).json()
+    assert one["total"] == 2
+    # библиотека: после пересчёта групп — животные и события всех съёмок
+    jobs.submit(env.services.db.catalog(), jobs.JobKind.GROUPS, None, {})
+    env.services.runner.wake()
+    env.wait()
+    lib = env.client.get("/api/v1/graph", params={"kinds": "animal,event"}).json()
+    assert {n["kind"] for n in lib["nodes"]} == {"animal", "event"}
+    for bad in ({"scope": "everything"}, {"limit": 0}, {"scope": "shoot:nope"}):
+        assert env.client.get("/api/v1/graph", params=bad).status_code == 400
+    assert env.client.get("/api/v1/graph", params={"level": "atoms"}).status_code == 422
+
+
+def test_group_similarity_edges(env: Env) -> None:
+    """Похожие группы — по косинусу центров векторов кадров; без изменений не пересчитываются."""
+    from photoranker.server import groups as G
+    from photoranker.server.regroup import GROUP_SIMILAR_MIN, group_similarity
+
+    ids = env.ids()
+    catalog = env.services.db.catalog()
+    one = G.create_manual(catalog, "Первая", [ids["a/1.jpg"], ids["a/2.jpg"]])
+    same = G.create_manual(catalog, "Та же", [ids["a/1.jpg"], ids["a/2.jpg"]])
+    G.create_manual(catalog, "Одна", [ids["b/3.jpg"]])  # от двух кадров — иначе не узел
+    analysis, _ = pipelines(SeriesStage())
+    assert group_similarity(catalog, analysis)
+    assert not group_similarity(catalog, analysis)  # то же — без пересчёта
+    rows = catalog.fetch("SELECT a, b, weight FROM edges WHERE kind = 'group_similar'")
+    pairs = {frozenset((r["a"], r["b"])): r["weight"] for r in rows}
+    assert pairs[frozenset((one.id, same.id))] == pytest.approx(1.0, abs=1e-4)
+    assert all(w >= GROUP_SIMILAR_MIN for w in pairs.values())
+    g = env.client.get("/api/v1/graph", params={"kinds": "manual", "edges": "group_similar"}).json()
+    assert {(e["a"], e["b"]) for e in g["edges"]} >= {tuple(sorted((one.id, same.id)))}
+    G.delete_group(catalog, same.id)
+    assert group_similarity(catalog, analysis)  # состав изменился — пересчёт
+    left = catalog.fetch("SELECT a, b FROM edges WHERE kind = 'group_similar'")
+    assert all(same.id not in (r["a"], r["b"]) for r in left)  # удалённой группы нет в рёбрах

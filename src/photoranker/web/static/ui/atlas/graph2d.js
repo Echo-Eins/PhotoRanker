@@ -188,6 +188,7 @@ export class Graph2D {
     this.layout = null;
     this.dirty = true;
     this.hoverHub = -1;
+    this.override = null; // башня (tower.js): пока открыта — рисует и слушает указатель она
     this.tiles = new TileStore(this);
     this.resize();
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -212,6 +213,7 @@ export class Graph2D {
     this.canvas.style.width = `${this.width}px`;
     this.canvas.style.height = `${this.height}px`;
     this.common.uViewport.value.set(this.width, this.height);
+    this.override?.resize();
     this.invalidate();
   }
 
@@ -770,7 +772,7 @@ export class Graph2D {
     let drag = null;
     let pinch = null;
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (e.shiftKey) return; // Shift — выделение рамкой и лассо (select.js)
+      if (e.shiftKey || this.override) return; // Shift — выделение рамкой и лассо (select.js)
       pointers.set(e.pointerId, [e.clientX, e.clientY]);
       this.canvas.setPointerCapture(e.pointerId);
       if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, vx: this.view.x, vy: this.view.y };
@@ -781,7 +783,7 @@ export class Graph2D {
       }
     });
     this.canvas.addEventListener('pointermove', (e) => {
-      if (!pointers.has(e.pointerId)) return;
+      if (!pointers.has(e.pointerId) || this.override) return;
       pointers.set(e.pointerId, [e.clientX, e.clientY]);
       if (pinch && pointers.size === 2) {
         const [a, b] = [...pointers.values()];
@@ -806,6 +808,7 @@ export class Graph2D {
     this.canvas.addEventListener('pointerup', up);
     this.canvas.addEventListener('pointercancel', up);
     this.canvas.addEventListener('wheel', (e) => {
+      if (this.override) return; // колесо — башне
       e.preventDefault();
       const r = this.canvas.getBoundingClientRect();
       // строки (Firefox) и страницы — к пикселям; шаг колеса — одинаковое умножение масштаба
@@ -831,6 +834,12 @@ export class Graph2D {
 
   loop(now) {
     this.raf = requestAnimationFrame(this.loop);
+    if (this.override) {
+      // башня: своя сцена тем же WebGL (страницы и превью графа — те же текстуры)
+      this.dirty = false;
+      this.override.frame(now);
+      return;
+    }
     for (const a of [...this.animations]) a(now);
     if (this.goal) {
       // плавное приближение: за кадр — треть пути (по логарифму масштаба), без замедления у цели

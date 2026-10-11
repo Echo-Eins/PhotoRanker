@@ -586,3 +586,21 @@ table.devices tr.revoked td { color: var(--faint); }
   .scope-row { grid-template-columns: auto 40px minmax(0, 1fr); }
   .scope-row .muted { grid-column: 3; }
 }
+
+/* башня группы (tower.js): поверх сцены — заголовок, подписи колец, этажи, подсказка */
+.atlas-tower { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.atlas-tower[hidden], .under-tower { display: none !important; }
+.tower-head { position: absolute; left: 12px; top: 10px; display: flex; gap: 8px; align-items: center; pointer-events: auto; background: rgba(11, 13, 18, .78); padding: 6px 10px; border-radius: 8px; max-width: calc(100% - 230px); }
+.tower-head .tower-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tower-head .tower-pos { white-space: nowrap; }
+.tower-labels { position: absolute; inset: 0; overflow: hidden; }
+.tower-label { position: absolute; left: 0; top: 0; font-size: 13px; padding: 2px 8px; border-radius: 6px; background: rgba(11, 13, 18, .82); border-left: 3px solid var(--accent); white-space: nowrap; }
+.tower-floors { position: absolute; right: 10px; top: 56px; bottom: 44px; width: 190px; display: flex; gap: 8px; pointer-events: auto; }
+.tower-track { position: relative; flex: none; width: 4px; background: var(--surface-3); border-radius: 2px; }
+.tower-track i { position: absolute; left: -4px; width: 12px; height: 4px; background: var(--accent); border-radius: 2px; transform: translateY(-50%); transition: top .12s linear; }
+.tower-floors ol { list-style: none; margin: 0; padding: 0; overflow: auto; display: grid; align-content: start; gap: 4px; font-size: 12px; min-width: 0; }
+.tower-floors li { cursor: pointer; padding: 3px 6px; border-radius: 4px; background: rgba(11, 13, 18, .72); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tower-floors li.here { outline: 1px solid var(--accent); }
+.tower-hint { position: absolute; left: 12px; bottom: 8px; font-size: 12px; margin: 0; background: rgba(11, 13, 18, .62); padding: 3px 8px; border-radius: 6px; }
+.atlas-tower-btn.on { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 760px) { .tower-floors { width: 120px; } .tower-hint { display: none; } .tower-head { max-width: calc(100% - 150px); } }

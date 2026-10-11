@@ -710,5 +710,52 @@ export function focusLayout(m, order, aspect = 1.6) {
     });
     y += rows + SECTION_GAP;
   });
-  return { mode: 'focus', order, hubs, pos, hubOf, soft, edges: [], bounds: boundsOf(pos, hubs), sequence: seq, cols };
+  return { mode: 'focus', order, hubs, pos, hubOf, soft, edges: [], bounds: boundsOf(pos, hubs), sequence: seq, sections, cols };
+}
+
+// ---- башня группы (tower.js): кадры по спирали на стене цилиндра ----
+
+export const PITCH = 1.14; // шаг по витку: карточка (1) и зазор
+export const RISE = 1.24; // подъём витка: карточка и зазор
+export const TOWER_GAP = 1.0; // над разделом башни: кольцо и подпись
+
+/**
+ * Места кадров башни: k-й по порядку — угол θ (непрерывный, по витку) и высота y (вниз от 0).
+ * Разделы начинаются с нового витка (θ кратен 2π) и ниже на TOWER_GAP.
+ * Возвращает { P, R, theta, y, sections: [{ title, start, end, y, theta }], height }.
+ */
+export function towerLayout(count, sections) {
+  const P = count <= 8 ? Math.max(count, 4) : count <= 60 ? 12 : count <= 400 ? 18 : 24;
+  const R = (P * PITCH) / (2 * Math.PI);
+  const theta = new Float32Array(count);
+  const y = new Float32Array(count);
+  const out = [];
+  let v = 0; // номер места на спирали (пропуски — до начала витка раздела)
+  let gaps = 0;
+  const parts = sections.length ? sections : [{ title: '', start: 0, end: count }];
+  parts.forEach((sec, s) => {
+    if (s > 0) {
+      v = Math.ceil(v / P) * P;
+      gaps++;
+    }
+    const top = -(v / P) * RISE - gaps * TOWER_GAP;
+    out.push({ title: sec.title, start: sec.start, end: sec.end, y: top + 0.5 + TOWER_GAP * 0.5, theta: (2 * Math.PI * v) / P });
+    for (let k = sec.start; k < sec.end; k++, v++) {
+      theta[k] = (2 * Math.PI * v) / P;
+      y[k] = -(v / P) * RISE - gaps * TOWER_GAP;
+    }
+  });
+  const height = count ? -y[count - 1] + 1 : 1;
+  return { P, R, theta, y, sections: out, height };
+}
+
+/** Угол и высота взгляда для дробного места s (0…count−1) — между соседними кадрами. */
+export function towerAt(T, s) {
+  const n = T.theta.length;
+  if (!n) return [0, 0];
+  const c = Math.max(0, Math.min(n - 1, s));
+  const k = Math.min(n - 2, Math.floor(c));
+  if (k < 0) return [T.theta[0], T.y[0]];
+  const f = c - k;
+  return [T.theta[k] + (T.theta[k + 1] - T.theta[k]) * f, T.y[k] + (T.y[k + 1] - T.y[k]) * f];
 }

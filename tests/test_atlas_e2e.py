@@ -344,6 +344,17 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert any(lab.startswith(titles[0]) for lab in f["labels"]), f["labels"]
     assert r["focusOverlaps"]["shown"] == f["size"] and r["focusOverlaps"]["hits"] == 0
     assert r["steps"] == [0, 1, 2, 1], r["steps"]
+    # башня: открыта поверх графа, этажи — разделы, щелчок, ← →, колесо, превью вблизи, Esc
+    t = r["tower"]
+    assert t["opened"] and t["override"] and t["frames"] > 0 and t["seq"], t
+    assert t["floors"] == t["sections"] and t["label"] and t["url"], t
+    assert r["towerClick"] == [1, True], r["towerClick"]
+    assert r["towerSteps"] == [2, 2], r["towerSteps"]
+    assert r["towerWheel"] > 2, r["towerWheel"]
+    assert r["towerHi"]["shown"] > 0, r["towerHi"]
+    assert r["towerClosed"] == {"tower": None, "override": None, "hidden": True, "mode": "focus"}, (
+        r["towerClosed"]
+    )
     # выбор: в панели сразу снимок (заглушка или готовый); сосед — чёткий без ожидания
     assert r["instant"]["one"]["first"] in ("CANVAS", "IMG"), r["instant"]
     assert r["instant"]["next"]["first"] == "IMG" and r["instant"]["next"]["ms"] < 100, r["instant"]

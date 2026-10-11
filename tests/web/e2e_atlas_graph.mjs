@@ -179,6 +179,41 @@ try {
     const next = await pick(L.sequence[1]);
     return { one, next };
   })()`);
+  // башня группы: открывается, кадр перед глазами — под щелчком, ← → и колесо ведут по
+  // порядку, вблизи — превью своего размера, Esc — обратно в граф
+  out.tower = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const a = window.__atlas; const L = a.layout();
+    a.model.select([]);
+    const opened = a.openTower(0);
+    await sleep(900);
+    const t = a.tower();
+    return { opened, override: a.renderer().override === t, frames: t.frameNo, floors: document.querySelectorAll('.atlas-tower .tower-floors li').length,
+      sections: L.sections.length, label: document.querySelector('.atlas-tower .tower-label:not([hidden])')?.textContent ?? null,
+      seq: t.seq.length === L.sequence.length, url: null };
+  })()`);
+  out.tower.url = await waitFor(`location.hash.includes('tower=1')`, 5000).catch(() => false);
+  // щелчок по кадру перед глазами (начало порядка) — он выбран
+  const first = await evaluate('window.__atlas.tower().screenOf(0)');
+  for (const type of ['mousePressed', 'mouseReleased']) await page('Input.dispatchMouseEvent', { type, x: first[0], y: first[1], button: 'left', clickCount: 1 });
+  const mid = await evaluate(`(() => { const b = document.querySelector('.atlas-stage .atlas-canvas').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
+  await sleep(300);
+  out.towerClick = await evaluate(`(() => { const s = window.__atlas.model.selectedIndices(); return [s.length, s[0] === window.__atlas.tower().seq[0]]; })()`);
+  await evaluate("document.activeElement?.blur(); document.querySelector('.atlas').focus()");
+  await press('ArrowRight', 'ArrowRight', 39);
+  await press('ArrowRight', 'ArrowRight', 39);
+  out.towerSteps = await evaluate(`(() => { const t = window.__atlas.tower(); const s = window.__atlas.model.selectedIndices(); return [t.seq.indexOf(s[0]), t.goal]; })()`);
+  await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: mid[0], y: mid[1], deltaX: 0, deltaY: 300 });
+  await sleep(400);
+  out.towerWheel = await evaluate('window.__atlas.tower().goal');
+  // вблизи (Ctrl + колесо к стене) — превью своего размера поверх миниатюр
+  for (let k = 0; k < 6; k++) { await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: mid[0], y: mid[1], deltaX: 0, deltaY: -240, modifiers: 2 }); await sleep(120); }
+  await waitFor(`window.__atlas.tower().pool.some((m) => m.visible)`, 15000).catch(() => null);
+  out.towerHi = await evaluate(`(() => { const t = window.__atlas.tower(); return { dist: t.distGoal, shown: t.pool.filter((m) => m.visible).length, wanted: t.wanted?.size ?? 0 }; })()`);
+  await press('Escape', 'Escape', 27);
+  await sleep(300);
+  out.towerClosed = await evaluate(`({ tower: window.__atlas.tower(), override: window.__atlas.renderer().override, hidden: document.querySelector('.atlas-tower').hidden, mode: window.__atlas.layout().mode })`);
+
   // порядок «по времени»: последовательность — по времени съёмки, адрес помнит порядок
   out.timeOrder = await evaluate(`(async () => {
     const s = document.querySelector('[data-order]'); s.value = 'time'; s.dispatchEvent(new Event('change'));

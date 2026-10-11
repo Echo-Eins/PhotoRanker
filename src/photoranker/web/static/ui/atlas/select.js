@@ -14,7 +14,7 @@ export function bindSelection(stage, overlay, model, getRenderer) {
     return [e.clientX - r.left, e.clientY - r.top];
   };
   const onDown = (e) => {
-    if (!e.shiftKey || e.button !== 0) return;
+    if (!e.shiftKey || e.button !== 0 || !getRenderer()) return; // нет рисовальщика (башня) — не выделяем
     e.preventDefault();
     e.stopPropagation(); // камера не крутится, пока выделяем
     drag = { lasso: e.altKey, add: e.ctrlKey || e.metaKey, points: [local(e)] };

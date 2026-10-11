@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { blockShape, discCells, discRadius, focusLayout, focusSequence, GAP, graphLayout, overlaps, similarityChain } from '../../src/photoranker/web/static/ui/atlas/graphlayout.js';
+import { blockShape, discCells, discRadius, focusLayout, focusSequence, GAP, graphLayout, overlaps, PITCH, RISE, similarityChain, towerAt, towerLayout } from '../../src/photoranker/web/static/ui/atlas/graphlayout.js';
 
 /** Модель как у AtlasModel: n кадров, сгустки по 3D-положению, два события, решения. */
 function model({ n = 3000, clusters = 12, clustered = 0.4, seed = 7 } = {}) {
@@ -276,5 +276,40 @@ test('раскладка группы: разделы сверху вниз, к�
       const ay = L.pos[a * 2 + 1]; const by = L.pos[b * 2 + 1];
       assert.ok(by > ay || (by === ay && L.pos[b * 2] > L.pos[a * 2]), `${order}: шаг ${k}`);
     }
+  }
+});
+
+// ---- башня ----
+
+test('башня: разделы с нового витка, вниз по порядку, кадры не налезают', () => {
+  for (const [count, cuts] of [[5, [5]], [37, [3, 20, 37]], [700, [10, 11, 400, 700]], [15000, [200, 15000]]]) {
+    const sections = cuts.map((end, k) => ({ title: `Р${k}`, start: k ? cuts[k - 1] : 0, end }));
+    const T = towerLayout(count, sections);
+    const TWO_PI = 2 * Math.PI;
+    // окружность — P карточек с зазором
+    assert.ok(Math.abs(2 * Math.PI * T.R - T.P * PITCH) < 1e-6);
+    for (const sec of T.sections) {
+      const a = T.theta[sec.start] / TWO_PI;
+      assert.ok(Math.abs(a - Math.round(a)) < 1e-6, `раздел ${sec.title} — с начала витка`);
+      assert.ok(sec.y > T.y[sec.start] + 0.5, 'кольцо — над первым витком раздела');
+    }
+    for (let k = 1; k < count; k++) {
+      assert.ok(T.y[k] < T.y[k - 1], `вниз по порядку: ${k}`);
+      assert.ok(T.theta[k] > T.theta[k - 1], 'по витку вперёд');
+    }
+    // один столбец (тот же угол по модулю 2π) — по высоте не ближе карточки
+    for (let k = 0; k < Math.min(count, 3000); k++) {
+      for (let j = k + 1; j < Math.min(count, k + 3 * T.P); j++) {
+        const d = ((T.theta[j] - T.theta[k]) % TWO_PI + TWO_PI) % TWO_PI;
+        const near = Math.min(d, TWO_PI - d) * T.R < PITCH * 0.98;
+        if (near) assert.ok(T.y[k] - T.y[j] >= 1 - 1e-6, `${count}: ${k} и ${j} налезают`);
+      }
+    }
+    assert.ok(Math.abs(T.y[T.P] - (T.y[0] - RISE)) < 1e-6 || sections[0].end <= T.P, 'виток — подъём RISE');
+    // взгляд: в целых местах — карточка, между — между соседями
+    const [th, y] = towerAt(T, 2.5);
+    assert.ok(th > T.theta[2] && th < T.theta[3] && y < T.y[2] && y > T.y[3]);
+    assert.deepEqual(towerAt(T, 0), [T.theta[0], T.y[0]]);
+    assert.deepEqual(towerAt(T, count + 5), [T.theta[count - 1], T.y[count - 1]]);
   }
 });

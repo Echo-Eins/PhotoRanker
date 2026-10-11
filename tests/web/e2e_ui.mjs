@@ -59,7 +59,7 @@ const type = async (selector, text) => {
   await page('Input.insertText', { text });
 };
 const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-const decisions = () => evaluate(`fetch('/api/shoots/' + location.hash.split('/')[2] + '/photos').then(r => r.json()).then(d => Object.fromEntries(d.photos.map(p => [p.path, [p.flag, p.rating]])))`);
+const decisions = () => evaluate(`fetch('/api/v1/shoots/' + location.hash.split('/')[2] + '/photos').then(r => r.json()).then(d => Object.fromEntries(d.photos.map(p => [p.path, [p.flag, p.rating]])))`);
 const badges = () => evaluate(`[...document.querySelectorAll('.zoom-badge')].map(b => b.textContent)`);
 
 const out = {};

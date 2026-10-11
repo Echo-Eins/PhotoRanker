@@ -144,6 +144,21 @@ def missing(assets: Sequence[Asset], models_dir: Path) -> list[Asset]:
     ]
 
 
+_VERIFIED: dict[tuple[str, int, int], str] = {}
+
+
+def verify_cached(asset: Asset, models_dir: Path) -> None:
+    """verify без повторного хэширования, пока файл тот же (размер и mtime): модели ONNX —
+    сотни мегабайт, а сверяются перед каждым анализом."""
+    path = asset.path(models_dir)
+    st = path.stat()
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if _VERIFIED.get(key) == asset.sha256:
+        return
+    verify(asset, models_dir)
+    _VERIFIED[key] = asset.sha256
+
+
 def verify(asset: Asset, models_dir: Path) -> None:
     """Файл — ровно закреплённой версии, распакованное совпадает с архивом."""
     path = asset.path(models_dir)

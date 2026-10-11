@@ -198,13 +198,29 @@ class Runner:
         *,
         workers: int | None = None,
         models: ModelRuntime | None = None,
+        keep_models: bool = False,
     ) -> None:
+        """keep_models — не закрывать процесс моделей после run: сервер считает загружаемые
+        кадры порциями, и запуск моделей (секунды) не должен ложиться на каждую порцию.
+        Тогда процесс закрывает close()."""
         self.catalog = catalog
         self.pipeline = pipeline
         self.workers = default_workers() if workers is None else workers
         self.models = models
+        self.keep_models = keep_models
         self.flush_every = 16  # результатов кадров на одну транзакцию записи
         self._executor: ModelExecutor | None = None
+
+    def close(self) -> None:
+        if self._executor is not None:
+            self._executor.close()
+            self._executor = None
+
+    def __enter__(self) -> Runner:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
 
     def run(
         self,
@@ -269,8 +285,10 @@ class Runner:
         finally:
             if self._executor is not None:
                 report.model_device = self._executor.device
-                self._executor.close()
-                self._executor = None
+                if not self.keep_models or status != "done":
+                    self.close()  # после сбоя процесс моделей поднимется заново
+                else:
+                    self._executor.stop.clear()
             report.elapsed_s = time.perf_counter() - started
             self.catalog.finish_run(report.run_id, status, report.as_json())
         return report

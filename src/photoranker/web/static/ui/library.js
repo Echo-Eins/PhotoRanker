@@ -84,7 +84,7 @@ function shootCard(s, env) {
   const full = env.models.focus;
   const done = full ? analyzed : basic;
   const pct = s.photos ? Math.round((100 * done) / s.photos) : 0;
-  const running = jobs.list().find((j) => j.kind === 'analyze' && j.shootId === s.id && (j.state === 'running' || j.state === 'queued'));
+  const running = jobs.list().find((j) => j.kind === 'analyze' && j.shoot_id === s.id && (j.state === 'running' || j.state === 'queued'));
   const dates = s.first ? (formatDate(s.first) === formatDate(s.last) ? formatDate(s.first) : `${formatDate(s.first)} — ${formatDate(s.last)}`) : 'без даты';
   const undecided = s.photos - s.picks - s.rejects;
   card.innerHTML = `

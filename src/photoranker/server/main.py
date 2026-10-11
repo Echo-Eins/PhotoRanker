@@ -1,0 +1,92 @@
+"""Запуск службы: локальный слушатель (HTTP, 127.0.0.1) и, с --network, слушатель сети
+(HTTPS) в одном цикле asyncio; остановка по SIGINT/SIGTERM — плавная: текущий кадр
+анализа дописывается, задание вернётся в очередь при следующем запуске."""
+
+import asyncio
+import contextlib
+import logging
+import signal
+import socket
+from collections.abc import Iterator
+
+import uvicorn
+
+from photoranker.server import logs
+from photoranker.server.app import create_app
+from photoranker.server.config import ServerConfig
+from photoranker.server.discovery import Discovery
+from photoranker.server.services import start
+
+log = logging.getLogger(__name__)
+
+
+class _Server(uvicorn.Server):
+    """Сигналы ловит serve() для обоих слушателей сразу, а не каждый слушатель сам."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+def local_hosts(port: int) -> list[str]:
+    return [f"{h}:{port}" for h in ("127.0.0.1", "localhost", "[::1]")]
+
+
+def port_busy(host: str, port: int) -> bool:
+    with socket.socket() as probe:
+        return probe.connect_ex((host if host != "0.0.0.0" else "127.0.0.1", port)) == 0
+
+
+def serve(config: ServerConfig) -> None:
+    logs.setup(config.data.ensure().logs)
+    services = start(config)
+    app = create_app(services, local_hosts=local_hosts(config.port))
+    servers = [
+        _Server(
+            uvicorn.Config(
+                app, host=config.host, port=config.port, log_level="warning", lifespan="off"
+            )
+        )
+    ]
+    discovery = None
+    if config.network:
+        cert = services.certificate
+        assert cert is not None
+        servers.append(
+            _Server(
+                uvicorn.Config(
+                    app,
+                    host=config.network_host,
+                    port=config.network_port,
+                    ssl_certfile=str(cert.cert),
+                    ssl_keyfile=str(cert.key),
+                    log_level="warning",
+                    lifespan="off",
+                )
+            )
+        )
+        server_id = services.db.catalog().setting("server_id") or ""
+        discovery = Discovery(config.name, config.network_port, server_id, cert.fingerprint).start()
+
+    async def run() -> None:
+        loop = asyncio.get_running_loop()
+
+        def stop() -> None:
+            for s in servers:
+                s.should_exit = True
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with contextlib.suppress(NotImplementedError):  # Windows: только Ctrl+C ниже
+                loop.add_signal_handler(sig, stop)
+        await asyncio.gather(*(s.serve() for s in servers))
+
+    log.info("сервер запущен: %s", ", ".join(f"{s.config.host}:{s.config.port}" for s in servers))
+    try:
+        asyncio.run(run())
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if discovery is not None:
+            discovery.stop()
+        services.close()
+        log.info("сервер остановлен")

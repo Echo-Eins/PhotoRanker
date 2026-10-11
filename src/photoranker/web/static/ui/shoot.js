@@ -41,7 +41,8 @@ export class ShootState {
    *  анализа они другие). Флаг и звёзды берутся из сводки — они меняются чаще. */
   details(path) {
     if (!this._details.has(path)) {
-      this._details.set(path, api.photo(this.id, path).catch((e) => {
+      const p = this.byPath.get(path);
+      this._details.set(path, api.photo(this.id, p ? p.id : path).catch((e) => {
         this._details.delete(path);
         throw e;
       }));
@@ -135,21 +136,32 @@ export class ShootState {
   }
 
   async _send(items, revert) {
-    const apply = (list) => {
+    // Флаг страницы (P / X / U) → выбор API: P не понижает «лучший» до «оставить».
+    const choices = new Map(items.map((it) => [it.path, choiceFor(it.flag, this.byPath.get(it.path)?.choice)]));
+    const apply = (list, chosen) => {
       for (const it of list) {
         const p = this.byPath.get(it.path);
-        if (p) Object.assign(p, { flag: it.flag, rating: it.rating });
+        if (p) Object.assign(p, { flag: it.flag, rating: it.rating, choice: chosen ? chosen.get(it.path) : choiceFor(it.flag, p.choice) });
       }
       this.invalidate();
     };
-    apply(items);
+    apply(items, choices);
     try {
-      await api.decide(this.id, items.map(({ path, flag, rating }) => ({ path, flag, rating })));
+      await api.decide(this.id, items.filter((it) => this.byPath.has(it.path)).map((it) => ({
+        photo_id: this.byPath.get(it.path).id, choice: choices.get(it.path), rating: it.rating,
+      })));
     } catch (e) {
       if (revert) apply(revert);
       reportError(e);
     }
   }
+}
+
+/** Выбор API для флага страницы: pick — «оставить», но «лучший» остаётся лучшим. */
+export function choiceFor(flag, current) {
+  if (flag === 'pick') return current === 'best' ? 'best' : 'keep';
+  if (flag === 'reject') return 'reject';
+  return null;
 }
 
 // ---- значки ----
@@ -254,10 +266,10 @@ export class ShootView {
       this.relayout();
     });
     this.unJobs = jobs.onFinished((j) => {
-      if (j.shootId === this.st.id && j.kind === 'analyze') this.st.reload().catch(reportError);
+      if (j.shoot_id === this.st.id && j.kind === 'analyze') this.st.reload().catch(reportError);
     });
     this.poll = setInterval(() => {
-      if (jobs.list().some((j) => j.kind === 'analyze' && j.shootId === this.st.id && j.state === 'running')) {
+      if (jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && j.state === 'running')) {
         this.st.reload().catch(() => {});
       }
     }, 8000);
@@ -367,7 +379,7 @@ export class ShootView {
       b.querySelector('.n').textContent = n[key];
     }
     for (const [key, b] of Object.entries(this.chips)) b.setAttribute('aria-pressed', String(Boolean(this.st.filter[key])));
-    const running = jobs.list().some((j) => j.kind === 'analyze' && j.shootId === this.st.id && (j.state === 'running' || j.state === 'queued'));
+    const running = jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && (j.state === 'running' || j.state === 'queued'));
     const missing = this.st.photos.filter((p) => p.analysis !== 'done').length;
     this.analyzeBtn.textContent = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : 'Анализ';
     this.analyzeBtn.disabled = running;

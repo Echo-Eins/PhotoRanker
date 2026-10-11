@@ -93,9 +93,9 @@ export const jobs = (() => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'icon-btn';
-        b.title = j.cancelRequested ? 'Останавливается…' : 'Остановить';
+        b.title = j.cancel_requested ? 'Останавливается…' : 'Остановить';
         b.textContent = '■';
-        b.disabled = j.cancelRequested;
+        b.disabled = j.cancel_requested;
         b.onclick = () => api.cancelJob(j.id).then(poll).catch(reportError);
         el.append(b);
       }

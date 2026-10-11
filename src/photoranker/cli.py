@@ -33,7 +33,8 @@ from photoranker.pipeline.models import (
     default_models_dir,
 )
 from photoranker.pipeline.runner import Runner, default_workers
-from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
+from photoranker.pipeline.setup import analysis_setup
+from photoranker.server.config import ServerConfig
 from photoranker.storage.catalog import Catalog
 
 
@@ -297,57 +298,76 @@ def cmd_label(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_ui(args: argparse.Namespace) -> int:
-    """Интерфейс отбора в браузере: библиотека, сетка, просмотр со слоями, экспорт."""
-    import socket
+def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
+    from photoranker.server.datadir import DataDir
+
+    # Каталог данных — рядом с каталогом съёмок (--library), если не задан явно (--data).
+    if args.data is not None:
+        data = DataDir(args.data, args.library if args.library_explicit else None)
+    else:
+        data = DataDir(args.library.parent, args.library)
+    extra = {"name": args.name} if getattr(args, "name", None) else {}
+    return ServerConfig(
+        data=data,
+        host=args.host,
+        port=args.port,
+        network=network,
+        network_port=getattr(args, "network_port", 8767),
+        workers=args.workers,
+        sharpness_mp=args.sharpness_mp,
+        models_dir=args.models_dir,
+        device=args.device,
+        no_models=args.no_models,
+        **extra,
+    )
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Служба: API v1, страница отбора, задания; с --network — HTTPS и сопряжение в сети."""
     import webbrowser
 
-    import uvicorn
-
-    from photoranker.pipeline.defaults import default_pipeline
-    from photoranker.web.jobs import Jobs
-    from photoranker.web.library import Library
-    from photoranker.web.previews import PreviewCache, default_cache_dir
-    from photoranker.web.ui import create_ui_app
+    from photoranker.server.main import port_busy, serve
 
     if args.models_dir:
         os.environ["PHOTORANKER_MODELS_DIR"] = str(args.models_dir)
-    with socket.socket() as probe:
-        if probe.connect_ex((args.host, args.port)) == 0:
-            print(f"порт {args.port} занят; укажите другой: --port", file=sys.stderr)
+    network = bool(getattr(args, "network", False))
+    config = server_config(args, network=network)
+    for host, port in [(config.host, config.port)] + (
+        [(config.network_host, config.network_port)] if network else []
+    ):
+        if port_busy(host, port):
+            print(f"порт {port} занят; укажите другой (--port, --network-port)", file=sys.stderr)
             return 2
-
-    def setup() -> AnalysisSetup:
-        return analysis_setup(
-            sharpness_mp=args.sharpness_mp,
-            models_dir=args.models_dir,
-            device=args.device,
-            no_models=args.no_models,
-        )
-
-    for warning in setup().warnings:
-        print(warning, file=sys.stderr)
-    display = default_pipeline(sharpness_max_megapixels=args.sharpness_mp)
-    library = Library(args.library, display)
-    jobs = Jobs()
-    hosts = [f"{h}:{args.port}" for h in {args.host, "127.0.0.1", "localhost", "[::1]"}]
-    app = create_ui_app(
-        library,
-        PreviewCache(args.cache or default_cache_dir()),
-        jobs,
-        setup,
-        allowed_hosts=hosts,
-        workers=args.workers,
-    )
-    url = f"http://{args.host}:{args.port}/"
-    print(f"PhotoRanker: {url} (каталог {args.library}); остановить — Ctrl+C")
+    url = f"http://{config.host}:{config.port}/"
+    print(f"PhotoRanker: {url} (каталог {config.data.catalog}); остановить — Ctrl+C")
+    if network:
+        print(f"сеть: https://<адрес>:{config.network_port}/ — устройства входят кодом сопряжения")
     if not args.no_browser:
         webbrowser.open(url)
-    try:
-        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
-    finally:
-        jobs.shutdown()
-        library.close()
+    serve(config)
+    return 0
+
+
+def cmd_devices(args: argparse.Namespace) -> int:
+    from photoranker.server import auth
+
+    with Catalog(args.library) as catalog:
+        match args.action:
+            case "list":
+                for d in auth.devices(catalog):
+                    state = f"отозвано {d.revoked_at[:16]}" if d.revoked_at else "действует"
+                    seen = d.last_seen_at[:16] if d.last_seen_at else "—"
+                    print(f"{d.id}  {d.kind.value:<7}  {d.name}  вход {seen}  {state}")
+            case "pair":
+                pairing = auth.create_pairing(catalog)
+                print(f"код сопряжения: {pairing.code} (действует 5 минут)")
+            case "revoke":
+                try:
+                    auth.revoke(catalog, args.id)
+                except KeyError as e:
+                    print(e.args[0], file=sys.stderr)
+                    return 1
+                print(f"{args.id} отозвано")
     return 0
 
 
@@ -356,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--library",
         type=Path,
-        default=default_library(),
+        default=None,
         help="файл каталога (по умолчанию $PHOTORANKER_LIBRARY или "
         "~/.local/share/photoranker/library.db)",
     )
@@ -436,24 +456,47 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     p.set_defaults(func=cmd_label)
 
-    p = sub.add_parser("ui", help="интерфейс отбора в браузере")
-    p.add_argument("--host", default="127.0.0.1", help="по умолчанию только этот компьютер")
-    p.add_argument("--port", type=int, default=8766)
-    p.add_argument("--cache", type=Path, help="кэш превью (по умолчанию ~/.cache/photoranker)")
-    p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
-    p.add_argument(
-        "--workers", type=int, default=default_workers(), help="процессов анализа (0 — в сервере)"
-    )
-    p.add_argument(
-        "--sharpness-mp",
-        type=megapixels,
-        default=DEFAULT_MAX_MEGAPIXELS,
-        help="разрешение карты резкости для анализа и показа (по умолчанию 8)",
-    )
-    p.add_argument("--models-dir", type=Path, help="каталог весов и моделей")
-    p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
-    p.add_argument("--no-models", action="store_true", help="без процесса моделей")
-    p.set_defaults(func=cmd_ui)
+    for command, helptext in (
+        ("serve", "служба: API v1 и страница отбора (с --network — устройства в сети)"),
+        ("ui", "страница отбора в браузере — то же, что serve без сети"),
+    ):
+        p = sub.add_parser(command, help=helptext)
+        p.add_argument(
+            "--data", type=Path, help="каталог данных сервера (по умолчанию рядом с --library)"
+        )
+        p.add_argument("--host", default="127.0.0.1", help="локальный слушатель — этот компьютер")
+        p.add_argument("--port", type=int, default=8766)
+        if command == "serve":
+            p.add_argument(
+                "--network", action="store_true", help="слушатель сети: HTTPS и сопряжение"
+            )
+            p.add_argument("--network-port", type=int, default=8767)
+            p.add_argument("--name", help="имя сервера в сети (по умолчанию — имя компьютера)")
+        p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+        p.add_argument(
+            "--workers",
+            type=int,
+            default=default_workers(),
+            help="процессов анализа (0 — в сервере)",
+        )
+        p.add_argument(
+            "--sharpness-mp",
+            type=megapixels,
+            default=DEFAULT_MAX_MEGAPIXELS,
+            help="разрешение карты резкости для анализа и показа (по умолчанию 8)",
+        )
+        p.add_argument("--models-dir", type=Path, help="каталог моделей")
+        p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
+        p.add_argument("--no-models", action="store_true", help="без процесса моделей")
+        p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("devices", help="устройства сервера: список, код сопряжения, отзыв")
+    dsub = p.add_subparsers(dest="action", required=True)
+    dsub.add_parser("list", help="сопряжённые устройства")
+    dsub.add_parser("pair", help="новый код сопряжения (5 минут)")
+    revoke = dsub.add_parser("revoke", help="отозвать устройство")
+    revoke.add_argument("id")
+    p.set_defaults(func=cmd_devices)
 
     p = sub.add_parser("eval", help="система против разметки команды: метрики из презентации")
     p.add_argument("shoot")
@@ -483,6 +526,8 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_labels_agree)
 
     args = parser.parse_args(argv)
+    args.library_explicit = args.library is not None or "PHOTORANKER_LIBRARY" in os.environ
+    args.library = args.library or default_library()
     try:
         return int(args.func(args))
     except KeyboardInterrupt:

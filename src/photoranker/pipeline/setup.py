@@ -9,7 +9,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from photoranker.analysis.sharpness import DEFAULT_MAX_MEGAPIXELS
-from photoranker.assets import DETECTION_ASSETS, EMBED_ASSETS, FACE_ASSETS, missing
+from photoranker.assets import (
+    DETECTION_ASSETS,
+    EMBED_ASSETS,
+    FACE_ASSETS,
+    Asset,
+    AssetError,
+    missing,
+    verify_cached,
+)
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
@@ -52,9 +60,17 @@ def analysis_setup(
                 f"нет моделей {names} в {models_dir}: детекция, поза, объекты и цели фокуса "
                 "не считаются; установить — photoranker fetch-models"
             )
+        elif wrong := _wrong_versions(DETECTION_ASSETS, models_dir):
+            warnings.append(
+                f"модели {wrong} в {models_dir} — не закреплённой версии (повреждены или "
+                "собраны иначе): детекция, поза, объекты и цели фокуса не считаются; заменить — "
+                "photoranker fetch-models --force"
+            )
         else:
             runtime = ModelRuntime(models_dir=models_dir, device=device)
-    embed_absent = missing(EMBED_ASSETS, models_dir)
+    embed_absent = missing(EMBED_ASSETS, models_dir) or (
+        list(EMBED_ASSETS) if _wrong_versions(EMBED_ASSETS, models_dir) else []
+    )
     if runtime is not None and not absent and embed_absent:
         warnings.append(
             f"нет эмбеддера кадров {embed_absent[0].name} в {models_dir}: серии по сходству не "
@@ -73,3 +89,14 @@ def _onnxruntime_present() -> bool:
     from importlib.util import find_spec
 
     return find_spec("onnxruntime") is not None
+
+
+def _wrong_versions(assets: tuple[Asset, ...], models_dir: Path) -> str:
+    """Имена файлов, не совпавших с закреплённым хэшем (пусто — все верны)."""
+    wrong = []
+    for asset in assets:
+        try:
+            verify_cached(asset, models_dir)
+        except AssetError:
+            wrong.append(asset.name)
+    return ", ".join(wrong)

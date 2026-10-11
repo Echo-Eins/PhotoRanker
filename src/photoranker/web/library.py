@@ -1,8 +1,8 @@
 """Сервисный слой интерфейса отбора — без HTTP.
 
 Читает каталог, собирает сводки кадров для сетки и подробности кадра для слоёв поверх
-снимка, пишет решения отбора, готовит экспорт. HTTP-обёртка — web/ui.py, фоновые
-задачи (импорт, анализ, копирование) — web/jobs.py.
+снимка, пишет решения отбора, готовит экспорт. HTTP — API v1 сервера
+(photoranker.server.api), фоновые задания (импорт, анализ, копирование) — server.jobs.
 
 Результаты анализа ищутся по отпечаткам конвейера по умолчанию (как у `photoranker
 analyze` без параметров): отпечаток — функция настроек стадии, поэтому полный конвейер
@@ -31,7 +31,7 @@ from PIL import Image
 from photoranker.analysis import findings
 from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.sharpness.render import tile_rgba
-from photoranker.domain.decisions import MAX_RATING, Choice, Decision
+from photoranker.domain.decisions import MAX_RATING, Choice, ColorLabel, Decision
 from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.geometry import Box, BoxMask, Disk, Region
 from photoranker.domain.photo import (
@@ -41,6 +41,7 @@ from photoranker.domain.photo import (
     PhotoRecord,
     Shoot,
     ShootId,
+    ShootKind,
 )
 from photoranker.domain.ranking import PhotoVerdict, ShootRanking
 from photoranker.domain.series import SeriesSet
@@ -76,23 +77,21 @@ STATUS_ROLES = ("sharpness_map", "faces", "detections", "focus")  # «проан
 type Which = Literal["picks", "not_rejected", "rated"]
 
 
+def decision_json(d: Decision) -> dict[str, Any]:
+    """Решение для страницы: выбор, звёзды, метка и флаг P / X / U, производный от выбора."""
+    return {
+        "choice": None if d.choice is None else d.choice.value,
+        "rating": d.rating,
+        "color": None if d.color is None else d.color.value,
+        "flag": flag_of(d),
+    }
+
+
 def flag_of(d: Decision) -> str:
     """Флаг страницы отбора (P / X / U, как в Lightroom): лучший и «оставить» — pick."""
     if d.choice is Choice.REJECT:
         return "reject"
     return "pick" if d.choice in (Choice.BEST, Choice.KEEP) else "none"
-
-
-def choice_of(flag: str, old: Decision) -> Choice | None:
-    """Обратно: pick не понижает выбранный лучшим кадр до «оставить»."""
-    match flag:
-        case "pick":
-            return old.choice if old.choice is Choice.BEST else Choice.KEEP
-        case "reject":
-            return Choice.REJECT
-        case "none":
-            return None
-    raise ValueError(f"неизвестный флаг {flag!r}")
 
 
 class NotFound(KeyError):
@@ -476,8 +475,7 @@ class Library:
             photos.append(
                 {
                     **self._base(item),
-                    "flag": flag_of(d),
-                    "rating": d.rating,
+                    **decision_json(d),
                     "analysis": _analysis_state([st[r] for r in STATUS_ROLES]),
                     "series": None if series is None else series[1].get(pid),
                     "verdict": None if ranked is None else verdict_summary(ranked.get(pid)),
@@ -596,17 +594,29 @@ class Library:
 
     # -- один кадр --
 
-    def item(self, shoot_id: str, rel_path: str) -> Item:
+    def item(self, shoot_id: str, photo_id: str) -> Item:
+        """Кадр съёмки по photo_id; у побайтных копий — первый по пути файл."""
         shoot = self.shoot(shoot_id)
-        with self._lock:
-            found = self._catalog.shoot_photo(shoot.id, rel_path)
+        found = next((i for i in self.items(shoot) if i.record.id == photo_id), None)
         if found is None:
-            raise NotFound(f"в съёмке нет файла {rel_path!r}")
-        loc, rec = found
-        return Item(loc, rec, shoot.root / loc.rel_path)
+            raise NotFound(f"в съёмке нет кадра {photo_id!r}")
+        return found
 
-    def photo(self, shoot_id: str, rel_path: str) -> dict[str, Any]:
-        item = self.item(shoot_id, rel_path)
+    def display_path(self, shoot: Shoot, item: Item) -> str:
+        """Путь, понятный человеку: у папки — файл на диске; у загруженной съёмки — путь у
+        клиента (адрес объекта в хранилище ничего не говорит)."""
+        if shoot.kind is ShootKind.PATH:
+            return str(item.path)
+        with self._lock:
+            row = self._catalog.fetch_one(
+                "SELECT client_path FROM client_files WHERE shoot_id = ? AND photo_id = ?"
+                " AND role = 'primary' ORDER BY client_path LIMIT 1",
+                (shoot.id, item.record.id),
+            )
+        return str(row["client_path"]) if row is not None else item.location.rel_path
+
+    def photo(self, shoot_id: str, photo_id: str) -> dict[str, Any]:
+        item = self.item(shoot_id, photo_id)
         pid = item.record.id
         with self._lock:
             decision = self._catalog.decisions(ShootId(shoot_id)).get(pid, Decision())
@@ -624,8 +634,7 @@ class Library:
         }
         out: dict[str, Any] = {
             **self._base(item),
-            "flag": flag_of(decision),
-            "rating": decision.rating,
+            **decision_json(decision),
             "file": {
                 "exists": item.path.exists(),
                 "bytes": item.record.byte_size,
@@ -717,27 +726,34 @@ class Library:
     # -- решения --
 
     def set_decisions(
-        self, shoot_id: str, changes: Sequence[dict[str, Any]]
+        self,
+        shoot_id: str,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        device_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """changes: [{path, flag?, rating?}] — недостающее берётся из текущего решения."""
+        """changes: [{photo_id, choice?, rating?, color?}] — чего нет в изменении, берётся из
+        текущего решения; choice: null — снять выбор."""
         shoot = self.shoot(shoot_id)
-        by_path = {i.location.rel_path: i.record.id for i in self.items(shoot)}
         with self._lock:
             current = self._catalog.decisions(shoot.id)
-            updated: list[tuple[str, PhotoId, Decision]] = []
+            updated: dict[PhotoId, Decision] = {}
             for c in changes:
-                path = str(c["path"])
-                if path not in by_path:
-                    raise NotFound(f"в съёмке нет файла {path!r}")
-                pid = by_path[path]
-                old = current.get(pid, Decision())
-                choice = choice_of(c["flag"], old) if c.get("flag") is not None else old.choice
+                pid = PhotoId(str(c["photo_id"]))
+                old = updated.get(pid) or current.get(pid, Decision())
+                choice = old.choice
+                if "choice" in c:
+                    choice = None if c["choice"] is None else Choice(c["choice"])
                 rating = int(c["rating"]) if c.get("rating") is not None else old.rating
-                new = Decision(choice, rating, old.color)
-                current[pid] = new  # копии одного кадра в одном запросе — одно решение
-                updated.append((path, pid, new))
-            self._catalog.set_decisions(shoot.id, [(pid, d) for _, pid, d in updated])
-        return [{"path": p, "flag": flag_of(d), "rating": d.rating} for p, _, d in updated]
+                color = old.color
+                if "color" in c:
+                    color = None if c["color"] is None else ColorLabel(c["color"])
+                updated[pid] = Decision(choice, rating, color)
+            try:
+                self._catalog.set_decisions(shoot.id, updated.items(), device_id=device_id)
+            except KeyError as e:
+                raise NotFound(e.args[0]) from e
+        return [{"photo_id": pid, **decision_json(d)} for pid, d in updated.items()]
 
     # -- экспорт --
 

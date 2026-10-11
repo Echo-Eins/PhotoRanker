@@ -1,5 +1,6 @@
-// Запросы к серверу. Изменяющие — с заголовком X-PhotoRanker: без него сервер их не примет
-// (защита от запросов чужих страниц в том же браузере).
+// Запросы к серверу (API v1, docs/SERVER.md). Изменяющие — с заголовком X-PhotoRanker: без
+// него сервер их не примет (защита от запросов чужих страниц в том же браузере). Браузер в
+// сети без входа получает 401 — тогда страница входа по коду сопряжения.
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -19,7 +20,11 @@ async function request(method, url, body) {
   try {
     response = await fetch(url, init);
   } catch {
-    throw new ApiError(0, 'сервер не отвечает — он запущен? (photoranker ui)');
+    throw new ApiError(0, 'сервер не отвечает — он запущен? (photoranker serve)');
+  }
+  if (response.status === 401) {
+    location.href = '/pair';
+    throw new ApiError(401, 'нужен вход: код сопряжения с экрана сервера');
   }
   const text = await response.text();
   let data = null;
@@ -38,21 +43,22 @@ async function request(method, url, body) {
 const enc = encodeURIComponent;
 
 export const api = {
-  env: () => request('GET', '/api/env'),
-  shoots: () => request('GET', '/api/shoots'),
-  addShoot: (folder, name) => request('POST', '/api/shoots', { folder, name: name || null }),
-  photos: (shoot) => request('GET', `/api/shoots/${enc(shoot)}/photos`),
-  photo: (shoot, path) => request('GET', `/api/shoots/${enc(shoot)}/photo?path=${enc(path)}`),
-  decide: (shoot, items) => request('PUT', `/api/shoots/${enc(shoot)}/decisions`, { items }),
-  analyze: (shoot, force = false) => request('POST', `/api/shoots/${enc(shoot)}/analyze`, { force }),
+  env: () => request('GET', '/api/v1/env'),
+  shoots: () => request('GET', '/api/v1/shoots'),
+  addShoot: (path, name) => request('POST', '/api/v1/shoots', { path, name: name || null }),
+  photos: (shoot) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos`),
+  photo: (shoot, photoId) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos/${enc(photoId)}`),
+  /** items: [{photo_id, choice?, rating?, color?}] — чего нет, то не меняется. */
+  decide: (shoot, items) => request('PUT', `/api/v1/shoots/${enc(shoot)}/decisions`, { items }),
+  analyze: (shoot, force = false) => request('POST', `/api/v1/shoots/${enc(shoot)}/analyze`, { force }),
   exportCopy: (shoot, folder, which, minRating) =>
-    request('POST', `/api/shoots/${enc(shoot)}/export`, { folder, which, minRating }),
+    request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating }),
   exportListUrl: (shoot, which, minRating) =>
-    `/api/shoots/${enc(shoot)}/export.txt?which=${enc(which)}&minRating=${minRating}`,
-  jobs: () => request('GET', '/api/jobs'),
-  cancelJob: (id) => request('POST', `/api/jobs/${id}/cancel`),
-  previewUrl: (photoId, max) => `/api/preview/${photoId}?max=${max}`,
-  originalUrl: (photoId) => `/api/original/${photoId}`,
+    `/api/v1/shoots/${enc(shoot)}/export.txt?which=${enc(which)}&min_rating=${minRating}`,
+  jobs: () => request('GET', '/api/v1/jobs'),
+  cancelJob: (id) => request('POST', `/api/v1/jobs/${id}/cancel`),
+  previewUrl: (photoId, max) => `/api/v1/photos/${photoId}/preview?max=${max}`,
+  originalUrl: (photoId) => `/api/v1/photos/${photoId}/original`,
   heatmapUrl: (photoId, version, measure = 'log_ratio') =>
-    `/api/heatmap/${photoId}.png?measure=${measure}&v=${enc(version ?? '')}`,
+    `/api/v1/photos/${photoId}/heatmap.png?measure=${measure}&v=${enc(version ?? '')}`,
 };

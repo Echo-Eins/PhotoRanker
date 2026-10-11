@@ -20,6 +20,10 @@ from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.server.app import create_app
+from photoranker.server.config import ServerConfig
+from photoranker.server.datadir import DataDir
+from photoranker.server.services import start
 from photoranker.stages.animals import AnimalStage
 from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.faces import FaceStage
@@ -30,10 +34,6 @@ from photoranker.stages.series import SeriesStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog
-from photoranker.web.jobs import Jobs
-from photoranker.web.library import Library
-from photoranker.web.previews import PreviewCache
-from photoranker.web.ui import create_ui_app
 from tests.conftest import real_rgb, write_jpeg
 from tests.test_pose import FakeDetection, FakePose
 from tests.test_series_stage import FakeEmbedding
@@ -83,17 +83,14 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
         runtime = ModelRuntime(python=Path(sys.executable), models_dir=tmp_path / "models")
         assert Runner(catalog, pipeline, workers=0, models=runtime).run(shoot).failed == 0
 
-    library = Library(path, pipeline)
-    jobs = Jobs()
     port, debug_port = free_port(), free_port()
-    app = create_ui_app(
-        library,
-        PreviewCache(tmp_path / "previews"),
-        jobs,
-        lambda: AnalysisSetup(Pipeline((SharpnessMapStage(),)), None, ()),
-        allowed_hosts=[f"127.0.0.1:{port}"],
-        workers=0,
+    services = start(
+        ServerConfig(data=DataDir(tmp_path / "data", path), port=port, workers=0),
+        setup=lambda: AnalysisSetup(Pipeline((SharpnessMapStage(),)), None, ()),
+        previews_dir=tmp_path / "previews",
+        display=pipeline,
     )
+    app = create_app(services, local_hosts=[f"127.0.0.1:{port}"])
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -132,8 +129,7 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
         chrome.wait(timeout=15)
         server.should_exit = True
         thread.join(timeout=15)
-        jobs.shutdown()
-        library.close()
+        services.close()
 
     assert report["errors"] == [], report
     assert (report["cardsBefore"], report["cardsAfter"]) == (1, 2)  # импорт через диалог

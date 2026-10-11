@@ -20,10 +20,13 @@ def default_data_dir() -> Path:
 @dataclass(frozen=True, slots=True)
 class DataDir:
     root: Path
+    # Каталог — тот же файл, что у команд photoranker (--library, library.db по умолчанию):
+    # сервер и командная строка видят одни и те же съёмки.
+    catalog_path: Path | None = None
 
     @property
     def catalog(self) -> Path:
-        return self.root / "catalog.db"
+        return self.catalog_path or self.root / "library.db"
 
     @property
     def objects(self) -> Path:

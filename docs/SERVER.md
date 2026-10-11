@@ -46,7 +46,7 @@ photoranker serve ─┬─ слушатель 127.0.0.1:8766 (HTTP)       — �
 
 ```
 ~/.local/share/photoranker/        ($XDG_DATA_HOME/photoranker или --data)
-  catalog.db                        каталог SQLite (WAL)
+  library.db                        каталог SQLite (WAL) — тот же, что у команд photoranker
   objects/ab/cd/<photo_id>          загруженные файлы, адрес — BLAKE2b-128 содержимого
   objects/.parts/<photo_id>.part    недогруженные куски
   backups/catalog-v<N>-<время>.db   копии перед миграциями и по команде backup

@@ -204,7 +204,12 @@ def gc(objects: ObjectStore) -> Handler:
     return run
 
 
-def regroup(display: Pipeline, sandbox: Sandbox | None, geo_dir: Path | None = None) -> Handler:
+def regroup(
+    display: Pipeline,
+    sandbox: Sandbox | None,
+    geo_dir: Path | None = None,
+    models_dir: Path | None = None,
+) -> Handler:
     """Пересчёт групп: съёмки (если задание её) или библиотеки."""
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
@@ -214,7 +219,12 @@ def regroup(display: Pipeline, sandbox: Sandbox | None, geo_dir: Path | None = N
             return {"changed": changed}
         ctx.say("группы библиотеки")
         out = refresh_library(
-            ctx.catalog, display, sandbox=sandbox, geo_dir=geo_dir, cancelled=ctx.cancelled
+            ctx.catalog,
+            display,
+            sandbox=sandbox,
+            geo_dir=geo_dir,
+            models_dir=models_dir,
+            cancelled=ctx.cancelled,
         )
         return {"changed": out}
 
@@ -231,6 +241,7 @@ def handlers(
     task_timeout_s: float | None = None,
     sandbox: Sandbox | None = None,
     geo_dir: Path | None = None,
+    models_dir: Path | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
@@ -239,5 +250,5 @@ def handlers(
         ),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
-        JobKind.GROUPS: regroup(library.display, sandbox, geo_dir),
+        JobKind.GROUPS: regroup(library.display, sandbox, geo_dir, models_dir),
     }

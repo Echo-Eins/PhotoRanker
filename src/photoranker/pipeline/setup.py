@@ -13,6 +13,7 @@ from photoranker.assets import (
     DETECTION_ASSETS,
     EMBED_ASSETS,
     FACE_ASSETS,
+    SEMANTIC_ASSETS,
     Asset,
     AssetError,
     missing,
@@ -76,11 +77,20 @@ def analysis_setup(
             f"нет эмбеддера кадров {embed_absent[0].name} в {models_dir}: серии по сходству не "
             "строятся, кадры группируются по паузам; установить — photoranker fetch-models"
         )
+    semantic_absent = missing(SEMANTIC_ASSETS, models_dir) or (
+        list(SEMANTIC_ASSETS) if _wrong_versions(SEMANTIC_ASSETS, models_dir) else []
+    )
+    if runtime is not None and semantic_absent:
+        warnings.append(
+            f"нет SigLIP 2 ({semantic_absent[0].name}) в {models_dir}: сгустки по темам "
+            "строятся по DINOv2 и без имён; установить — photoranker fetch-models"
+        )
     pipeline = default_pipeline(
         sharpness_max_megapixels=sharpness_mp,
         detection=runtime is not None,
         faces=not absent,
         embeddings=not embed_absent,
+        semantic=not semantic_absent,
     )
     return AnalysisSetup(pipeline, runtime, tuple(warnings))
 

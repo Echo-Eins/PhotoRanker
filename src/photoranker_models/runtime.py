@@ -319,6 +319,35 @@ class EmbedModel(OnnxModel):
         return np.stack(cells, axis=1).reshape(-1) / g
 
 
+class SiglipModel(OnnxModel):
+    """SigLIP 2, визуальная часть: вход — кадры side×side RGB uint8 (сжатие делает стадия),
+    выход — нормированный смысловой вектор кадра. Пачка добивается нулями до степени двойки:
+    смена формы входа заставляет ORT на CUDA заново подбирать свёртки (docs/F0.md, д)."""
+
+    max_batch = 16
+
+    def __init__(self, options: dict[str, Any]) -> None:
+        super().__init__(options)
+        self.side = int(self.meta.get("photoranker.input_size", "256"))
+        self.names: dict[int, str] = {}
+
+    def embed(self, images: list[np.ndarray], options: dict[str, Any]) -> np.ndarray:
+        for img in images:
+            if img.shape != (self.side, self.side, 3) or img.dtype != np.uint8:
+                raise ValueError(
+                    f"вход SigLIP — {self.side}×{self.side} RGB uint8, а не {img.shape}"
+                )
+        out: list[np.ndarray] = []
+        for start in range(0, len(images), self.max_batch):
+            chunk = images[start : start + self.max_batch]
+            n = len(chunk)
+            batch = np.zeros((1 << (n - 1).bit_length(), self.side, self.side, 3), np.uint8)
+            batch[:n] = np.stack(chunk)
+            (vectors,) = self.session.run(["image_embeds"], {self.input: batch})
+            out.append(vectors[:n])
+        return np.concatenate(out).astype(np.float32)
+
+
 def onnxruntime_info() -> dict[str, Any]:
     try:
         ort = _ort()

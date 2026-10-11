@@ -38,6 +38,7 @@ FACE_PROBES = Role("face_probes", Scope.PHOTO, FaceProbes)
 ANIMALS = Role("animals", Scope.PHOTO, AnimalPoses)  # позы животных и пробы их голов
 SUBJECTS = Role("subjects", Scope.PHOTO, Subjects)
 EMBEDDING = Role("embedding", Scope.PHOTO, Embedding)
+SEMANTIC = Role("semantic", Scope.PHOTO, Embedding)  # SigLIP 2: смысл кадра (сгустки, поиск)
 FOCUS = Role("focus", Scope.PHOTO, FocusReport)
 EXPOSURE = Role("exposure", Scope.PHOTO, ExposureReport)
 

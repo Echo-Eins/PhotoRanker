@@ -41,6 +41,21 @@ DINOV2_FILES = {  # папка dinov2-base в каталоге весов
 }
 
 
+_SIGLIP2 = (
+    "https://huggingface.co/google/siglip2-base-patch16-256/resolve/"
+    "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab"
+)
+SIGLIP2_FILES = {  # папка siglip2-base-patch16-256 в каталоге весов
+    "config.json": "7b5aedcb8893e31376e129c1ffd7a5392f1a806dbc793ce53eda220c2ec59edf",
+    "preprocessor_config.json": "d14ba2ee3fd816f3de8abaddc31953565128eaf37c73ad4bed32101a98465aff",
+    "special_tokens_map.json": "baec30ea10906f16adb8c18af7a34023002c1746542612b8b41c9f09e1351351",
+    "tokenizer_config.json": "14afe629fe4959b9e0d51e1852b8d9f7ad074f90a1a7125a4fcdd17f06e78fc8",
+    "tokenizer.json": "cb9140fae3ac5122c972d37adf83e1248471a38147ad76f8215c8872c6fd8322",
+    "tokenizer.model": "61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2",
+    "model.safetensors": "6125cacc01fa93bdc98a0c5101cefcd69b2ed1f8ab4f38d86f4ad5984f5dc863",
+}
+
+
 def sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -61,6 +76,21 @@ def fetch_dinov2(models_dir: Path) -> None:
             if sha256_of(part) != digest:
                 part.unlink()
                 raise SystemExit(f"dinov2-base/{name}: хэш не совпал с закреплённым")
+            part.replace(path)
+
+
+def fetch_siglip2(models_dir: Path) -> None:
+    target = models_dir / "siglip2-base-patch16-256"
+    target.mkdir(parents=True, exist_ok=True)
+    for name, digest in SIGLIP2_FILES.items():
+        path = target / name
+        if not path.is_file() or sha256_of(path) != digest:
+            print(f"скачиваю siglip2-base-patch16-256/{name}")
+            part = path.with_name(name + ".part")
+            urllib.request.urlretrieve(f"{_SIGLIP2}/{name}", part)
+            if sha256_of(part) != digest:
+                part.unlink()
+                raise SystemExit(f"siglip2-base-patch16-256/{name}: хэш не совпал с закреплённым")
             part.replace(path)
 
 
@@ -153,6 +183,7 @@ def main() -> None:
             raise SystemExit(f"{target}: хэш не совпал с закреплённым (другая версия весов)")
         print(f"{target}  {target.stat().st_size / 2**20:.1f} МБ  sha256 {expected[:16]}…")
     fetch_dinov2(args.models_dir)
+    fetch_siglip2(args.models_dir)
 
     info = run(
         vpy,

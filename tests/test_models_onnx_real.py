@@ -189,6 +189,27 @@ def test_dinov2_matches_torch_reference(
     assert cosine.min() >= 0.9995, dict(zip(names, cosine.round(5).tolist(), strict=True))
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_siglip2_matches_torch_reference(
+    device: str,
+    inputs: dict[str, np.ndarray],
+    reference: dict,  # type: ignore[type-arg]
+) -> None:
+    from photoranker.stages.semantic import SemanticStage
+
+    path = REFERENCE / "siglip2.npy"
+    if not (MODELS / f"{SemanticStage().weights}-fp32.onnx").is_file():
+        pytest.skip("нет модели SigLIP 2 (photoranker fetch-models --from)")
+    expected = np.load(path).astype(np.float32)
+    names = sorted(reference["images"])
+    with ModelWorker(ModelRuntime(models_dir=MODELS, device=device)) as worker:
+        model = worker.load(SemanticStage().model_spec())
+        vectors = model.embed([inputs[f"{n}/semantic"] for n in names], pool="")
+    expected /= np.linalg.norm(expected, axis=1, keepdims=True)  # хранится в fp16
+    cosine = (vectors * expected).sum(axis=1)
+    assert cosine.min() >= 0.999, dict(zip(names, cosine.round(5).tolist(), strict=True))
+
+
 def test_reference_inputs_are_what_the_reference_saw(
     inputs: dict[str, np.ndarray],
     reference: dict,  # type: ignore[type-arg]

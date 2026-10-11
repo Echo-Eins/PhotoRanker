@@ -5,7 +5,7 @@
 import hashlib
 import math
 from collections.abc import Callable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
@@ -238,6 +238,7 @@ def refresh_library(
     *,
     sandbox: Sandbox | None = None,
     geo_dir: Path | None = None,
+    models_dir: Path | None = None,
     cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, bool]:
     """Группы библиотеки; результат — какой вид изменился."""
@@ -248,6 +249,8 @@ def refresh_library(
         out["animal"] = animals(catalog, display)
     if not cancelled():
         out["place"] = places(catalog, open_gazetteer(geo_dir))
+    if not cancelled():
+        out["visual"] = visual(catalog, display, load_vocabulary(models_dir))
     if not cancelled():  # имя события — по месту: места изменились — события тоже
         out["event"] = False
         for shoot in catalog.shoots():
@@ -484,3 +487,118 @@ def shoot_edges(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
             (key, marker),
         )
     return before != after
+
+
+# --- тематические сгустки -----------------------------------------------------------------
+
+VISUAL_MIN_CLUSTER = 5
+VISUAL_PCA = 50
+LABEL_MIN_PROBABILITY = 1e-3  # подпись словаря увереннее — имя, иначе «Сгусток N»
+
+
+@dataclass(frozen=True)
+class Vocabulary:
+    """Словарь тем: русские имена и векторы подсказок SigLIP 2 (siglip2-vocab-ru.npz)."""
+
+    labels: tuple[str, ...]
+    embeds: np.ndarray  # (N, D), нормированы
+    logit_scale: float
+    logit_bias: float
+    version: str
+
+    def best(self, vector: np.ndarray) -> tuple[str, float] | None:
+        cos = self.embeds @ vector
+        i = int(np.argmax(cos))
+        p = 1.0 / (1.0 + math.exp(-(float(cos[i]) * self.logit_scale + self.logit_bias)))
+        return (self.labels[i], p) if p >= LABEL_MIN_PROBABILITY else None
+
+
+def load_vocabulary(models_dir: Path | None = None) -> Vocabulary | None:
+    from photoranker.assets import SIGLIP_VOCABULARY
+    from photoranker.pipeline.models import default_models_dir
+
+    path = (models_dir or default_models_dir()) / SIGLIP_VOCABULARY
+    if not path.is_file():
+        return None
+    with np.load(path) as z:
+        return Vocabulary(
+            tuple(str(x) for x in z["labels"]),
+            z["embeds"].astype(np.float32),
+            float(z["logit_scale"]),
+            float(z["logit_bias"]),
+            hashlib.sha256(path.read_bytes()).hexdigest()[:16],
+        )
+
+
+def visual(catalog: Catalog, display: Pipeline, vocabulary: Vocabulary | None) -> bool:
+    """Сгустки по смыслу кадра во всей библиотеке: HDBSCAN (PCA до 50 измерений), шум — без
+    сгустка; правки «сгусток» поверх; имя — ближайшая тема словаря SigLIP 2 к среднему
+    вектору сгустка. Без SigLIP — по эмбеддингу DINOv2 и без имён."""
+    from photoranker.domain.series import Embedding
+
+    role = "semantic" if display.has("semantic") else "embedding"
+    if not display.has(role):
+        return False
+    fp = display.fingerprint(role)
+    rows = catalog.fetch(
+        "SELECT DISTINCT a.scope, a.created_at, a.body, a.arrays FROM artifacts AS a"
+        " JOIN photo_locations AS l ON a.scope = 'photo:' || l.photo_id"
+        " WHERE a.role = ? AND a.fingerprint = ? AND a.status = 'ok' ORDER BY a.scope",
+        (role, fp),
+    )
+    named = vocabulary is not None and role == "semantic"
+    marker = hashlib.sha256(
+        "|".join(
+            [role, fp, *(f"{r['scope']}@{r['created_at']}" for r in rows),
+             catalog.edits_digest("library", GroupKind.VISUAL.value),
+             vocabulary.version if named and vocabulary else "-"]
+        ).encode()
+    ).hexdigest()  # fmt: skip
+    if catalog.setting(f"groups.{GroupKind.VISUAL.value}:library") == marker:
+        return False
+    ids = [r["scope"].removeprefix("photo:") for r in rows]
+    partition: list[list[str]] = []
+    vectors = np.zeros((0, 1), np.float32)
+    if len(ids) >= VISUAL_MIN_CLUSTER:
+        vectors = np.stack(
+            [decode(Embedding, Encoded(r["body"], r["arrays"])).vector for r in rows]
+        ).astype(np.float32)
+        from sklearn.cluster import HDBSCAN
+        from sklearn.decomposition import PCA
+
+        dims = min(VISUAL_PCA, len(ids) - 1, vectors.shape[1])
+        reduced = PCA(n_components=dims, svd_solver="full").fit_transform(vectors)
+        labels = HDBSCAN(min_cluster_size=VISUAL_MIN_CLUSTER, copy=True).fit(reduced).labels_
+        # шум — по одному кадру: правка «перенести в сгусток» может забрать его в группу
+        partition = [[pid] for pid, label in zip(ids, labels, strict=True) if label < 0]
+        clusters: dict[int, list[str]] = {}
+        for pid, label in zip(ids, labels, strict=True):
+            if label >= 0:
+                clusters.setdefault(int(label), []).append(pid)
+        partition += list(clusters.values())
+    edited = [
+        g
+        for g in apply_edits(partition, catalog.edits("library", GroupKind.VISUAL.value))
+        if len(g) >= 2
+    ]
+    index = {pid: i for i, pid in enumerate(ids)}
+    edited.sort(key=lambda g: (-len(g), min(g)))
+    planned: list[Planned] = []
+    for number, members in enumerate(edited, start=1):
+        name = f"Сгусток {number}"
+        extra: dict[str, object] = {"embedding": role}
+        if named and vocabulary is not None:
+            centre = vectors[[index[p] for p in members]].mean(axis=0)
+            centre /= max(float(np.linalg.norm(centre)), 1e-12)
+            best = vocabulary.best(centre)
+            if best is not None:
+                name = best[0]
+                extra |= {"label": best[0], "score": round(best[1], 4)}
+        planned.append(Planned(tuple(sorted(members)), name, extra=extra))
+    by_name: dict[str, list[int]] = {}
+    for i, plan in enumerate(planned):
+        by_name.setdefault(plan.name, []).append(i)
+    for name, idx in by_name.items():
+        for n, i in enumerate(idx[1:], start=2):  # уже по убыванию размера
+            planned[i] = replace(planned[i], name=f"{name} ({n})")
+    return sync(catalog, shoot=None, kind=GroupKind.VISUAL, planned=planned, marker=marker)

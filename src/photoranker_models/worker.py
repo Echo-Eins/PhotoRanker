@@ -32,7 +32,13 @@ from typing import Any
 import numpy as np
 
 from photoranker_models.protocol import read_message, write_message
-from photoranker_models.runtime import EmbedModel, YoloModel, is_oom, onnxruntime_info
+from photoranker_models.runtime import (
+    EmbedModel,
+    SiglipModel,
+    YoloModel,
+    is_oom,
+    onnxruntime_info,
+)
 
 
 class FakeBackend:
@@ -112,7 +118,12 @@ def serve(inp: Any, out: Any) -> None:
                 backend = request["backend"]
                 key = request["key"]
                 if key not in models:
-                    factory = {"fake": FakeBackend, "yolo": YoloModel, "embed": EmbedModel}
+                    factory = {
+                        "fake": FakeBackend,
+                        "yolo": YoloModel,
+                        "embed": EmbedModel,
+                        "siglip": SiglipModel,
+                    }
                     if backend not in factory:
                         raise ValueError(f"неизвестный бэкенд {backend!r}")
                     models[key] = factory[backend](request)

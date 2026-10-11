@@ -11,6 +11,7 @@ from photoranker.stages.focus import FocusStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.probes import FaceProbeStage
 from photoranker.stages.ranking import RankingStage
+from photoranker.stages.semantic import SemanticStage
 from photoranker.stages.series import SeriesStage
 from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
@@ -22,6 +23,7 @@ def default_pipeline(
     detection: bool = True,
     faces: bool = True,
     embeddings: bool = True,
+    semantic: bool = True,
 ) -> Pipeline:
     stages: list[AnyStage] = [SharpnessMapStage(max_megapixels=sharpness_max_megapixels)]
     if faces:
@@ -32,4 +34,6 @@ def default_pipeline(
         stages += [AnimalStage(), SubjectsStage(), FocusStage(), ExposureStage()]
     if detection and faces and embeddings:  # серии берут крупность из объектов кадра
         stages += [EmbeddingStage(), SeriesStage(), RankingStage()]
+    if detection and semantic:  # смысл кадра: сгустки по темам и их имена (процесс моделей)
+        stages.append(SemanticStage())
     return Pipeline(tuple(stages))

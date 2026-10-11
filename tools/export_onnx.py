@@ -6,6 +6,9 @@ tools/models_env.py), из закреплённых исходных весов:
 
     YOLO26m-seg, YOLO26m-pose  (ultralytics, AGPL-3.0)  → <имя>-fp16.onnx, <имя>-fp32.onnx
     DINOv2 ViT-B/14            (Meta, Apache-2.0)        → dinov2-base-fp32.onnx
+    SigLIP 2 base-patch16-256  (Google, Apache-2.0)      → siglip2-base-patch16-256-vision-fp32.onnx
+                                                           и siglip2-vocab-ru.npz (векторы
+                                                           подсказок tools/siglip_vocabulary.tsv)
 
 Вход всех моделей — RGB uint8 NHWC (пачка × высота × ширина × 3) с переменными размерами:
 перевод в float, деление на 255 (у DINOv2 ещё нормировка среднего и разброса) — первые узлы
@@ -17,7 +20,7 @@ ultralytics 8.4 (nms=None, docs/F0.md, раздел д). В метаданных
     .venv-models/bin/python tools/export_onnx.py [--out КАТАЛОГ]
         собрать модели; печатает sha256 для photoranker/assets.py
 
-    .venv-models/bin/python tools/export_onnx.py --reference ВХОДЫ.npz [--reference-out КАТАЛОГ]
+    .venv-models/bin/python tools/export_onnx.py --reference ВХОДЫ.npz [--only siglip]
         эталон torch на входах tests/onnx_reference_inputs.py (вход сети — квадрат масштаба,
         rect=False, как у приложения): находки YOLO26 с контурами
         масок и точками позы — в fp16 на CUDA (как работал конвейер) и в fp32 на процессоре
@@ -45,6 +48,10 @@ ROOT = Path(__file__).resolve().parents[1]
 MODELS = Path.home() / ".cache" / "photoranker" / "models"
 YOLO_MODELS = (("yolo26m-seg", "segment"), ("yolo26m-pose", "pose"))
 DINOV2 = "dinov2-base"
+SIGLIP = "siglip2-base-patch16-256"
+VOCABULARY = ROOT / "tools" / "siglip_vocabulary.tsv"
+PROMPT = "a photo of {}."
+TEXT_LENGTH = 64  # SigLIP 2 обучена на текстах, дополненных до 64 токенов
 SCALES = (640, 1280)
 CONF, IOU, MAX_DET = 0.25, 0.7, 100  # как в стадиях детекции и позы
 
@@ -255,15 +262,111 @@ def export_dinov2(source: Path, out: Path) -> Path:
     return target
 
 
-def build(out: Path, sources: Path) -> None:
+def read_vocabulary(path: Path = VOCABULARY) -> list[tuple[str, str]]:
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        ru, en = line.split("\t")
+        if (ru, en) != ("ru", "en"):
+            rows.append((ru.strip(), en.strip()))
+    return rows
+
+
+def save_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
+    """npz побайтно воспроизводимо: у np.savez в zip попадает текущее время."""
+    import io
+    import zipfile
+
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as z:
+        for name, value in arrays.items():
+            buf = io.BytesIO()
+            np.lib.format.write_array(buf, np.asarray(value), allow_pickle=False)
+            info = zipfile.ZipInfo(f"{name}.npy", date_time=(1980, 1, 1, 0, 0, 0))
+            z.writestr(info, buf.getvalue())
+
+
+def export_siglip2(source: Path, out: Path) -> list[Path]:
+    """Визуальная часть SigLIP 2 (вход — RGB uint8 NHWC 256×256, выход — нормированный
+    вектор кадра) и векторы подсказок словаря тем: имена сгустков подбираются сравнением с
+    ними, текстовая часть модели (и её токенизатор) приложению для этого не нужны."""
+    import onnx
+    import torch
+    from transformers import AutoModel, AutoTokenizer
+
+    config = json.loads((source / "preprocessor_config.json").read_text(encoding="utf-8"))
+    side = int(config["size"]["height"])
+    model = AutoModel.from_pretrained(source, local_files_only=True).eval()
+
+    class Vision(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.vision = model.vision_model
+            self.register_buffer("mean", torch.tensor(config["image_mean"]).view(1, 3, 1, 1))
+            self.register_buffer("std", torch.tensor(config["image_std"]).view(1, 3, 1, 1))
+
+        def forward(self, image: torch.Tensor) -> torch.Tensor:
+            x = image.permute(0, 3, 1, 2).float() / 255.0
+            pooled = self.vision(pixel_values=(x - self.mean) / self.std).pooler_output
+            return pooled / pooled.norm(dim=-1, keepdim=True)
+
+    target = out / f"{SIGLIP}-vision-fp32.onnx"
+    dummy = torch.zeros(1, side, side, 3, dtype=torch.uint8)
+    torch.onnx.export(
+        Vision(), (dummy,), str(target), input_names=["image"], output_names=["image_embeds"],
+        opset_version=17, dynamo=False,
+        dynamic_axes={"image": {0: "batch"}, "image_embeds": {0: "batch"}},
+    )  # fmt: skip
+    exported = onnx.load(str(target))
+    weights = source / "model.safetensors"
+    set_metadata(
+        exported,
+        {
+            "photoranker.input": f"image: RGB uint8 NHWC {side}x{side}",
+            "photoranker.input_size": str(side),
+            "photoranker.precision": "fp32",
+            "photoranker.source": f"{source.name}/model.safetensors sha256 {sha256_of(weights)}",
+            "photoranker.tools": json.dumps(tool_versions()),
+        },
+    )
+    onnx.save(exported, str(target))
+
+    vocab = read_vocabulary()
+    tokenizer = AutoTokenizer.from_pretrained(source, local_files_only=True)
+    texts = [PROMPT.format(en) for _, en in vocab]
+    tokens = tokenizer(texts, padding="max_length", max_length=TEXT_LENGTH, return_tensors="pt")
+    with torch.no_grad():
+        text = model.get_text_features(**tokens)
+        text = text / text.norm(dim=-1, keepdim=True)
+    vocab_path = out / "siglip2-vocab-ru.npz"
+    save_npz(
+        vocab_path,
+        {
+            "labels": np.array([ru for ru, _ in vocab]),
+            "prompts": np.array(texts),
+            "embeds": text.numpy().astype(np.float32),
+            "logit_scale": np.array(float(model.logit_scale.exp()), dtype=np.float32),
+            "logit_bias": np.array(float(model.logit_bias), dtype=np.float32),
+        },
+    )
+    return [target, vocab_path]
+
+
+def build(out: Path, sources: Path, only: set[str] | None = None) -> None:
+    """only — какие модели собрать (yolo, dinov2, siglip); None — все."""
     out.mkdir(parents=True, exist_ok=True)
-    built = [
-        export_yolo(name, task, sources / f"{name}.pt", out, half)
-        for name, task in YOLO_MODELS
-        for half in (True, False)
-    ]
-    built.append(export_dinov2(sources / DINOV2, out))
-    print("закреплённые хэши (photoranker/assets.py, DETECTION_ASSETS и EMBED_ASSETS):")
+    built: list[Path] = []
+    if only is None or "yolo" in only:
+        built += [
+            export_yolo(name, task, sources / f"{name}.pt", out, half)
+            for name, task in YOLO_MODELS
+            for half in (True, False)
+        ]
+    if only is None or "dinov2" in only:
+        built.append(export_dinov2(sources / DINOV2, out))
+    if only is None or "siglip" in only:
+        built += export_siglip2(sources / SIGLIP, out)
+    print("закреплённые хэши (photoranker/assets.py):")
     for path in built:
         print(f'    ("{path.name}", "{sha256_of(path)}"),  # {path.stat().st_size / 2**20:.1f} МБ')
 
@@ -336,17 +439,45 @@ def reference(inputs: Path, out: Path, sources: Path) -> None:
     print(f"эталон: {len(names)} снимков → {out}")
 
 
+def reference_siglip(inputs: Path, out: Path, sources: Path) -> None:
+    """Эталон SigLIP 2: векторы torch fp32 на процессоре для входов «<имя>/semantic»."""
+    import torch
+    from transformers import AutoModel
+
+    data = np.load(inputs)
+    names = sorted({k.split("/")[0] for k in data.files})
+    config = json.loads((sources / SIGLIP / "preprocessor_config.json").read_text(encoding="utf-8"))
+    mean = np.array(config["image_mean"], np.float32)
+    std = np.array(config["image_std"], np.float32)
+    model = AutoModel.from_pretrained(sources / SIGLIP, local_files_only=True).eval()
+    vectors = []
+    for name in names:
+        x = (data[f"{name}/semantic"].astype(np.float32) / 255.0 - mean) / std
+        t = torch.from_numpy(x.transpose(2, 0, 1)[None].copy())
+        with torch.no_grad():
+            v = model.vision_model(pixel_values=t).pooler_output[0].numpy()
+        vectors.append(v / np.linalg.norm(v))
+    out.mkdir(parents=True, exist_ok=True)
+    np.save(out / "siglip2.npy", np.stack(vectors).astype(np.float16))
+    print(f"эталон SigLIP 2: {len(names)} снимков → {out}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=MODELS, help="куда положить ONNX")
     parser.add_argument("--sources", type=Path, default=MODELS, help="исходные веса")
     parser.add_argument("--reference", type=Path, help="снять эталон на этих входах")
     parser.add_argument("--reference-out", type=Path, default=ROOT / "tests/data/onnx_reference")
+    parser.add_argument(
+        "--only", action="append", choices=("yolo", "dinov2", "siglip"), help="собрать только эти"
+    )
     args = parser.parse_args()
-    if args.reference:
+    if args.reference and args.only == ["siglip"]:
+        reference_siglip(args.reference, args.reference_out, args.sources)
+    elif args.reference:
         reference(args.reference, args.reference_out, args.sources)
     else:
-        build(args.out, args.sources)
+        build(args.out, args.sources, set(args.only) if args.only else None)
     return 0
 
 

@@ -109,6 +109,7 @@ def start(
             task_timeout_s=config.task_timeout_s,
             sandbox=sandbox,
             geo_dir=config.geo_dir,
+            models_dir=config.models_dir,
         ),
         notify,
     )

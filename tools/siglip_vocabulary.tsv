@@ -1,0 +1,163 @@
+# Словарь тем для имён сгустков (docs/GROUPS.md, раздел 5): имя группы по-русски и
+# подсказка для SigLIP 2 по-английски (шаблон «a photo of …»). Векторы подсказок считает
+# tools/export_onnx.py при сборке модели и кладёт рядом с ней (siglip2-vocab-ru.npz).
+# Имя — во множественном числе или как тема, с заглавной; одна строка — одна тема.
+ru	en
+Закаты	a sunset
+Рассветы	a sunrise over the horizon
+Море	the sea
+Пляж	a sandy beach
+Горы	mountains
+Скалы	rocky cliffs
+Лес	a forest
+Озеро	a lake
+Река	a river
+Водопады	a waterfall
+Поля	a field in the countryside
+Пустыня	a desert
+Снежный пейзаж	a snowy landscape
+Зима	a winter scene
+Осень	autumn leaves
+Весеннее цветение	spring blossom on trees
+Цветы	flowers
+Букеты	a bouquet of flowers
+Сад	a garden
+Парк	a city park
+Небо и облака	the sky with clouds
+Звёздное небо	a night sky full of stars
+Радуга	a rainbow
+Туман	a foggy landscape
+Гроза	a thunderstorm with lightning
+Дождь	rain
+Луна	the moon
+Северное сияние	the northern lights
+Пещеры	a cave
+Вулканы	a volcano
+Ночной город	a city at night
+Улицы	a city street
+Архитектура	architecture of a building
+Небоскрёбы	skyscrapers
+Храмы	a church
+Мечети	a mosque
+Замки и крепости	a castle
+Мосты	a bridge
+Набережные	a waterfront promenade
+Площади	a town square
+Старый город	an old town with historic buildings
+Деревня	a village
+Метро	a subway station
+Вокзалы	a railway station
+Аэропорт	an airport terminal
+Интерьеры	a room interior
+Кафе	a cafe interior
+Рестораны	a restaurant
+Музеи	a museum exhibition
+Магазины	a shop
+Рынки	a market
+Граффити	graffiti street art
+Фонтаны	a fountain
+Памятники	a monument statue
+Руины	ancient ruins
+Маяки	a lighthouse
+Портреты	a portrait of a person
+Групповые фото	a group photo of people
+Селфи	a selfie
+Свадьба	a wedding ceremony
+Невеста	a bride in a wedding dress
+Свадебный торт	a wedding cake
+Кольца	wedding rings
+Первый танец	a couple dancing at a wedding
+Банкет	a banquet hall with tables
+Праздничный стол	a festive dinner table
+Дни рождения	a birthday party
+Торты	a cake
+Свечи	candles
+Концерты	a concert on stage
+Выступления	a stage performance
+Танцы	people dancing
+Спорт	sports
+Футбол	a football game
+Бег	people running
+Велосипед	cycling
+Плавание	swimming
+Лыжи	skiing
+Сноуборд	snowboarding
+Йога	yoga
+Спортзал	a gym workout
+Дети	children playing
+Малыши	a baby
+Школа	a school classroom
+Выпускной	a graduation ceremony
+Работа и офис	an office meeting
+Конференции	a conference presentation
+Семья	a family
+Пары	a romantic couple
+Прогулки	people walking outdoors
+Пикник	a picnic
+Костёр	a campfire
+Кемпинг	a camping tent
+Походы	hiking on a trail
+Рыбалка	fishing
+Фестивали	a festival crowd
+Новый год	a christmas tree
+Фейерверки	fireworks
+Карнавал	a carnival parade
+Собаки	a dog
+Кошки	a cat
+Птицы	a bird
+Лошади	a horse
+Коровы	cows
+Овцы	sheep
+Утки и лебеди	ducks and swans on water
+Голуби	pigeons
+Чайки	seagulls
+Белки	a squirrel
+Рыбы	fish in an aquarium
+Бабочки	a butterfly
+Насекомые	an insect close-up
+Зоопарк	animals at a zoo
+Дикие животные	wild animals in nature
+Еда	food on a plate
+Завтрак	breakfast
+Кофе	a cup of coffee
+Чай	a cup of tea
+Десерты	a dessert
+Выпечка	pastries and bread
+Пицца	pizza
+Суши	sushi
+Шашлык	a barbecue grill
+Фрукты	fruit
+Овощи	vegetables
+Вино	glasses of wine
+Коктейли	cocktails
+Пиво	beer
+Автомобили	a car
+Ретро-автомобили	a vintage car
+Мотоциклы	a motorcycle
+Велосипеды	a bicycle
+Поезда	a train
+Трамваи	a tram
+Самолёты	an airplane
+Корабли	a ship
+Лодки	a boat
+Яхты	a sailing yacht
+Дороги	a road
+Книги	books
+Документы	a document with text
+Скриншоты	a screenshot of a phone screen
+Чеки	a printed receipt
+Игрушки	toys
+Компьютеры	a laptop computer
+Музыкальные инструменты	a musical instrument
+Рукоделие	handicraft
+Картины	a painting on a wall
+Скульптуры	a sculpture
+Чёрно-белые	a black and white photo
+Силуэты	a silhouette against the light
+Отражения	a reflection in water
+Макро	a macro close-up
+Пейзажи	a scenic landscape
+Панорамы	a wide panorama
+Аэросъёмка	an aerial view from a drone
+Подводная съёмка	an underwater scene
+Ночная съёмка	a photo taken at night

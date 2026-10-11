@@ -118,7 +118,28 @@ EMBED_ASSETS: tuple[Asset, ...] = (
         source="DINOv2 ViT-B/14 (Meta AI): эмбеддинги кадров для серий; ONNX — export_onnx.py",
     ),
 )
-MODEL_ASSETS: tuple[Asset, ...] = (*DETECTION_ASSETS, *EMBED_ASSETS)
+SIGLIP = "siglip2-base-patch16-256"
+SIGLIP_VISION = f"{SIGLIP}-vision"  # основа имени: файл — <основа>-fp32.onnx
+SIGLIP_VOCABULARY = "siglip2-vocab-ru.npz"
+SEMANTIC_ASSETS: tuple[Asset, ...] = (
+    Asset(
+        name=f"{SIGLIP_VISION}-fp32.onnx",
+        url=None,
+        sha256="e3bf5367b7f57f64bf531be2cb5fe94844af66f54734b35668108bf7f5bb3aec",
+        license="Apache-2.0",
+        source="SigLIP 2 base-patch16-256 (Google): смысловой вектор кадра — сгустки по темам "
+        "и (Ф5) поиск по смыслу; ONNX — export_onnx.py",
+    ),
+    Asset(
+        name=SIGLIP_VOCABULARY,
+        url=None,
+        sha256="1836c03a6919a051ec277369ddfae335f7084750e8d0cc12bbb8f86702b92c8b",
+        license="Apache-2.0",
+        source="векторы подсказок SigLIP 2 для словаря тем tools/siglip_vocabulary.tsv: "
+        "имена сгустков; export_onnx.py",
+    ),
+)
+MODEL_ASSETS: tuple[Asset, ...] = (*DETECTION_ASSETS, *EMBED_ASSETS, *SEMANTIC_ASSETS)
 ALL_ASSETS: tuple[Asset, ...] = (*FACE_ASSETS, *ANIMAL_ASSETS, *MODEL_ASSETS)
 
 

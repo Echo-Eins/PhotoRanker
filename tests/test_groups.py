@@ -339,6 +339,51 @@ def test_graph_levels_edges_and_pages(env: Env) -> None:
     assert env.client.get("/api/v1/graph", params={"level": "atoms"}).status_code == 422
 
 
+def test_photo_neighbors_by_membership_index(env: Env) -> None:
+    """Соседи кадра: его события и серии (по индексу состава, без загрузки всех групп
+    съёмки) и соседи по времени в событии — те же, что сортировкой всего события; порядок
+    события помнится, пока его состав тот же."""
+    import dataclasses
+
+    from photoranker.server import graph as GR
+    from photoranker.server import groups as G
+
+    catalog = env.services.db.catalog()
+    ids = env.ids()
+    events = G.groups(catalog, env.shoot, G.GroupKind.EVENT)
+    series = G.groups(catalog, env.shoot, G.GroupKind.SERIES)
+    for rel, pid in ids.items():
+        found = G.groups_of_photo(catalog, pid, (G.GroupKind.EVENT, G.GroupKind.SERIES))
+        expect = {g.id for g in events + series if pid in g.members}
+        assert {g.id for g in found} == expect and len(found) == len(expect), rel
+        r = env.client.get("/api/v1/graph/neighbors", params={"node": pid}).json()
+        nodes = {n["id"] for n in r["nodes"]}
+        assert expect <= nodes, rel
+        # соседи по времени — предыдущий и следующий в событии, как полной сортировкой
+        (event,) = [g for g in events if pid in g.members]
+        ordered = GR._by_time(catalog, list(event.members))
+        k = ordered.index(pid)
+        want = {ordered[j] for j in (k - 1, k + 1) if 0 <= j < len(ordered)}
+        got = {e["b"] if e["a"] == pid else e["a"] for e in r["edges"] if e["kind"] == "time"}
+        assert got == want, rel
+    two = env.client.get("/api/v1/graph/neighbors", params={"node": ids["a/1.jpg"], "hops": 2})
+    assert two.status_code == 200 and len(two.json()["nodes"]) >= 3
+    # порядок события — из кэша, пока состав тот же; другой состав — сортируется заново
+    (event,) = [g for g in events if ids["a/1.jpg"] in g.members]
+    GR._ORDER.clear()
+    first = GR._time_neighbours(catalog, event, ids["a/2.jpg"])
+    cached = GR._ORDER[(str(catalog.path), event.id)]
+    assert GR._time_neighbours(catalog, event, ids["a/2.jpg"]) == first
+    assert GR._ORDER[(str(catalog.path), event.id)] is cached
+    fewer = dataclasses.replace(
+        event, members=tuple(m for m in event.members if m != ids["a/1.jpg"])
+    )
+    assert ids["a/1.jpg"] not in GR._time_neighbours(catalog, fewer, ids["a/2.jpg"])
+    assert GR._ORDER[(str(catalog.path), event.id)] is not cached
+    assert GR._time_neighbours(catalog, event, "нет такого") == []
+    assert G.groups_of_photo(catalog, "нет такого", (G.GroupKind.EVENT,)) == []
+
+
 def test_group_similarity_edges(env: Env) -> None:
     """Похожие группы — по косинусу центров векторов кадров; без изменений не пересчитываются."""
     from photoranker.server import groups as G

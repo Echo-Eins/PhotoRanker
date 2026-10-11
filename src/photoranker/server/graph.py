@@ -12,13 +12,22 @@
 - time — соседние по времени кадры одного события (вес — 1 / (1 + пауза в минутах)).
 """
 
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 from datetime import datetime
 from itertools import pairwise
 from typing import Any
 
 from photoranker.domain.photo import PhotoId, ShootId
-from photoranker.server.groups import Group, GroupKind, group, groups, library_groups_for
+from photoranker.server.groups import (
+    Group,
+    GroupKind,
+    group,
+    groups,
+    groups_of_photo,
+    library_groups_for,
+)
 from photoranker.storage.catalog import Catalog, capture_sort_key, shoot_scope
 
 GROUP_EDGES = ("group_similar", "cooccur", "contains")
@@ -284,13 +293,10 @@ def neighbors(catalog: Catalog, node: str, *, hops: int = 1, limit: int = 60) ->
             if g.kind.value in NEIGHBOR_KINDS and add_group(g):
                 add_edge(pid, g.id, "member", 1.0)
             if g.kind is GroupKind.EVENT:
-                ordered = _by_time(catalog, list(g.members))
-                if pid in ordered:
-                    k = ordered.index(pid)
-                    for j in (k - 1, k + 1):
-                        if 0 <= j < len(ordered) and add_photo(ordered[j]):
-                            add_edge(pid, ordered[j], "time", 1.0)
-                            out.append(ordered[j])
+                for other in _time_neighbours(catalog, g, pid):
+                    if add_photo(other):
+                        add_edge(pid, other, "time", 1.0)
+                        out.append(other)
         return out
 
     g = group(catalog, node)
@@ -328,14 +334,36 @@ def neighbors(catalog: Catalog, node: str, *, hops: int = 1, limit: int = 60) ->
 
 
 def _shoot_groups_of(catalog: Catalog, photo: str) -> list[Group]:
-    """Группы съёмок (события, серии), где есть кадр."""
-    out: list[Group] = []
-    for r in catalog.fetch(
-        "SELECT DISTINCT shoot_id FROM photo_locations WHERE photo_id = ?", (photo,)
-    ):
-        for kind in (GroupKind.EVENT, GroupKind.SERIES):
-            out += [g for g in groups(catalog, ShootId(r["shoot_id"]), kind) if photo in g.members]
-    return out
+    """Группы съёмок (события, серии), где есть кадр, — по индексу состава."""
+    return groups_of_photo(catalog, photo, (GroupKind.EVENT, GroupKind.SERIES))
+
+
+# порядок времени по группе — сортировка один раз, пока состав тот же (событие — десятки
+# тысяч кадров, а соседи кадра нужны на каждое наведение в Атласе)
+_ORDER: OrderedDict[tuple[str, str], tuple[int, list[str], dict[str, int]]] = OrderedDict()
+_ORDER_LOCK = threading.Lock()
+
+
+def _time_neighbours(catalog: Catalog, g: Group, photo: str) -> list[str]:
+    """Предыдущий и следующий по времени кадр группы."""
+    key = (str(catalog.path), g.id)
+    stamp = hash(g.members)
+    with _ORDER_LOCK:
+        found = _ORDER.get(key)
+        if found is not None and found[0] == stamp:
+            _ORDER.move_to_end(key)
+    if found is None or found[0] != stamp:
+        ordered = _by_time(catalog, list(g.members))
+        found = (stamp, ordered, {p: k for k, p in enumerate(ordered)})
+        with _ORDER_LOCK:
+            _ORDER[key] = found
+            while len(_ORDER) > 64:
+                _ORDER.popitem(last=False)
+    _, ordered, where = found
+    k = where.get(photo)
+    if k is None:
+        return []
+    return [ordered[j] for j in (k - 1, k + 1) if 0 <= j < len(ordered)]
 
 
 def _by_time(catalog: Catalog, ids: list[str]) -> list[str]:

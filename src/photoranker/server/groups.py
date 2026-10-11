@@ -133,6 +133,11 @@ def groups(catalog: Catalog, shoot: ShootId | None, kind: GroupKind | None = Non
         sql += " AND kind = ?"
         params.append(kind.value)
     rows = catalog.fetch(sql + " ORDER BY created_at, id", params)
+    return _build(catalog, rows)
+
+
+def _build(catalog: Catalog, rows: Sequence[Any]) -> list[Group]:
+    """Строки таблицы groups → группы с составом (состав — только этих групп)."""
     ids = [r["id"] for r in rows]
     members = _members(catalog, ids)
     faces = _faces(catalog, [r["id"] for r in rows if r["kind"] == GroupKind.PERSON])
@@ -153,15 +158,28 @@ def groups(catalog: Catalog, shoot: ShootId | None, kind: GroupKind | None = Non
 
 
 def group(catalog: Catalog, group_id: str) -> Group | None:
-    row = catalog.fetch_one(
-        "SELECT shoot_id, kind FROM groups WHERE id = ? AND deleted_at IS NULL", (group_id,)
+    """Одна группа — одним запросом (а не все группы её вида в съёмке: серий — тысячи)."""
+    rows = catalog.fetch("SELECT * FROM groups WHERE id = ? AND deleted_at IS NULL", (group_id,))
+    built = _build(catalog, rows)
+    return built[0] if built else None
+
+
+def groups_of_photo(
+    catalog: Catalog, photo: str, kinds: Sequence[GroupKind], *, shoot_level: bool = True
+) -> list[Group]:
+    """Действующие группы этих видов, где есть кадр, — по индексу состава (group_members_by_photo):
+    соседям кадра в графе Атласа не нужно читать все серии съёмки."""
+    if not kinds:
+        return []
+    marks = ",".join("?" * len(kinds))
+    level = "g.shoot_id IS NOT NULL" if shoot_level else "g.shoot_id IS NULL"
+    rows = catalog.fetch(
+        f"SELECT g.* FROM group_members AS m JOIN groups AS g ON g.id = m.group_id"
+        f" WHERE m.photo_id = ? AND g.deleted_at IS NULL AND g.kind IN ({marks}) AND {level}"
+        " ORDER BY g.created_at, g.id",
+        (photo, *(k.value for k in kinds)),
     )
-    if row is None:
-        return None
-    shoot = None if row["shoot_id"] is None else ShootId(row["shoot_id"])
-    return next(
-        (g for g in groups(catalog, shoot, GroupKind(row["kind"])) if g.id == group_id), None
-    )
+    return _build(catalog, rows)
 
 
 def _in(catalog: Catalog, sql: str, ids: Sequence[str]) -> list[Any]:

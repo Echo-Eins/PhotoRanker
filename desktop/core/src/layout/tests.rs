@@ -447,3 +447,47 @@ proptest! {
         prop_assert_eq!((snapshot(&source), snapshot(&target)), before);
     }
 }
+
+/// Раскладка на флешку exFAT (жёстких ссылок нет): план предупреждает, оригиналы и виды —
+/// копии, отмена возвращает том бит в бит. Том — `PHOTORANKER_TEST_FLASH`
+/// (tests/test_desktop_exfat.py монтирует образ через udisks).
+#[test]
+#[ignore = "нужен смонтированный том exFAT: tests/test_desktop_exfat.py"]
+fn flash_drive_without_links() {
+    let Some(flash) = std::env::var_os("PHOTORANKER_TEST_FLASH") else { panic!("PHOTORANKER_TEST_FLASH") };
+    let flash = PathBuf::from(flash);
+    let dir = tempfile::tempdir().unwrap();
+    let (source, m) = sample(dir.path());
+    let target = flash.join("Для клиента");
+    fs::create_dir_all(&target).unwrap();
+    let before = snapshot(&flash);
+    let p = plan(&m, &source, &target, &opts(Mode::Library), None).unwrap();
+    assert!(p.warnings.iter().any(|w| w.code == "no_links"), "{:?}", p.warnings);
+    assert!(p.actions.iter().all(|a| !matches!(a, Action::Place { how: How::Link, .. })), "только копии");
+    assert!(p.copy_bytes > 0);
+    let r = apply(&p, None, &|_, _| {}).unwrap();
+    assert!(r.error.is_none(), "{r:?}");
+    let best = r.root.join("Лучшие/IMG_0001.JPG");
+    assert_eq!(fs::read(&best).unwrap(), fs::read(source.join("DCIM/100CANON/IMG_0001.JPG")).unwrap());
+    assert!(r.root.join("Лучшие/IMG_0001.JPG.xmp").is_file());
+    let u = undo(&r.root, None).unwrap();
+    assert!(u.kept_changed.is_empty(), "{u:?}");
+    assert_eq!(snapshot(&flash), before);
+    fs::remove_dir(&target).unwrap();
+}
+
+/// Вставленная карта (том с DCIM под /run/media) узнаётся, у неё постоянный id тома.
+#[test]
+#[ignore = "нужен смонтированный том с DCIM: tests/test_desktop_exfat.py"]
+fn mounted_card_is_found() {
+    let Some(card) = std::env::var_os("PHOTORANKER_TEST_CARD") else { panic!("PHOTORANKER_TEST_CARD") };
+    let card = PathBuf::from(card);
+    let found = crate::cards::cards();
+    let c = found.iter().find(|c| c.path == card).unwrap_or_else(|| panic!("{card:?} нет в {found:?}"));
+    assert!(c.volume.starts_with("uuid:"), "{c:?}");
+    assert_eq!(c.filesystem, "exfat");
+    let (volume, label) = crate::cards::source_identity(&card);
+    assert_eq!((volume.as_str(), label.as_str()), (c.volume.as_str(), c.label.as_str()));
+    let (_, inner) = crate::cards::source_identity(&card.join("DCIM"));
+    assert_eq!(inner, format!("{}/DCIM", c.label));
+}

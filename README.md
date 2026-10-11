@@ -93,6 +93,38 @@ DINOv2 и SigLIP 2, около 1 ГБ) пока берутся из катало
 .venv/bin/photoranker fetch-geo         # справочник мест (~/.cache/photoranker/geo); без него — координаты
 ```
 
+## Приложение на ПК
+
+Окно (Tauri 2) с тем же интерфейсом, что в браузере, и с доступом к диску: находит сервер в
+сети, сопрягается кодом с экрана сервера (сертификат приколот, токен — в хранилище
+секретов ОС), замечает вставленную карту памяти («новых 412 кадров — обработать?»),
+загружает по хэшам с продолжением после обрыва и раскладывает результат на диск — «Лучшие»,
+«Отбор», «Брак», серии, события, люди, места на жёстких ссылках, XMP для Lightroom, darktable
+и digiKam, отчёт `_PhotoRanker/index.html`; раскладка отменяется бит в бит и обновляется по
+разнице после новых решений ([docs/DESKTOP.md](docs/DESKTOP.md)).
+
+Окно собирается в контейнере (Tauri на Linux требует WebKitGTK 4.1; AppImage несёт его с
+собой и запускается без него):
+
+```bash
+desktop/build.sh image      # среда сборки (один раз)
+desktop/build.sh app        # AppImage и deb → desktop/target-docker/release/bundle/
+desktop/build.sh windows    # установщик NSIS для Windows (кросс-сборка)
+```
+
+Ядро приложения — то же самое командами, без окна (`cargo build` в `desktop/`):
+
+```bash
+photoranker-desktop discover                                   # серверы в сети
+photoranker-desktop pair --link 'photoranker://pair?code=…'    # ссылка сопряжения (QR)
+photoranker-desktop import <сервер> /run/media/$USER/EOS_DIGITAL --shoot "Свадьба"
+photoranker-desktop layout apply <сервер> <съёмка> ~/Фото --source /run/media/$USER/EOS_DIGITAL
+photoranker-desktop layout undo ~/Фото/"2026-10-07 Свадьба"
+```
+
+Обновления приложения раздаёт свой сервер: `photoranker app-update publish
+desktop/target-docker/release/bundle`.
+
 ## Командная строка
 
 ```bash
@@ -140,6 +172,9 @@ src/photoranker/
   eval/        метрики — общие для согласия людей и оценки системы
   server/      служба photoranker serve: API v1, задания, загрузка, манифест, сеть и сопряжение
   web/         страницы без сборки: отбор (на API v1) и разметка; данные страницы, превью
+desktop/core/             ядро приложения на ПК (Rust): источник, хэши, загрузка, манифест, раскладка, XMP
+desktop/app/              окно Tauri 2: посредник к серверу, стартовая страница, значок, обновление
+desktop/build.sh          сборка окна и установщиков в контейнере (desktop/docker/)
 src/photoranker_models/   процесс моделей: ONNX Runtime, разбор выхода YOLO26; без зависимостей от photoranker
 tools/models_env.py       среда сборки моделей (torch, ultralytics, transformers — точные версии) и исходные веса
 tools/export_onnx.py      сборка моделей ONNX (воспроизводимая) и эталон для контрактного теста

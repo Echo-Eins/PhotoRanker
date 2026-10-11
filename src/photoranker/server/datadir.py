@@ -48,6 +48,11 @@ class DataDir:
     def logs(self) -> Path:
         return self.root / "logs"
 
+    @property
+    def app_updates(self) -> Path:
+        """Подписанные сборки приложения на ПК — сервер раздаёт их сопряжённым устройствам."""
+        return self.root / "app-updates"
+
     def ensure(self) -> DataDir:
         """Создать недостающее; каталог данных и ключи — только для владельца."""
         for path in (self.root, self.objects, self.parts, self.backups, self.tls, self.logs):

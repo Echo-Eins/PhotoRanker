@@ -30,4 +30,17 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && rm -rf /opt/cargo/registry /opt/cargo/git \
     && chmod -R a+rwX /opt/rustup /opt/cargo
 
+# rustfmt и clippy — для desktop/build.sh lint
+RUN CARGO_HOME=/opt/cargo rustup component add rustfmt clippy && chmod -R a+rwX /opt/rustup /opt/cargo
+
+# образы exFAT и FAT32 для проверки раскладки на флешку (tests/test_desktop_exfat.py)
+RUN apt-get update && apt-get install -y --no-install-recommends exfatprogs dosfstools \
+    && rm -rf /var/lib/apt/lists/*
+
+# пользователь с UID хоста: файлы сборки — его, а D-Bus и WebKit находят его в passwd
+ARG UID=1000
+ARG GID=1000
+RUN groupadd -g ${GID} builder 2>/dev/null || true \
+    && useradd -m -u ${UID} -g ${GID} -s /bin/bash builder
+
 WORKDIR /src

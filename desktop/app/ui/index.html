@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PhotoRanker</title>
+  <link rel="stylesheet" href="start.css">
+  <script type="module" src="start.js"></script>
+</head>
+<body>
+  <main class="start">
+    <header>
+      <h1>PhotoRanker</h1>
+      <p class="mute" id="version"></p>
+    </header>
+    <div id="notice" class="notice" hidden></div>
+    <section>
+      <h2>Серверы</h2>
+      <ul id="servers" class="servers" aria-live="polite"><li class="mute">Ищем серверы…</li></ul>
+    </section>
+    <section>
+      <h2>Добавить сервер</h2>
+      <form id="pair-form" class="pair" autocomplete="off">
+        <label>Адрес сервера
+          <input name="url" placeholder="192.168.1.20 или https://дом-пк:8767" required>
+        </label>
+        <button type="button" id="probe" class="secondary">Проверить</button>
+        <div id="fingerprint" class="fingerprint" hidden>
+          <p>Сервер «<b id="fp-name"></b>». Сверьте отпечаток с экраном сервера (⚙ → Сопряжение):</p>
+          <code id="fp-text"></code>
+          <label class="check"><input type="checkbox" name="fp_ok"> Совпадает</label>
+        </div>
+        <label>Код сопряжения <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 цифр" required></label>
+        <label>Имя этого устройства <input name="name" placeholder="Ноутбук"></label>
+        <button type="submit">Сопрячь</button>
+      </form>
+      <details>
+        <summary>Есть ссылка сопряжения (QR, кнопка на странице сервера)</summary>
+        <form id="link-form" class="pair">
+          <label>Ссылка <input name="link" placeholder="photoranker://pair?code=…"></label>
+          <button type="submit">Сопрячь по ссылке</button>
+        </form>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

@@ -172,6 +172,7 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         )
 
     from photoranker.server.api import (
+        app_updates,
         devices,
         events,
         groups,
@@ -183,7 +184,9 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         uploads,
     )
 
-    for module in (system, devices, shoots, jobs, media, events, uploads, manifest, groups):
+    for module in (
+        system, devices, shoots, jobs, media, events, uploads, manifest, groups, app_updates,
+    ):  # fmt: skip
         app.include_router(module.router)
     app.include_router(devices.page)
     return app

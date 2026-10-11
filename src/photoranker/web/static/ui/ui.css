@@ -460,3 +460,17 @@ table.devices tr.revoked td { color: var(--faint); }
   .server-page .facts dt { margin-top: 6px; }
   table.devices th:nth-child(3), table.devices td:nth-child(3) { display: none; }
 }
+
+/* ---- приложение на ПК: импорт и раскладка (desktop.js) ---- */
+.desk { max-width: 960px; margin: 0 auto; padding: 16px 20px 48px; }
+.desk h2 { font-size: 15px; margin: 24px 0 10px; }
+.desk-source { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding: 12px 14px; margin-bottom: 8px; border: 1px solid var(--line, #2d333b); border-radius: 10px; }
+.desk-source .grow { flex: 1 1 280px; min-width: 0; } .desk-source .title { font-weight: 600; }
+.desk-form { display: grid; gap: 14px; max-width: 720px; }
+.desk-form label, .desk-source label { display: grid; gap: 4px; }
+.desk-form label.check, .desk-source label.check { display: flex; gap: 8px; align-items: center; }
+.desk-form .row { display: flex; gap: 6px; } .desk-form .row input { flex: 1; }
+.desk-form fieldset { border: 1px solid var(--line, #2d333b); border-radius: 8px; display: grid; gap: 6px; }
+.desk-tree { max-height: 40vh; overflow: auto; background: rgba(0,0,0,.25); padding: 10px; border-radius: 8px; font-size: 13px; }
+.desk .warn { color: #d29922; } .desk .error { color: #f85149; }
+.progress.big { height: 10px; }

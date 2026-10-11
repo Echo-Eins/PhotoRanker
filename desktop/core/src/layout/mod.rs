@@ -50,7 +50,7 @@ impl LabelSet {
     pub fn parse(name: &str) -> Option<LabelSet> {
         let (r, y, g, b, p) = match name {
             "en" => ("Red", "Yellow", "Green", "Blue", "Purple"),
-            "ru" => ("Красный", "Желтый", "Зеленый", "Синий", "Лиловый"),
+            "ru" => ("Красный", "Желтый", "Зеленый", "Синий", "Фиолетовый"),
             _ => return None,
         };
         Some(LabelSet {
@@ -631,10 +631,11 @@ pub fn plan(
     let index = report::index_html(m, &entries, &series_no);
     b.write(&report_dir.join("index.html"), index.into_bytes());
 
-    // место
+    // место: копии плюс запас (журнал, XMP, сама файловая система) — меньшее из 64 МБ и 5 %
+    // свободного, чтобы и флешка заполнялась почти до конца
     if b.copy_bytes > 0
         && let Some(free) = free_space(target)
-        && b.copy_bytes + (512 << 20) > free
+        && b.copy_bytes + (64u64 << 20).min(free / 20) > free
     {
         return Err(LayoutError::Invalid(format!(
             "не хватает места: нужно {:.1} ГБ, свободно {:.1} ГБ",

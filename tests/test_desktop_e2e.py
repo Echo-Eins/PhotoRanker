@@ -97,7 +97,9 @@ class App:
             "PHOTORANKER_DESKTOP_DATA": str(self.data),
         }
 
-    def run(self, *args: str, ok: bool = True, timeout: float = 180) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, ok: bool = True, timeout: float = 180
+    ) -> subprocess.CompletedProcess[str]:
         try:
             r = subprocess.run(
                 [str(self.binary), "--data", str(self.data), *args],
@@ -109,7 +111,9 @@ class App:
         except subprocess.TimeoutExpired as e:
             out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
             err = (e.stderr or b"").decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
-            raise AssertionError(f"{args}: не уложилось в {timeout} с\n{out[-3000:]}\n{err[-3000:]}") from e
+            raise AssertionError(
+                f"{args}: не уложилось в {timeout} с\n{out[-3000:]}\n{err[-3000:]}"
+            ) from e
         if ok:
             assert r.returncode == 0, f"{args}: {r.stderr}"
         return r
@@ -171,7 +175,9 @@ def served(tmp_path: Path) -> Any:
 
 def wait_jobs(local: httpx.Client) -> None:
     deadline = time.monotonic() + 300
-    while any(j["state"] in ("queued", "running") for j in local.get("/api/v1/jobs").json()["jobs"]):
+    while any(
+        j["state"] in ("queued", "running") for j in local.get("/api/v1/jobs").json()["jobs"]
+    ):
         assert time.monotonic() < deadline, "анализ не закончился"
         time.sleep(0.3)
 
@@ -202,14 +208,18 @@ def test_scenario_a_card_to_lightroom(tmp_path: Path, desktop_bin: Path, served:
     url = f"https://127.0.0.1:{proxy.port}"
     bad = app.run("pair", url, "--code", pairing["code"], "--fingerprint", "0" * 64, ok=False)
     assert bad.returncode != 0 and "сертификат" in bad.stderr
-    server = app.json("pair", url, "--code", pairing["code"], "--fingerprint", fp, "--name", "Ноутбук")
+    server = app.json(
+        "pair", url, "--code", pairing["code"], "--fingerprint", fp, "--name", "Ноутбук"
+    )
     assert server["name"] == "Тест-ПК" and server["fingerprint"] == fp
     devices = local.get("/api/v1/devices").json()["devices"]
     assert [d["name"] for d in devices if d["kind"] == "app"] == ["Ноутбук"]
 
     # загрузка через посредника, который рвёт соединения посреди кусков
     proxy.every_bytes = 256 * 1024
-    report = app.json("import", server["id"], str(card), "--shoot", "Свадьба Ани и Пети", "--json")["report"]
+    report = app.json("import", server["id"], str(card), "--shoot", "Свадьба Ани и Пети", "--json")[
+        "report"
+    ]
     assert report["errors"] == [], report
     assert report["files"] == 5 + raw_alone and report["frames"] == 4 + raw_alone
     assert report["uploaded_bytes"] > 0 and proxy.drops > 0, (report, proxy.drops)

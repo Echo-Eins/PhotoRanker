@@ -421,6 +421,23 @@ def cmd_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_app_update(args: argparse.Namespace) -> int:
+    """Опубликовать подписанные сборки приложения на ПК: сервер раздаст их устройствам."""
+    from photoranker import __version__
+    from photoranker.server.app_updates import UpdateError, publish
+
+    data = data_dir(args).ensure()
+    try:
+        latest = publish(
+            data.app_updates, args.bundle, version=args.version or __version__, notes=args.notes
+        )
+    except UpdateError as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"опубликовано {latest['version']}: {', '.join(sorted(latest['platforms']))}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="photoranker", description=__doc__)
     parser.add_argument(
@@ -564,6 +581,20 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--to", type=Path, help="файл копии (по умолчанию — в backups/ каталога данных)")
     p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("app-update", help="обновления приложения на ПК, которые раздаёт сервер")
+    p.add_argument("action", choices=["publish"])
+    p.add_argument(
+        "bundle", type=Path, nargs="+",
+        help="папки сборок: desktop/target-docker/release/bundle (Linux), "
+        "desktop/target-docker/x86_64-pc-windows-msvc/release/bundle (Windows)",
+    )  # fmt: skip
+    p.add_argument("--version", help="версия (по умолчанию — версия пакета)")
+    p.add_argument("--notes", default="", help="что нового")
+    p.add_argument(
+        "--data", type=Path, help="каталог данных сервера (по умолчанию рядом с --library)"
+    )
+    p.set_defaults(func=cmd_app_update)
 
     p = sub.add_parser("devices", help="устройства сервера: список, код сопряжения, отзыв")
     dsub = p.add_subparsers(dest="action", required=True)

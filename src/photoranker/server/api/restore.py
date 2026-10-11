@@ -30,6 +30,8 @@ def status(request: Request) -> dict[str, Any]:
 class RestoreIn(BaseModel):
     mode: str = Field(min_length=1, max_length=32)
     box: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1 кадра, px")
+    scale: int = Field(1, description="увеличение итога (только «Улучшить детали»): 1 или 2")
+    chain: str | None = Field(None, max_length=32, description="что убрать перед улучшением")
 
 
 @router.post("/photos/{photo_id}/restore", status_code=202)
@@ -44,6 +46,8 @@ def submit(photo_id: str, body: RestoreIn, request: Request) -> dict[str, Any]:
             body.mode,
             (body.box[0], body.box[1], body.box[2], body.box[3]),
             source.name,
+            scale=body.scale,
+            chain=body.chain,
         )
     except (RestoreError, ValueError) as e:
         raise HTTPException(400, str(e)) from e

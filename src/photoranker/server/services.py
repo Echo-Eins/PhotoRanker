@@ -1,6 +1,7 @@
 """Службы сервера и их жизнь: открыть всё при запуске, остановить в обратном порядке."""
 
 import logging
+import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -70,6 +71,21 @@ class Services:
         self.sandbox.close()
         self.library.close()
         self.db.close()
+
+
+def torch_python(config: ServerConfig) -> Path | None:
+    """Интерпретатор среды с torch (OSEDiff): явно — флаг или $PHOTORANKER_TORCH_PYTHON; иначе
+    .venv-models рядом с исходниками (среда сборки моделей, tools/models_env.py)."""
+    if config.torch_python is not None:
+        return config.torch_python
+    if env := os.environ.get("PHOTORANKER_TORCH_PYTHON"):
+        return Path(env)
+    root = Path(__file__).resolve().parents[3]  # src/photoranker/server → корень исходников
+    for name in ("bin/python", "Scripts/python.exe"):
+        candidate = root / ".venv-models" / name
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _setup(config: ServerConfig, *, people: bool = False) -> AnalysisSetup:
@@ -186,6 +202,7 @@ def start(
         data.root / "restore",
         ModelRuntime(models_dir=config.models_dir or default_models_dir(), device=config.device),
         events.publish,
+        torch_python=torch_python(config),
     )
     watcher.on_change = lambda _shoot, _revision: atlas.mark_dirty()
     watcher.start()

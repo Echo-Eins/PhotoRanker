@@ -40,6 +40,9 @@ export class RestoreTool {
     this.status = null;
     this.mode = null;
     this.userMode = false; // выбран руками — подсказка по находкам не перебивает
+    this.scale = 1; // «Улучшить детали»: увеличение
+    this.chain = null; // «Улучшить детали»: что сначала убрать Restormer
+    this.userChain = false;
     this.box = null; // [x0, y0, x1, y1] канонического кадра
     this.side = 1024;
     this.picking = false;
@@ -72,7 +75,19 @@ export class RestoreTool {
    * мешала бы смотреть, а Enter без выбранной области ничего не запускает. */
   setDetails(d) {
     if (!this.userMode) this.mode = this.suggest(d);
+    if (!this.userChain) this.chain = this.suggested(d); // смаз в находках — сначала убрать его
     this.render();
+  }
+
+  /** Описание вида из состояния сервера. */
+  modeInfo(key = this.mode) {
+    return this.status?.modes.find((m) => m.key === key) ?? null;
+  }
+
+  /** Наибольшая сторона области у нынешнего вида и увеличения. */
+  maxSide() {
+    const m = this.modeInfo();
+    return Math.floor((m?.maxOut ?? this.status?.maxSide ?? 4096) / (m?.scales?.includes(this.scale) ? this.scale : 1));
   }
 
   /** Вид по находкам анализа; нет подходящей — null (тогда «Промах фокуса» без отметки). */
@@ -98,7 +113,7 @@ export class RestoreTool {
     else if (r?.box) out.push({ key: 'main', label: 'главная цель', box: grow(r.box, 1.3, w, h) });
     (d.faces ?? []).slice(0, 4).forEach((f, k) => out.push({ key: `face${k}`, label: `лицо ${k + 1}`, box: grow(f.box, 1.7, w, h) }));
     (d.subjects ?? []).slice(0, 3).forEach((s) => out.push({ key: `subject${s.index}`, label: `${s.label} #${s.index}`, box: grow(s.box, 1.1, w, h) }));
-    const max = this.status?.maxSide ?? 4096;
+    const max = this.maxSide();
     if (w <= max && h <= max) out.push({ key: 'all', label: 'весь кадр', box: [0, 0, w, h] });
     return out;
   }
@@ -129,12 +144,21 @@ export class RestoreTool {
     const box = this.box;
     const tiles = box ? this.tilesFor(box) : 0;
     const areas = this.areas(d);
-    const max = st.maxSide;
+    const max = this.maxSide();
+    const info = this.modeInfo();
+    const enhance = (info?.scales?.length ?? 0) > 1;
+    const chainTitle = (k) => st.modes.find((m) => m.key === k)?.title ?? k;
     host.innerHTML = `
       <h3>Исправить резкость <span class="faint">· нейросеть</span></h3>
-      <div class="seg rx-modes" role="group" aria-label="Что исправить">${st.modes.map((m) => `<button type="button" data-rx-mode="${m.key}" aria-pressed="${m.key === this.mode}" ${m.available ? '' : 'disabled'} title="${escapeHtml(m.hint)}">${escapeHtml(m.title)}${m.key === suggested ? ' <span class="rx-tip">по находкам</span>' : ''}</button>`).join('')}</div>
+      <div class="seg rx-modes" role="group" aria-label="Что исправить">${st.modes.map((m) => `<button type="button" data-rx-mode="${m.key}" aria-pressed="${m.key === this.mode}" ${m.available ? '' : 'disabled'} title="${escapeHtml(m.available ? m.hint : `${m.hint} — недоступно: ${m.why}`)}">${escapeHtml(m.title)}${m.key === suggested ? ' <span class="rx-tip">по находкам</span>' : ''}</button>`).join('')}</div>
       <div class="rx-areas">${areas.map((a) => `<button type="button" class="btn" data-rx-area="${a.key}">${escapeHtml(a.label)}</button>`).join('')}
         <button type="button" class="btn${this.picking ? ' on' : ''}" data-rx="pick" title="Щёлкнуть по месту, которое должно стать резким; колесо с Alt и [ ] — размер">✛ указать на снимке</button></div>
+      ${enhance ? `
+      <div class="rx-enhance">
+        <span class="seg" role="group" aria-label="Увеличение">${info.scales.map((k) => `<button type="button" data-rx-scale="${k}" aria-pressed="${k === this.scale}">×${k}</button>`).join('')}</span>
+        <label>сначала убрать <select data-rx="chain"><option value="">ничего</option>${info.chains.map((k) => `<option value="${k}" ${k === this.chain ? 'selected' : ''} ${st.modes.find((m) => m.key === k)?.available ? '' : 'disabled'}>${escapeHtml(chainTitle(k))}</option>`).join('')}</select></label>
+      </div>
+      <div class="warn rx-generative">Детали дорисовывает нейросеть (OSEDiff): лица, глаза и мелкий текст могут измениться — для печати и показа, а не для решения «резкий ли кадр».</div>` : ''}
       <label class="rx-size">Область <input type="range" min="128" max="${max}" step="32" value="${Math.min(max, box ? Math.max(box[2] - box[0], box[3] - box[1]) : this.side)}" data-rx="side"> <output>${box ? `${box[2] - box[0]}×${box[3] - box[1]} px` : '—'}</output></label>
       <div class="rx-actions">
         ${busy
@@ -149,8 +173,9 @@ export class RestoreTool {
         <div class="rx-actions">
           <button type="button" class="btn" data-rx="zoom" title="Область — во весь экран">приблизить</button>
           <button type="button" class="btn" data-rx="split" title="Ползунок «до / после» — посередине">до / после</button>
-          <button type="button" class="btn primary" data-rx="save">Сохранить копию</button>
+          <button type="button" class="btn primary" data-rx="save">${t.scale > 1 ? `Сохранить область ×${t.scale}` : 'Сохранить копию'}</button>
         </div>
+        ${t.prompt ? `<div class="muted rx-prompt" title="Теги, по которым нейросеть дорисовывала детали">теги: ${escapeHtml(t.prompt.replace(/[ ,]+$/, ''))}</div>` : ''}
         ${(t.saved ?? []).map((f) => `<div class="rx-saved">сохранено: <a href="/api/v1/restore/files/${encodeURIComponent(f)}" download="${escapeHtml(f)}">${escapeHtml(f)}</a></div>`).join('')}` : ''}
       <p class="note">Сеть дорисовывает детали по выученному, а не возвращает утраченное — смотрите итог при 100 % (ползунок на снимке, <kbd>\\</kbd> — исходник, пока держите). Исходник не меняется: сохраняется копия. Лучше всего — смаз и шевелёнка; лёгкая мягкость почти не меняется.</p>`;
     this.updateProgress();
@@ -158,12 +183,19 @@ export class RestoreTool {
 
   tilesFor(box) {
     const tile = this.status?.tile ?? 512;
-    const along = (n) => {
-      const len = Math.max(tile, n + 64); // поле контекста 32 px с двух сторон
+    const along = (n, overlap) => {
+      const len = Math.max(tile, n);
       if (len <= tile) return 1;
-      return Math.ceil((len - tile) / (tile - 48)) + 1;
+      return Math.ceil((len - tile) / (tile - overlap)) + 1;
     };
-    return along(box[2] - box[0]) * along(box[3] - box[1]);
+    const count = (w, h, overlap) => along(w, overlap) * along(h, overlap);
+    const info = this.modeInfo();
+    const scale = info?.scales?.includes(this.scale) ? this.scale : 1;
+    const w = box[2] - box[0] + 64; // поле контекста 32 px с двух сторон
+    const h = box[3] - box[1] + 64;
+    let n = count(w * scale, h * scale, info?.overlap ?? 48);
+    if ((info?.chains?.length ?? 0) > 0 && this.chain) n += count(w, h, this.modeInfo(this.chain)?.overlap ?? 48);
+    return n;
   }
 
   updateProgress() {
@@ -177,11 +209,18 @@ export class RestoreTool {
 
   /** Щелчки раздела (делегирование: панель перерисовывается). */
   onPanelClick(e) {
-    const b = e.target.closest('[data-rx], [data-rx-mode], [data-rx-area]');
+    const b = e.target.closest('[data-rx], [data-rx-mode], [data-rx-area], [data-rx-scale]');
     if (!b || !b.closest('[data-restore]')) return false;
     if (b.dataset.rxMode) {
       this.mode = b.dataset.rxMode;
       this.userMode = true;
+      this.fitBox();
+      this.render();
+      return true;
+    }
+    if (b.dataset.rxScale) {
+      this.scale = Number(b.dataset.rxScale);
+      this.fitBox();
       this.render();
       return true;
     }
@@ -201,9 +240,33 @@ export class RestoreTool {
     }
   }
 
+  /** Область больше предела нынешнего вида и увеличения — ужать вокруг её середины. */
+  fitBox() {
+    const p = this.photo;
+    if (!p || !this.box) return;
+    const max = this.maxSide();
+    const [x0, y0, x1, y1] = this.box;
+    if (x1 - x0 <= max && y1 - y0 <= max) return;
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const w = Math.min(max, x1 - x0);
+    const h = Math.min(max, y1 - y0);
+    const nx = Math.round(Math.max(0, Math.min(p.w - w, cx - w / 2)));
+    const ny = Math.round(Math.max(0, Math.min(p.h - h, cy - h / 2)));
+    this.box = [nx, ny, nx + w, ny + h];
+    this.clearResult();
+    this.drawOverlay();
+  }
+
   onPanelInput(e) {
     const el = e.target;
     if (!el.closest?.('[data-restore]')) return;
+    if (el.dataset.rx === 'chain') {
+      this.chain = el.value || null;
+      this.userChain = true;
+      this.panel.querySelector('.rx-plan').textContent = this.box ? `${this.tilesFor(this.box)} плиток` : '';
+      return;
+    }
     if (el.dataset.rx === 'side') {
       const side = Number(el.value);
       this.side = side;
@@ -235,7 +298,11 @@ export class RestoreTool {
       const r = await fetch(`/api/v1/photos/${encodeURIComponent(p.id)}/restore`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-PhotoRanker': '1' },
-        body: JSON.stringify({ mode: this.mode, box: this.box }),
+        body: JSON.stringify({
+          mode: this.mode,
+          box: this.box,
+          ...((this.modeInfo()?.scales?.length ?? 0) > 1 ? { scale: this.scale, chain: this.chain || null } : {}),
+        }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error ?? data.detail ?? `ошибка ${r.status}`);
@@ -419,7 +486,7 @@ export class RestoreTool {
   resize(k) {
     const p = this.photo;
     if (!p || !this.box) return;
-    const max = this.status?.maxSide ?? 4096;
+    const max = this.maxSide();
     const side = Math.max(128, Math.min(max, Math.round(Math.max(this.box[2] - this.box[0], this.box[3] - this.box[1]) * k)));
     this.side = side;
     this.box = square((this.box[0] + this.box[2]) / 2, (this.box[1] + this.box[3]) / 2, side, p.w, p.h);

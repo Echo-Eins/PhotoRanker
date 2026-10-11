@@ -321,6 +321,7 @@ def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
         models_dir=args.models_dir,
         device=args.device,
         no_models=args.no_models,
+        torch_python=getattr(args, "torch_python", None),
         worker_memory_bytes=args.worker_memory,
         strict=getattr(args, "strict", False),
         **extra,
@@ -556,6 +557,12 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--models-dir", type=Path, help="каталог моделей")
         p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
         p.add_argument("--no-models", action="store_true", help="без процесса моделей")
+        p.add_argument(
+            "--torch-python",
+            type=Path,
+            help="Python среды с torch для «Улучшить детали» (OSEDiff); по умолчанию "
+            "$PHOTORANKER_TORCH_PYTHON или .venv-models рядом с исходниками",
+        )
         p.add_argument(
             "--worker-memory",
             type=parse_size,

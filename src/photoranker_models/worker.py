@@ -14,6 +14,9 @@
     predict {key, imgsz, conf, iou, max_det, mask_grid} + изображения RGB uint8 → находки
     embed {key, pool} + изображения RGB uint8 (уже нужного размера) → векторы (N, D)
     restore {key} + плитки RGB uint8 одного размера → восстановленные плитки (N, H, W, 3)
+    prompt {key} + кадр 384×384 RGB uint8 → {prompt} (теги DAPE, OSEDiff)
+    enhance {key, prompt} + плитки RGB uint8 → плитки OSEDiff того же размера
+Бэкенд osediff (photoranker_models.osediff) — в среде с torch; импортируется при загрузке.
     shutdown
 Находки кадра — шесть массивов: рамки (N, 4), уверенности (N,), классы (N,), сетки масок
 подряд (uint8), их формы (N, 2) — (0, 0) у находки без маски, точки (N, K, 3) или
@@ -127,9 +130,14 @@ def serve(inp: Any, out: Any) -> None:
                         "siglip": SiglipModel,
                         "restore": RestoreModel,
                     }
-                    if backend not in factory:
+                    if backend == "osediff":  # torch — только в этой среде и только здесь
+                        from photoranker_models.osediff import OsediffModel
+
+                        models[key] = OsediffModel(request)
+                    elif backend not in factory:
                         raise ValueError(f"неизвестный бэкенд {backend!r}")
-                    models[key] = factory[backend](request)
+                    else:
+                        models[key] = factory[backend](request)
                 m = models[key]
                 write_message(
                     out,
@@ -153,6 +161,13 @@ def serve(inp: Any, out: Any) -> None:
                 m = models[request["key"]]
                 restored = np.ascontiguousarray(m.restore(arrays, request), dtype=np.uint8)
                 write_message(out, {"ok": True}, [restored])
+            elif op == "prompt":
+                m = models[request["key"]]
+                write_message(out, {"ok": True, "prompt": m.prompt(arrays, request)})
+            elif op == "enhance":
+                m = models[request["key"]]
+                enhanced = np.ascontiguousarray(m.enhance(arrays, request), dtype=np.uint8)
+                write_message(out, {"ok": True}, [enhanced])
             elif op == "stats":
                 write_message(
                     out,

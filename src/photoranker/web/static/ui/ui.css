@@ -295,6 +295,8 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
   padding: 14px 16px 24px;
   display: grid; gap: 16px; align-content: start;
 }
+/* секции — не шире панели: длинная строка без переноса (теги, имена файлов) обрезается многоточием, а не распирает панель */
+.panel > * { min-width: 0; }
 .panel h2 { font-size: 15px; margin: 0; font-weight: 600; word-break: break-all; }
 .panel h3 { font-size: 12px; margin: 0 0 6px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
 .panel .sub { color: var(--muted); font-size: 13px; }
@@ -661,6 +663,10 @@ table.devices tr.revoked td { color: var(--faint); }
 .restore-tool .rx-progress { position: relative; height: 18px; border-radius: 4px; background: var(--surface-3); overflow: hidden; margin: 6px 0; }
 .restore-tool .rx-progress i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); opacity: .55; transition: width .2s; }
 .restore-tool .rx-progress span { position: relative; padding-left: 6px; font-size: 12px; line-height: 18px; }
+.restore-tool .rx-enhance { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0; font-size: 12px; color: var(--muted); }
+.restore-tool .rx-enhance label { display: inline-flex; align-items: center; gap: 6px; }
+.restore-tool .rx-generative { font-size: 12px; margin: 4px 0; }
+.restore-tool .rx-prompt { font-size: 11px; margin: 4px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .restore-tool .rx-saved { font-size: 12px; margin: 2px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* рамка — outline, а не border: итог внутри рамки должен лечь точно на пиксели снимка */
 .canvas .rx-box { position: absolute; outline: 2px dashed var(--accent); box-shadow: 0 0 0 9999px rgba(0, 0, 0, .25); cursor: move; z-index: 3; }

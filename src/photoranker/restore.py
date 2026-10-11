@@ -38,10 +38,14 @@ Image8 = npt.NDArray[np.uint8]
 @dataclass(frozen=True, slots=True)
 class Mode:
     key: str
-    model: str  # основа имени файла ONNX в каталоге моделей
+    model: str  # основа имени файла ONNX (или папка модели torch) в каталоге моделей
     half: bool  # fp16 на видеокарте (у шума — нет: расходится, docs/RESTORE.md)
     title: str
     hint: str
+    engine: str = "onnx"  # onnx — процесс моделей ONNX Runtime; torch — среда с torch (OSEDiff)
+    overlap: int = OVERLAP
+    generative: bool = False  # дорисовывает детали (лица и мелкий текст могут измениться)
+    max_out: int = MAX_SIDE  # сторона итога (после увеличения) за один раз
 
 
 MODES: dict[str, Mode] = {
@@ -68,8 +72,22 @@ MODES: dict[str, Mode] = {
             "Шум",
             "зерно высокой светочувствительности (SIDD, настоящий шум камер)",
         ),
+        Mode(
+            "enhance",
+            "osediff",
+            True,
+            "Улучшить детали (ИИ)",
+            "OSEDiff: один шаг диффузии — резкость, мягкость, ×2; детали дорисовываются",
+            engine="torch",
+            overlap=64,
+            generative=True,
+            max_out=3072,
+        ),
     )
 }
+SCALES = (1, 2)  # увеличение у «Улучшить детали»
+CHAINS = ("motion", "defocus", "denoise")  # что убрать перед улучшением (Restormer)
+DAPE_SIZE = 384  # вход тегера подсказки OSEDiff
 
 # находки анализа → вид исправления, который стоит предложить первым
 SUGGEST = {
@@ -98,8 +116,14 @@ class Box:
         return self.y1 - self.y0
 
     @classmethod
-    def fit(cls, box: tuple[float, float, float, float], width: int, height: int) -> Box:
-        """Область внутри кадра, не больше MAX_SIDE по каждой стороне (лишнее — поровну с
+    def fit(
+        cls,
+        box: tuple[float, float, float, float],
+        width: int,
+        height: int,
+        max_side: int = MAX_SIDE,
+    ) -> Box:
+        """Область внутри кадра, не больше max_side по каждой стороне (лишнее — поровну с
         краёв) и не меньше 16 px."""
         x0, y0, x1, y1 = (float(v) for v in box)
         if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
@@ -111,9 +135,9 @@ class Box:
             a, b = max(0.0, a), min(float(limit), b)
             if b <= a:
                 raise ValueError("область вне кадра")
-            if b - a > MAX_SIDE:
+            if b - a > max_side:
                 c = (a + b) / 2
-                a, b = c - MAX_SIDE / 2, c + MAX_SIDE / 2
+                a, b = c - max_side / 2, c + max_side / 2
             lo, hi = math.floor(a), math.ceil(b)
             if hi - lo < 16:  # слишком мала — 16 px вокруг её середины, внутри кадра
                 lo = max(0, min(limit - 16, (lo + hi) // 2 - 8))
@@ -131,7 +155,7 @@ def tile_origins(length: int, tile: int = TILE, overlap: int = OVERLAP) -> list[
     """Начала плиток вдоль стороны length ≥ tile: шаг tile − overlap, последняя — у конца."""
     if length <= tile:
         return [0]
-    step = tile - overlap
+    step = tile - min(overlap, tile // 2)  # перекрытие — не больше половины плитки
     out = list(range(0, length - tile, step))
     out.append(length - tile)
     return sorted(set(out))
@@ -178,6 +202,7 @@ def restore_image(
     пачками (InterruptedError)."""
     if tile % 8:
         raise ValueError("плитка — кратная 8")
+    overlap = min(overlap, tile // 2)
     h, w = image.shape[:2]
     padded = image
     if h < tile or w < tile:
@@ -275,6 +300,34 @@ def composite(
     mixed = region * (1 - alpha) + restored.astype(np.float32) * alpha
     out[box.y0 : box.y1, box.x0 : box.x1] = np.clip(np.floor(mixed + 0.5), 0, 255).astype(np.uint8)
     return out
+
+
+def upscale(image: Image8, scale: int) -> Image8:
+    """Увеличение в scale раз (бикубически — как OSEDiff перед сетью); 1 — как есть."""
+    if scale == 1:
+        return image
+    h, w = image.shape[:2]
+    out = Image.fromarray(image).resize((w * scale, h * scale), Image.Resampling.BICUBIC)
+    return np.ascontiguousarray(np.asarray(out, np.uint8))
+
+
+def adain(target: Image8, source: Image8) -> Image8:
+    """Цвет итога — по исходнику (AdaIN OSEDiff: среднее и разброс каждого канала): диффузия
+    сдвигает тон, а менять его — не её дело."""
+    t = target.astype(np.float32)
+    s = source.astype(np.float32)
+    tm, ts = t.mean(axis=(0, 1)), t.std(axis=(0, 1)) + 1e-5
+    sm, ss = s.mean(axis=(0, 1)), s.std(axis=(0, 1)) + 1e-5
+    out: npt.NDArray[np.float32] = (t - tm) / ts * ss + sm
+    result: Image8 = np.clip(np.floor(out + 0.5), 0, 255).astype(np.uint8)
+    return result
+
+
+def dape_input(image: Image8) -> Image8:
+    """Вход тегера подсказки: область DAPE_SIZE × DAPE_SIZE (билинейно со сглаживанием — как
+    torchvision Resize у OSEDiff)."""
+    out = Image.fromarray(image).resize((DAPE_SIZE, DAPE_SIZE), Image.Resampling.BILINEAR)
+    return np.ascontiguousarray(np.asarray(out, np.uint8))
 
 
 def source_exif(source: Path) -> bytes | None:

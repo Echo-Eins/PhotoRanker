@@ -173,6 +173,41 @@ class FakeWorker:
         self.closed = True
 
 
+class FakeEnhancer:
+    """OSEDiff без сети: подсказка — постоянная, улучшение — +30 к каждой точке."""
+
+    device = "cuda:0"
+
+    def __init__(self) -> None:
+        self.prompts: list[tuple[int, ...]] = []
+        self.used: list[str] = []
+
+    def prompt(self, image: np.ndarray) -> str:
+        self.prompts.append(image.shape)
+        return "cat, dog, ,"
+
+    def enhance(self, tiles: np.ndarray, prompt: str) -> np.ndarray:
+        from photoranker.pipeline.models import ModelError
+
+        if self.oom_while is not None and self.oom_while():
+            raise ModelError("CUDA out of memory (имитация)", oom=True)
+        self.used.append(prompt)
+        return np.clip(tiles.astype(int) + 30, 0, 255).astype(np.uint8)
+
+    oom_while: Any = None  # условие «видеопамяти не хватает»
+
+
+class FakeTorchWorker(FakeWorker):
+    def __init__(self, runtime: Any, delay: float = 0.0) -> None:
+        super().__init__(runtime, delay)
+        self.runtime = runtime
+        self.enhancer = FakeEnhancer()
+
+    def load(self, spec: Any) -> Any:
+        self.loaded.append(spec)
+        return self.enhancer if spec.backend == "osediff" else self.model
+
+
 def make_service(tmp_path: Path, delay: float = 0.0, events: list | None = None) -> Any:
     from photoranker.pipeline.models import ModelRuntime
     from photoranker.server.restore import RestoreService
@@ -189,6 +224,35 @@ def make_service(tmp_path: Path, delay: float = 0.0, events: list | None = None)
         tile=64,
         verify=False,
     )
+
+
+def make_enhance_service(tmp_path: Path) -> Any:
+    """Служба с поддельными процессами обоих движков и «собранной» OSEDiff."""
+    from photoranker.pipeline.models import ModelRuntime
+    from photoranker.server.restore import RestoreService
+
+    models = tmp_path / "models"
+    (models / "osediff").mkdir(parents=True, exist_ok=True)
+    (models / "osediff" / "osediff.json").write_text("{}")
+    for name in ("restormer-defocus-fp32.onnx", "restormer-motion-fp32.onnx"):
+        (models / name).write_bytes(b"onnx")
+    workers: list[FakeTorchWorker] = []
+
+    def factory(rt: Any) -> FakeTorchWorker:
+        w = FakeTorchWorker(rt)
+        workers.append(w)
+        return w
+
+    svc = RestoreService(
+        tmp_path / "restore",
+        ModelRuntime(models_dir=models, device="cpu"),
+        worker_factory=factory,
+        tile=64,
+        verify=False,
+        torch_python=Path(sys.executable),
+    )
+    svc.fake_workers = workers  # type: ignore[attr-defined]
+    return svc
 
 
 def photo(tmp_path: Path) -> tuple[Any, Path]:
@@ -229,9 +293,11 @@ def test_service_restores_region_and_saves_a_new_file(tmp_path: Path) -> None:
     svc = make_service(tmp_path, events=events)
     try:
         status = svc.status()
-        assert [m["available"] for m in status["modes"]] == [True, True, False]  # шума нет
+        # шума нет, среды с torch для «Улучшить детали» — тоже
+        assert [m["available"] for m in status["modes"]] == [True, True, False, False]
+        assert "torch" in status["modes"][3]["why"] and status["modes"][3]["scales"] == [1, 2]
         record, path = photo(tmp_path)
-        with pytest.raises(Exception, match="модели «Шум» нет"):
+        with pytest.raises(Exception, match="«Шум» недоступно"):
             svc.submit(record, path, "denoise", (0, 0, 100, 100), path.name)
         task = svc.submit(record, path, "motion", (100, 120, 260, 230), path.name)
         assert task.total == R.tiles_for(110 + 64, 160 + 64, 64)
@@ -299,9 +365,12 @@ def test_restore_api(tmp_path: Path, photo_factory: Any) -> None:
         s.restore.close()
         s.restore = make_service(tmp_path)
         st = client.get("/api/v1/restore").json()
-        assert {m["key"] for m in st["modes"]} == {"defocus", "motion", "denoise"} and st[
-            "maxSide"
-        ] == R.MAX_SIDE
+        assert {m["key"] for m in st["modes"]} == {
+            "defocus",
+            "motion",
+            "denoise",
+            "enhance",
+        } and st["maxSide"] == R.MAX_SIDE
         assert st["suggest"]["blur.camera_shake"] == "motion"
         r = client.post(
             f"/api/v1/photos/{pid}/restore",
@@ -394,7 +463,7 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
         pytest.skip("нужны Chrome и Node.js")
     with served(tmp_path) as it:
         it.services.restore.close()
-        it.services.restore = make_service(tmp_path, delay=0.05)
+        it.services.restore = make_enhance_service(tmp_path)
         loc = it.services.db.catalog().locations(it.shoot.id)[0]
         route = f"#/s/{quote(str(it.shoot.id))}/p/{quote(loc.rel_path, safe='')}"
         url = f"http://127.0.0.1:{it.port}/{route}"
@@ -411,8 +480,8 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
     assert "failure" not in r, r.get("failure")
     assert r["errors"] == [], r["errors"]
     sec = r["section"]
-    assert [m[0] for m in sec["modes"]] == ["defocus", "motion", "denoise"], sec
-    assert sec["modes"][2][2] is True  # шума в поддельной службе нет — недоступен
+    assert [m[0] for m in sec["modes"]] == ["defocus", "motion", "denoise", "enhance"], sec
+    assert sec["modes"][2][2] is True and sec["modes"][3][2] is False  # шума нет, улучшение есть
     assert "all" in sec["areas"] and not sec["box"] and sec["run"] is True, (
         sec
     )  # без области — нельзя
@@ -435,3 +504,172 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
     assert r["saved"][0].endswith("_fix-motion-1.jpg") and r["saved"][1].startswith(
         "/api/v1/restore/files/"
     )
+    ui = r["enhanceUi"]
+    assert ui["scales"] == ["×1", "×2"] and ui["warn"], ui
+    assert ["motion", False] in ui["chains"] and ["denoise", True] in ui["chains"], ui  # шума нет
+    e = r["enhanced"]
+    w, h = (int(v) for v in e["box"].split(" ")[0].split("×"))
+    assert e["natural"] == [2 * w, 2 * h], e  # ×2
+    assert "cat, dog" in e["prompt"] and e["save"] == "Сохранить область ×2", e
+
+
+def test_upscale_adain_and_dape_input() -> None:
+    rng = np.random.default_rng(3)
+    img = rng.integers(0, 256, (40, 60, 3), dtype=np.uint8)
+    assert R.upscale(img, 1) is img and R.upscale(img, 2).shape == (80, 120, 3)
+    assert R.dape_input(img).shape == (R.DAPE_SIZE, R.DAPE_SIZE, 3)
+    shifted = np.clip(img.astype(int) * 0.6 + 70, 0, 255).astype(np.uint8)
+    fixed = R.adain(shifted, img).astype(np.float32)
+    src = img.astype(np.float32)
+    assert np.abs(fixed.mean(axis=(0, 1)) - src.mean(axis=(0, 1))).max() < 1.0
+    assert np.abs(fixed.std(axis=(0, 1)) - src.std(axis=(0, 1))).max() < 1.5
+
+
+def test_enhance_chain_scale_and_save(tmp_path: Path) -> None:
+    """«Улучшить детали»: сначала смаз (Restormer, процесс ONNX), затем OSEDiff (процесс torch,
+    ONNX закрыт — видеопамять одна), ×2 — итог вдвое больше, подсказка — по области;
+    сохранение ×2 — отдельным кадром области."""
+    svc = make_enhance_service(tmp_path)
+    try:
+        st = {m["key"]: m for m in svc.status()["modes"]}
+        assert st["enhance"]["available"] and st["enhance"]["generative"]
+        record, path = photo(tmp_path)
+        task = svc.submit(
+            record, path, "enhance", (100, 120, 260, 230), path.name, scale=2, chain="motion"
+        )
+        t = wait(svc, task.id)
+        assert t.state == "done" and t.done == t.total, t.json()
+        onnx, torch_w = svc.fake_workers
+        assert (
+            onnx.loaded[0].backend == "restore" and not onnx.closed
+        )  # Restormer — первым, оба держатся
+        assert torch_w.loaded[0].backend == "osediff" and torch_w.runtime.python == Path(
+            sys.executable
+        )
+        assert torch_w.enhancer.prompts == [
+            (R.DAPE_SIZE, R.DAPE_SIZE, 3)
+        ]  # подсказка — раз на область
+        assert set(torch_w.enhancer.used) == {"cat, dog, ,"} and t.prompt == "cat, dog, ,"
+        with (
+            Image.open(svc.result(task.id, "after")) as a,
+            Image.open(svc.result(task.id, "before")) as b,
+        ):
+            assert a.size == (320, 220) and b.size == (160, 110)  # ×2
+            after = np.asarray(a, np.float32)
+        src = np.asarray(Image.open(path), np.float32)[120:230, 100:260]
+        # цвет — по входу OSEDiff (AdaIN): +30 «улучшения» убран, +20 «смаза» (вход) остаётся
+        assert abs(after.mean() - (src.mean() + 20)) < 4.0
+        saved = svc.save(task.id, 1.0)
+        assert saved["file"] == "IMG_0001_x2-enhance-1.jpg" and (
+            saved["width"],
+            saved["height"],
+        ) == (320, 220)
+        # без цепочки, ×1: процесс ONNX не поднимается, сохранение — полным кадром
+        t1 = wait(svc, svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name).id)
+        assert t1.state == "done" and len(svc.fake_workers) == 2
+        assert svc.save(t1.id, 1.0)["width"] == 512
+        # пределы: увеличение и цепочка — только у улучшения; область ×2 — до 3072 / 2
+        with pytest.raises(Exception, match="только у"):
+            svc.submit(record, path, "motion", (0, 0, 100, 100), path.name, scale=2)
+        with pytest.raises(Exception, match="перед улучшением"):
+            svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name, chain="enhance")
+        with pytest.raises(Exception, match="увеличение"):
+            svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name, scale=3)
+    finally:
+        svc.close()
+    assert all(w.closed for w in svc.fake_workers)
+
+
+def test_out_of_video_memory_retries_engines_one_at_a_time(tmp_path: Path) -> None:
+    """Оба движка держатся загруженными; не хватило видеопамяти (OSEDiff, пока открыт процесс
+    Restormer) — процессы закрываются, задача считается заново поодиночке и доходит до конца."""
+    svc = make_enhance_service(tmp_path)
+    try:
+        record, path = photo(tmp_path)
+        first = wait(svc, svc.submit(record, path, "motion", (0, 0, 100, 100), path.name).id)
+        assert first.state == "done"
+        onnx = svc.fake_workers[0]
+
+        def crowded() -> bool:  # видеопамяти мало, пока жив процесс ONNX
+            return any(
+                not w.closed and w.loaded and w.loaded[0].backend == "restore"
+                for w in svc.fake_workers
+            )
+
+        FakeEnhancer.oom_while = staticmethod(crowded)
+        try:
+            t = wait(
+                svc,
+                svc.submit(record, path, "enhance", (0, 0, 120, 120), path.name, chain="motion").id,
+            )
+        finally:
+            FakeEnhancer.oom_while = None
+        assert t.state == "done" and t.done == t.total, t.json()
+        assert onnx.closed and svc._exclusive
+    finally:
+        svc.close()
+
+
+TORCH_PYTHON = Path(__file__).resolve().parents[1] / ".venv-models" / "bin" / "python"
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(
+    not (ONNX_MODELS / "osediff" / "osediff.json").is_file() or not TORCH_PYTHON.is_file(),
+    reason="нет сборки OSEDiff (tools/export_osediff.py) или среды с torch (.venv-models)",
+)
+def test_real_osediff_through_the_torch_process(tmp_path: Path) -> None:
+    """Настоящая OSEDiff в процессе среды с torch: размытая область становится резче (дисперсия
+    лапласиана — к уровню резкого исходника), подсказка — теги по области, ×2 — вдвое больше."""
+    from scipy import ndimage
+
+    from photoranker.pipeline.models import ModelRuntime
+    from photoranker.server.restore import RestoreService
+
+    sharp = real_rgb("astronaut")[:256, 128:384]
+    blurred = np.stack(
+        [ndimage.gaussian_filter(sharp[..., c].astype(np.float32), 1.5) for c in range(3)], -1
+    )
+    src = tmp_path / "soft.png"
+    Image.fromarray(np.clip(blurred, 0, 255).astype(np.uint8)).save(src)
+    record, _ = photo(tmp_path)
+    record = type(record)(
+        record.id,
+        record.format,
+        1,
+        type(record.stored_size)(256, 256),
+        record.orientation,
+        record.capture,
+    )
+    svc = RestoreService(
+        tmp_path / "restore",
+        ModelRuntime(models_dir=ONNX_MODELS, device="auto"),
+        torch_python=TORCH_PYTHON,
+    )
+
+    def lap(img: np.ndarray) -> float:
+        return float(ndimage.laplace(img.astype(np.float32).mean(-1)).var())
+
+    try:
+        t = svc.submit(record, src, "enhance", (0, 0, 256, 256), src.name)
+        deadline = time.monotonic() + 600
+        while svc.get(t.id).state not in ("done", "error", "cancelled"):
+            assert time.monotonic() < deadline
+            time.sleep(0.2)
+        t = svc.get(t.id)
+        assert t.state == "done", t.json()
+        assert t.prompt and t.prompt.endswith(", ,")
+        with Image.open(svc.result(t.id, "after")) as a:
+            after = np.asarray(a)
+        assert lap(after) > 5 * lap(np.asarray(Image.open(src))), (
+            lap(after),
+            lap(np.asarray(Image.open(src))),
+        )
+        assert lap(after) > 0.5 * lap(sharp)
+        t2 = svc.submit(record, src, "enhance", (64, 64, 192, 192), src.name, scale=2)
+        while svc.get(t2.id).state not in ("done", "error", "cancelled"):
+            time.sleep(0.2)
+        with Image.open(svc.result(t2.id, "after")) as a:
+            assert a.size == (256, 256)
+    finally:
+        svc.close()

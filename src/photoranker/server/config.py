@@ -41,3 +41,6 @@ class ServerConfig:
     geo_dir: Path | None = None  # справочник мест (fetch-geo); None — ~/.cache/photoranker/geo
     device: str = "auto"
     no_models: bool = False
+    # интерпретатор среды с torch для OSEDiff («Улучшить детали», docs/RESTORE.md); None —
+    # $PHOTORANKER_TORCH_PYTHON или .venv-models рядом с исходниками, если есть
+    torch_python: Path | None = None

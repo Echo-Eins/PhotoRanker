@@ -27,6 +27,16 @@ ROOT = Path(__file__).resolve().parents[1]
 # Версии, которыми собраны закреплённые файлы ONNX (photoranker/assets.py). Другая версия —
 # другие байты сборки (ultralytics 8.4 к тому же меняет умолчания экспорта и предсказания).
 PACKAGES = ("ultralytics==8.4.174", "transformers==4.57.6", "onnx==1.23.2", "onnxslim==0.1.98")
+# OSEDiff: diffusers — и при работе (процесс моделей в этой среде), peft, timm, loralib — только
+# сборка (tools/export_osediff.py). Ставятся без зависимостей: diffusers новее 0.35 требует
+# huggingface_hub ≥ 1.32, а transformers 4.57 — < 1.0
+OSEDIFF_PACKAGES = (
+    "diffusers==0.35.2",
+    "peft==0.21.2",
+    "accelerate==1.15.0",
+    "timm==1.0.30",
+    "loralib==0.1.2",
+)
 YOLO_WEIGHTS = {
     "yolo26m-seg.pt": "16b636f04e8fb6a325b3370f22dc5e5535ff473e384f4d041fd28d788f6ee9f5",
     "yolo26m-pose.pt": "2fbf16367022256a226035695c5c389384c6706e8bb8ab8fcd0e7976f05443c4",
@@ -65,6 +75,84 @@ RESTORMER_FILES = {
         "7dce451f33f8f5e0faf7c4e3996e5dcc1bd425ecd1ada99b0f9750e490fd4c9e"
     ),
     "real_denoising.pth": "4cae18bed8a291b9a5deeeab48756bbe6f61fcf7f31a4cca0969b24608601387",
+}
+
+
+# OSEDiff (Apache-2.0) поверх Stable Diffusion 2.1 base и подсказки DAPE (RAM Swin-L): исходники
+# для tools/export_osediff.py — папка osediff-src. SD 2.1 base — зеркало Manojb (репозиторий
+# stabilityai закрыт); хэш его v2-1_512-ema-pruned.ckpt (88ecb782…) совпадает с официальным.
+_SD21 = (
+    "https://huggingface.co/Manojb/stable-diffusion-2-1-base/resolve/"
+    "0094d483a120f3f33dafbd187ea4aa60d10de75c"
+)
+_RAM = (
+    "https://huggingface.co/xinyu1205/recognize_anything_model/resolve/"
+    "ebc52dc741e86466202a5ab8ab22eae6e7d48bf1"
+)
+_BERT = (
+    "https://huggingface.co/google-bert/bert-base-uncased/resolve/"
+    "86b5e0934494bd15c9632b12f734a8a67f723594"
+)
+_OSEDIFF = (
+    "https://raw.githubusercontent.com/cswry/OSEDiff/"
+    "cdd3b7b04850fa9bb7faf8f2187edd279cc96507/preset/models"
+)
+# путь в osediff-src → адрес; sha256 — OSEDIFF_PINS
+OSEDIFF_FILES = {
+    "sd21/model_index.json": f"{_SD21}/model_index.json",
+    "sd21/scheduler/scheduler_config.json": f"{_SD21}/scheduler/scheduler_config.json",
+    "sd21/text_encoder/config.json": f"{_SD21}/text_encoder/config.json",
+    "sd21/text_encoder/model.fp16.safetensors": f"{_SD21}/text_encoder/model.fp16.safetensors",
+    "sd21/tokenizer/merges.txt": f"{_SD21}/tokenizer/merges.txt",
+    "sd21/tokenizer/special_tokens_map.json": f"{_SD21}/tokenizer/special_tokens_map.json",
+    "sd21/tokenizer/tokenizer_config.json": f"{_SD21}/tokenizer/tokenizer_config.json",
+    "sd21/tokenizer/vocab.json": f"{_SD21}/tokenizer/vocab.json",
+    "sd21/unet/config.json": f"{_SD21}/unet/config.json",
+    "sd21/unet/diffusion_pytorch_model.safetensors": f"{_SD21}/unet/diffusion_pytorch_model.safetensors",
+    "sd21/vae/config.json": f"{_SD21}/vae/config.json",
+    "sd21/vae/diffusion_pytorch_model.safetensors": f"{_SD21}/vae/diffusion_pytorch_model.safetensors",
+    "osediff/osediff.pkl": f"{_OSEDIFF}/osediff.pkl",
+    "osediff/DAPE.pth": f"{_OSEDIFF}/DAPE.pth",
+    "ram/ram_swin_large_14m.pth": f"{_RAM}/ram_swin_large_14m.pth",
+    "bert/vocab.txt": f"{_BERT}/vocab.txt",
+    "bert/tokenizer_config.json": f"{_BERT}/tokenizer_config.json",
+    "bert/config.json": f"{_BERT}/config.json",
+}
+OSEDIFF_PINS = {  # sha256 по путям OSEDIFF_FILES
+    "sd21/text_encoder/model.fp16.safetensors": (
+        "681c555376658c81dc273f2d737a2aeb23ddb6d1d8e5b3a7064636d359a22668"
+    ),
+    "sd21/unet/diffusion_pytorch_model.safetensors": (
+        "6dfae3e5f7d459b50f4b0850ead945972c75bb0e1897628933e169eb43974214"
+    ),
+    "sd21/vae/diffusion_pytorch_model.safetensors": (
+        "a1d993488569e928462932c8c38a0760b874d166399b14414135bd9c42df5815"
+    ),
+    "ram/ram_swin_large_14m.pth": (
+        "15c729c793af28b9d107c69f85836a1356d76ea830d4714699fb62e55fcc08ed"
+    ),
+    "sd21/model_index.json": "518553e098fdaa4153d9a92139e344e44f53bb329c22f383293e3099c4f1bad2",
+    "sd21/scheduler/scheduler_config.json": (
+        "11ac5627d7df0fa344b875c4b5722b1767a8a2aa1684c2cf8b4d614300127234"
+    ),
+    "sd21/text_encoder/config.json": (
+        "7e33bfc475f6cf76e69b28b101993ca834d1f22ff4d35caefde32d63d4f42fba"
+    ),
+    "sd21/tokenizer/merges.txt": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a",
+    "sd21/tokenizer/special_tokens_map.json": (
+        "f118ab3a983206e4f32583448de6bd6aae4ee21869135cef1f5848a753cdaab6"
+    ),
+    "sd21/tokenizer/tokenizer_config.json": (
+        "d562b18a0c6d32a168fce3d7a342fce64579ebacffb98fb71b0affc494fc32d8"
+    ),
+    "sd21/tokenizer/vocab.json": "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349",
+    "sd21/unet/config.json": "ce0c6d379e3b1d3e1f79338de70c80a1e36f17a6372439a8249b6fb0dfa1b608",
+    "sd21/vae/config.json": "424117cb534ce03497c41305ed868980123917b2b6abba4bbaa615e968772903",
+    "osediff/osediff.pkl": "94821389ce33e2bd314e6e782547b26fcff248715993ad9c754c06f7e6c27804",
+    "osediff/DAPE.pth": "a7028be2edcbe9ab0bd1c4ab6f2a2a86f4b44d32261a4faa50ae10fdd9b2feba",
+    "bert/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    "bert/tokenizer_config.json": "a025160ef0431f1a392f6f050c1310f4c5d9fb6f275932dbccba73c4d214bf10",
+    "bert/config.json": "7160e1553ad2ca51d8c1cb066be533db31826e12d173824c1bb0cb1a4f187d20",
 }
 
 
@@ -119,6 +207,30 @@ def fetch_restormer(models_dir: Path) -> None:
                 part.unlink()
                 raise SystemExit(f"restormer/{name}: хэш не совпал с закреплённым")
             part.replace(path)
+
+
+def fetch_osediff(models_dir: Path) -> None:
+    """Исходники OSEDiff (около 10 ГБ; повтор — только недостающее и несовпавшее)."""
+    target = models_dir / "osediff-src"
+    for rel, url in OSEDIFF_FILES.items():
+        path = target / rel
+        digest = OSEDIFF_PINS.get(rel)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_file() and (digest is None or sha256_of(path) == digest):
+            continue
+        print(f"скачиваю osediff-src/{rel}")
+        part = path.with_name(path.name + ".part")
+        for attempt in range(4):  # у Hugging Face бывают обрывы соединения
+            try:
+                urllib.request.urlretrieve(url, part)
+                break
+            except OSError:
+                if attempt == 3:
+                    raise
+        if digest is not None and sha256_of(part) != digest:
+            part.unlink()
+            raise SystemExit(f"osediff-src/{rel}: хэш не совпал с закреплённым")
+        part.replace(path)
 
 
 def default_models_dir() -> Path:
@@ -189,6 +301,10 @@ def main() -> None:
             [str(vpy), "-m", "pip", "install", "--quiet", *PACKAGES],
             check=True,
         )
+        subprocess.run(
+            [str(vpy), "-m", "pip", "install", "--quiet", "--no-deps", *OSEDIFF_PACKAGES],
+            check=True,
+        )
 
     args.models_dir.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("YOLO_OFFLINE")}
@@ -212,6 +328,7 @@ def main() -> None:
     fetch_dinov2(args.models_dir)
     fetch_siglip2(args.models_dir)
     fetch_restormer(args.models_dir)
+    fetch_osediff(args.models_dir)
 
     info = run(
         vpy,

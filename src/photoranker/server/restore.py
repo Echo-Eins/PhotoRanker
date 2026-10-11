@@ -8,10 +8,18 @@
 
 Итог задачи — до и после (только область, JPEG) в каталоге задачи: страница показывает их
 поверх снимка, ползунком «до / после». Сохранение — полный кадр с вклеенной областью новым
-файлом в <данные>/restore/saved; исходник не меняется никогда. Задачи старше KEEP_S и сверх
-KEEP задач удаляются при запуске службы и после каждой новой.
+файлом в <данные>/restore/saved (увеличенная ×2 область — отдельным кадром); исходник не
+меняется никогда. Задачи старше KEEP_S и сверх KEEP задач удаляются при запуске службы и после
+каждой новой.
+
+Движков два: Restormer — процесс моделей ONNX Runtime; OSEDiff («Улучшить детали») — процесс
+моделей в среде с torch (torch_python). Оба держатся загруженными (OSEDiff около 2,5 ГБ,
+Restormer до 1,5 — на 8 ГБ помещаются вместе; перезапуск OSEDiff — 15–20 с); не хватило
+видеопамяти — другой процесс закрывается, и задача считается заново поодиночке. Цепочка
+«сначала убрать смаз» — Restormer по области с полем, затем OSEDiff по его итогу.
 """
 
+import dataclasses
 import json
 import logging
 import shutil
@@ -32,7 +40,13 @@ from photoranker import restore as R
 from photoranker.assets import RESTORE_ASSETS, AssetError, verify_cached
 from photoranker.domain.photo import PhotoRecord
 from photoranker.imaging.decode import load_rgb
-from photoranker.pipeline.models import LoadedModel, ModelRuntime, ModelSpec, ModelWorker
+from photoranker.pipeline.models import (
+    LoadedModel,
+    ModelError,
+    ModelRuntime,
+    ModelSpec,
+    ModelWorker,
+)
 
 log = logging.getLogger(__name__)
 
@@ -55,6 +69,9 @@ class Task:
     source: Path
     record: PhotoRecord
     name: str  # имя файла кадра — для имени сохранённой копии
+    scale: int = 1  # увеличение итога (только «Улучшить детали»)
+    chain: str | None = None  # что убрать Restormer перед улучшением (motion, defocus, denoise)
+    prompt: str | None = None  # теги DAPE, по которым улучшала OSEDiff
     state: str = "queued"  # queued, running, done, error, cancelled
     done: int = 0
     total: int = 0
@@ -76,6 +93,9 @@ class Task:
             "id": self.id,
             "photo": self.photo,
             "mode": self.mode,
+            "scale": self.scale,
+            "chain": self.chain,
+            "prompt": self.prompt,
             "box": [self.box.x0, self.box.y0, self.box.x1, self.box.y1],
             "state": self.state,
             "done": self.done,
@@ -98,9 +118,12 @@ class RestoreService:
         worker_factory: Callable[[ModelRuntime], ModelWorker] = ModelWorker,
         tile: int = R.TILE,
         verify: bool = True,
+        torch_python: Path | None = None,
     ) -> None:
         self.root = root
         self.runtime = runtime
+        # интерпретатор среды с torch (OSEDiff); None — «Улучшить детали» недоступно
+        self.torch_python = torch_python
         self.publish = publish or (lambda _t, _d: None)
         self.worker_factory = worker_factory
         self.tile = tile
@@ -109,7 +132,8 @@ class RestoreService:
         self._queue: list[str] = []
         self._cond = threading.Condition()
         self._stop = False
-        self._worker: ModelWorker | None = None
+        self._workers: dict[str, ModelWorker] = {}  # движок → процесс моделей
+        self._exclusive = False  # после нехватки видеопамяти — движки поодиночке
         self._models: dict[str, LoadedModel] = {}
         self._last_used = 0.0
         self._frame: tuple[str, npt.NDArray[np.uint8]] | None = None  # последний кадр целиком
@@ -128,18 +152,36 @@ class RestoreService:
 
     # ---- что умеем ----
 
-    def status(self) -> dict[str, Any]:
+    def availability(self, m: R.Mode) -> str | None:
+        """Почему вид недоступен; None — доступен."""
         models = self.runtime.models_dir
+        if m.engine == "torch":
+            if self.torch_python is None or not self.torch_python.is_file():
+                return "нет среды с torch (tools/models_env.py; serve --torch-python)"
+            if not (models / m.model / "osediff.json").is_file():
+                return "модель не собрана: tools/export_osediff.py"
+            return None
+        files = [a for a in RESTORE_ASSETS if a.name.startswith(f"{m.model}-")]
+        if not any(a.name.endswith("-fp32.onnx") and a.path(models).is_file() for a in files):
+            return "модели нет: photoranker fetch-models --from КАТАЛОГ"
+        return None
+
+    def status(self) -> dict[str, Any]:
         modes = []
         for m in R.MODES.values():
-            files = [a for a in RESTORE_ASSETS if a.name.startswith(f"{m.model}-")]
-            have = [a for a in files if a.path(models).is_file()]
+            why = self.availability(m)
             modes.append(
                 {
                     "key": m.key,
                     "title": m.title,
                     "hint": m.hint,
-                    "available": any(a.name.endswith("-fp32.onnx") for a in have),
+                    "available": why is None,
+                    "why": why,
+                    "generative": m.generative,
+                    "maxOut": m.max_out,
+                    "overlap": m.overlap,
+                    "scales": list(R.SCALES) if m.engine == "torch" else [1],
+                    "chains": list(R.CHAINS) if m.engine == "torch" else [],
                 }
             )
         return {
@@ -159,18 +201,34 @@ class RestoreService:
         mode: str,
         box: tuple[float, float, float, float],
         name: str,
+        *,
+        scale: int = 1,
+        chain: str | None = None,
     ) -> Task:
         if mode not in R.MODES:
             raise RestoreError(f"нет вида исправления {mode!r}: {', '.join(R.MODES)}")
-        if not next(m for m in self.status()["modes"] if m["key"] == mode)["available"]:
-            raise RestoreError(
-                f"модели «{R.MODES[mode].title}» нет: photoranker fetch-models --from КАТАЛОГ"
-            )
+        m = R.MODES[mode]
+        why = self.availability(m)
+        if why is not None:
+            raise RestoreError(f"«{m.title}» недоступно: {why}")
+        if m.engine != "torch" and (scale != 1 or chain is not None):
+            raise RestoreError("увеличение и цепочка — только у «Улучшить детали»")
+        if scale not in R.SCALES:
+            raise RestoreError(f"увеличение — {', '.join(map(str, R.SCALES))}")
+        if chain is not None:
+            if chain not in R.CHAINS:
+                raise RestoreError(f"перед улучшением — {', '.join(R.CHAINS)}")
+            why = self.availability(R.MODES[chain])
+            if why is not None:
+                raise RestoreError(f"«{R.MODES[chain].title}» недоступно: {why}")
         size = record.size
-        fitted = R.Box.fit(box, size.width, size.height)
+        fitted = R.Box.fit(box, size.width, size.height, m.max_out // scale)
         task = Task(uuid.uuid4().hex[:16], str(record.id), mode, fitted, source, record, name)
+        task.scale, task.chain = scale, chain
         outer = R.plan(fitted, size.width, size.height)
-        task.total = R.tiles_for(outer.h, outer.w, self.tile)
+        task.total = R.tiles_for(outer.h * scale, outer.w * scale, self.tile, m.overlap)
+        if chain is not None:
+            task.total += R.tiles_for(outer.h, outer.w, self.tile, R.MODES[chain].overlap)
         with self._cond:
             # прежние, ещё не начатые задачи этого кадра — не нужны
             for tid in list(self._queue):
@@ -209,18 +267,28 @@ class RestoreService:
         return self.task_dir(task.id) / f"{which}.jpg"
 
     def save(self, task_id: str, strength: float) -> dict[str, Any]:
-        """Полный кадр с исправленной областью — новым файлом; исходник не трогается."""
+        """Полный кадр с исправленной областью — новым файлом; увеличенная область (×2) —
+        отдельным кадром этой области (в кадр исходного размера её не вклеить без потери
+        увеличения). Исходник не трогается."""
         task = self.get(task_id)
         if task.state != "done":
             raise RestoreError("исправление ещё не готово")
         with Image.open(self.task_dir(task.id) / "after.jpg") as after:
             restored = np.asarray(after.convert("RGB"))
         frame = self._load_frame(task)
-        out = R.composite(frame, task.box, restored, strength)
+        if task.scale == 1:
+            out = R.composite(frame, task.box, restored, strength)
+            kind = f"fix-{task.mode}"
+        else:
+            region = frame[task.box.y0 : task.box.y1, task.box.x0 : task.box.x1]
+            base = R.upscale(np.ascontiguousarray(region), task.scale)
+            whole = R.Box(0, 0, base.shape[1], base.shape[0])
+            out = R.composite(base, whole, restored, strength)
+            kind = f"x{task.scale}-{task.mode}"
         stem = Path(task.name).stem or task.photo[:12]
         safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:80]
         k = 1
-        while (path := self.saved_dir / f"{safe}_fix-{task.mode}-{k}.jpg").exists():
+        while (path := self.saved_dir / f"{safe}_{kind}-{k}.jpg").exists():
             k += 1
         data = R.encode_jpeg(out, R.source_exif(task.source))
         tmp = path.with_suffix(".tmp")
@@ -250,9 +318,9 @@ class RestoreService:
         while True:
             with self._cond:
                 while not self._queue and not self._stop:
-                    # без задач дольше IDLE_S — процесс моделей не держит видеопамять
-                    if self._worker is not None and time.monotonic() - self._last_used > IDLE_S:
-                        self._close_worker()
+                    # без задач дольше IDLE_S — процессы моделей не держат видеопамять
+                    if self._workers and time.monotonic() - self._last_used > IDLE_S:
+                        self._close_workers()
                     self._cond.wait(timeout=30)
                 if self._stop:
                     return
@@ -261,7 +329,17 @@ class RestoreService:
             task.started = time.time()
             self._emit(task)
             try:
-                self._process(task)
+                try:
+                    self._process(task)
+                except ModelError as e:
+                    if not e.oom or task.state == "cancelled":
+                        raise
+                    # видеопамяти не хватило: процессы закрыть и посчитать заново поодиночке
+                    log.warning("исправление %s: мало видеопамяти — движки поодиночке", task.id)
+                    self._close_workers()
+                    self._exclusive = True
+                    task.done = 0
+                    self._process(task)
                 task.state = "done"
             except InterruptedError:
                 task.state = "cancelled"
@@ -276,7 +354,7 @@ class RestoreService:
 
     def _model(self, mode: str) -> LoadedModel:
         m = R.MODES[mode]
-        for asset in RESTORE_ASSETS if self.verify else ():
+        for asset in RESTORE_ASSETS if self.verify and m.engine == "onnx" else ():
             if (
                 asset.name.startswith(f"{m.model}-")
                 and asset.path(self.runtime.models_dir).is_file()
@@ -285,17 +363,27 @@ class RestoreService:
                     verify_cached(asset, self.runtime.models_dir)
                 except AssetError as e:
                     raise RestoreError(str(e)) from e
-        if self._worker is None:
-            self._worker = self.worker_factory(self.runtime)
+        # видеопамяти не хватило — процесс другого движка закрыть (поодиночке)
+        if self._exclusive:
+            for engine in [e for e in self._workers if e != m.engine]:
+                self._close_workers(engine)
+        worker = self._workers.get(m.engine)
+        if worker is None:
+            runtime = self.runtime
+            if m.engine == "torch":
+                assert self.torch_python is not None
+                runtime = dataclasses.replace(runtime, python=self.torch_python)
+            worker = self._workers[m.engine] = self.worker_factory(runtime)
         if mode not in self._models:
-            self._models[mode] = self._worker.load(ModelSpec("restore", m.model, "restore", m.half))
+            backend = "osediff" if m.engine == "torch" else "restore"
+            self._models[mode] = worker.load(ModelSpec(backend, m.model, backend, m.half))
         return self._models[mode]
 
-    def _close_worker(self) -> None:
-        if self._worker is not None:
-            self._worker.close()
-        self._worker = None
-        self._models.clear()
+    def _close_workers(self, engine: str | None = None) -> None:
+        for name in [e for e in self._workers if engine is None or e == engine]:
+            self._workers.pop(name).close()
+            for key in [k for k, m in R.MODES.items() if m.engine == name]:
+                self._models.pop(key, None)
 
     def _load_frame(self, task: Task) -> npt.NDArray[np.uint8]:
         """Кадр целиком в каноническом виде; последний помнится (исправлять область за
@@ -309,22 +397,66 @@ class RestoreService:
 
     def _process(self, task: Task) -> None:
         frame = self._load_frame(task)
-        model = self._model(task.mode)
-        task.device = model.device
+        m = R.MODES[task.mode]
+        h, w = frame.shape[:2]
+        outer = R.plan(task.box, w, h)
+        crop = np.ascontiguousarray(frame[outer.y0 : outer.y1, outer.x0 : outer.x1])
+        base = 0  # плиток пройдено прежними шагами цепочки
 
-        def progress(done: int, total: int) -> None:
-            task.done, task.total = done, total
+        def progress(done: int, _total: int) -> None:
+            task.done = base + done
             self._emit(task)
 
-        after = R.restore_region(
-            frame,
-            task.box,
-            model.restore,
-            tile=self.tile,
-            batch=BATCH,
-            progress=progress,
-            cancelled=lambda: task.state == "cancelled",
-        )
+        def cancelled() -> bool:
+            return task.state == "cancelled"
+
+        if task.chain is not None:  # сначала Restormer по области с полем
+            first = self._model(task.chain)
+            task.device = first.device
+            crop = R.restore_image(
+                crop,
+                first.restore,
+                tile=self.tile,
+                overlap=R.MODES[task.chain].overlap,
+                batch=BATCH,
+                progress=progress,
+                cancelled=cancelled,
+            )
+            base = R.tiles_for(crop.shape[0], crop.shape[1], self.tile, R.MODES[task.chain].overlap)
+        model = self._model(task.mode)
+        task.device = model.device
+        if m.engine == "torch":
+            up = R.upscale(crop, task.scale)
+            dy, dx = (task.box.y0 - outer.y0) * task.scale, (task.box.x0 - outer.x0) * task.scale
+            bh, bw = task.box.h * task.scale, task.box.w * task.scale
+            # подсказка — по самой области (поле контекста — чужие предметы), один раз
+            task.prompt = model.prompt(
+                R.dape_input(np.ascontiguousarray(up[dy : dy + bh, dx : dx + bw]))
+            )
+            prompt = task.prompt
+            enhanced = R.restore_image(
+                up,
+                lambda tiles: model.enhance(tiles, prompt),
+                tile=self.tile,
+                overlap=m.overlap,
+                batch=BATCH,
+                progress=progress,
+                cancelled=cancelled,
+            )
+            enhanced = R.adain(enhanced, up)
+            after = np.ascontiguousarray(enhanced[dy : dy + bh, dx : dx + bw])
+        else:
+            restored = R.restore_image(
+                crop,
+                model.restore,
+                tile=self.tile,
+                overlap=m.overlap,
+                batch=BATCH,
+                progress=progress,
+                cancelled=cancelled,
+            )
+            dy, dx = task.box.y0 - outer.y0, task.box.x0 - outer.x0
+            after = np.ascontiguousarray(restored[dy : dy + task.box.h, dx : dx + task.box.w])
         before = frame[task.box.y0 : task.box.y1, task.box.x0 : task.box.x1]
         out = self.task_dir(task.id)
         out.mkdir(parents=True, exist_ok=True)
@@ -359,4 +491,4 @@ class RestoreService:
                 t.state = "cancelled"
             self._cond.notify_all()
         self._thread.join(timeout=30)
-        self._close_worker()
+        self._close_workers()

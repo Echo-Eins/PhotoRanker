@@ -18,6 +18,9 @@ ShootId = NewType("ShootId", str)
 class ImageFormat(StrEnum):
     JPEG = "jpeg"
     PNG = "png"
+    HEIF = "heif"  # HEIC, HEIF, HIF
+    AVIF = "avif"
+    RAW = "raw"  # анализируется встроенное превью или проявка в половину (imaging/raw.py)
 
 
 class Orientation(IntEnum):

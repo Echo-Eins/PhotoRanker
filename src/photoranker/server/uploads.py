@@ -37,9 +37,9 @@ from photoranker.domain.photo import (
 from photoranker.imaging import MAX_PIXELS
 from photoranker.imaging.exif import ImageHeader
 from photoranker.imaging.inspect import TooManyPixels, inspect
+from photoranker.pipeline.sandbox import Sandbox, SandboxError
 from photoranker.server.db import Database
 from photoranker.server.objects import ObjectStore, State, Status
-from photoranker.server.sandbox import Sandbox, SandboxError
 from photoranker.storage.catalog import Catalog
 
 log = logging.getLogger(__name__)

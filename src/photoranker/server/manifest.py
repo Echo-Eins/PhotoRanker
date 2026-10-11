@@ -445,6 +445,11 @@ def _client_files(
     if shoot.kind is ShootKind.PATH:
         if not requester.local:
             return out
+        raws = catalog.fetch(
+            "SELECT photo_id, client_path, byte_size, mtime FROM client_files"
+            " WHERE shoot_id = ? AND device_id = 'local' AND role = 'raw' ORDER BY client_path",
+            (shoot.id,),
+        )
         for pid, locs in locations.items():
             for i, loc in enumerate(sorted(locs, key=lambda x: x.rel_path)):
                 mtime = datetime.fromtimestamp(loc.mtime_ns / 1e9).astimezone()
@@ -454,6 +459,16 @@ def _client_files(
                         "role": "primary" if i == 0 else "copy",
                         "size": loc.byte_size,
                         "mtime": mtime.isoformat(timespec="seconds"),
+                    }
+                )
+        for r in raws:  # RAW-спутники JPEG (ingest.split_raw)
+            if PhotoId(r["photo_id"]) in out:
+                out[PhotoId(r["photo_id"])].append(
+                    {
+                        "path": r["client_path"],
+                        "role": "raw",
+                        "size": r["byte_size"],
+                        "mtime": r["mtime"],
                     }
                 )
         return out

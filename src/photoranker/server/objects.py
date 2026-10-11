@@ -22,11 +22,11 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
+from photoranker.imaging.sniff import SNIFF_BYTES, Kind, sniff
 from photoranker.server.datadir import DataDir
 from photoranker.storage.catalog import Catalog
 
 OBJECT_ID = re.compile(r"[0-9a-f]{32}")
-SNIFF_BYTES = 32
 PART_TTL = timedelta(days=7)  # недогруженное и брошенные пакеты дольше недели — мусор
 STRAY_AGE_S = 24 * 3600
 
@@ -34,44 +34,6 @@ STRAY_AGE_S = 24 * 3600
 def _chunks[T](items: Sequence[T], size: int) -> Iterator[Sequence[T]]:
     for i in range(0, len(items), size):
         yield items[i : i + size]
-
-
-class Kind(StrEnum):
-    JPEG = "jpeg"
-    PNG = "png"
-    HEIF = "heif"  # HEIC, HEIF, HIF (Sony), AVIF
-    RAW_TIFF = "raw-tiff"  # TIFF-подобные RAW: DNG, NEF, ARW, CR2, PEF, SRW…
-    RAW_CR3 = "raw-cr3"
-    RAW_RAF = "raw-raf"
-    RAW_ORF = "raw-orf"
-    RAW_RW2 = "raw-rw2"
-
-
-_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif"}
-
-
-def sniff(head: bytes) -> Kind | None:
-    """Тип по первым байтам; None — не снимок (или формат, которого мы не читаем)."""
-    if head.startswith(b"\xff\xd8\xff"):
-        return Kind.JPEG
-    if head.startswith(b"\x89PNG\r\n\x1a\n"):
-        return Kind.PNG
-    if head[4:8] == b"ftyp":
-        brand = head[8:12]
-        if brand == b"crx ":
-            return Kind.RAW_CR3
-        if brand in _HEIF_BRANDS:
-            return Kind.HEIF
-        return None
-    if head.startswith(b"FUJIFILMCCD-RAW"):
-        return Kind.RAW_RAF
-    if head[:4] in (b"IIRO", b"IIRS", b"MMOR"):
-        return Kind.RAW_ORF
-    if head.startswith(b"IIU\x00"):
-        return Kind.RAW_RW2
-    if head.startswith((b"II*\x00", b"MM\x00*")):
-        return Kind.RAW_TIFF
-    return None
 
 
 class ObjectError(Exception):

@@ -11,6 +11,7 @@ from PIL import Image, ImageCms
 
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import Orientation
+from photoranker.imaging.sniff import RAW_KINDS, Kind, kind_of
 
 _SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
 
@@ -60,10 +61,16 @@ def load_rgb(path: Path, orientation: Orientation, *, to_srgb: bool = True) -> R
     встроенный ICC-профиль не sRGB (например, Adobe RGB) переводится в sRGB — OpenCV цветом
     не управляет; CMYK и 16-битные PNG в оттенках серого.
     """
+    kind = kind_of(path)
+    if kind in RAW_KINDS:
+        from photoranker.imaging.raw import load_raw
+
+        return apply_orientation(load_raw(path), orientation)
     with Image.open(path) as header:  # только заголовок: пиксели не читаются
         mode = header.mode
         needs_color_management = to_srgb and has_foreign_profile(header)
-    if needs_color_management or mode == "CMYK" or mode.startswith("I"):
+    pillow_only = kind in (Kind.HEIF, Kind.AVIF)  # OpenCV их не читает
+    if pillow_only or needs_color_management or mode == "CMYK" or mode.startswith("I"):
         return apply_orientation(_load_with_pillow(path, to_srgb=to_srgb), orientation)
     rgb = cv2.imread(str(path), cv2.IMREAD_COLOR_RGB | cv2.IMREAD_IGNORE_ORIENTATION)
     if rgb is None:
@@ -138,14 +145,16 @@ def load_working(path: Path, orientation: Orientation, stored: Size, max_side: i
     JPEG декодируется сразу уменьшенным в 2, 4 или 8 раз (масштабирование в libjpeg-turbo
     при обратном DCT): для копии 1280 px из 24-Мп кадра полный кадр не нужен, это в разы
     быстрее и в разы меньше памяти. Остаток уменьшения — усреднением по площади. Кадры с
-    ICC-профилем не sRGB, CMYK и PNG идут полным путём load_rgb."""
+    ICC-профилем не sRGB, CMYK, PNG, HEIC и RAW идут полным путём load_rgb."""
     target = orientation.oriented_size(stored).fit_within(max_side)
-    with Image.open(path) as header:
-        fast = (
-            header.format in ("JPEG", "MPO")
-            and header.mode in ("RGB", "L")
-            and not has_foreign_profile(header)
-        )
+    fast = False
+    if kind_of(path) is Kind.JPEG:  # RAW Pillow открыл бы как TIFF и дал бы миниатюру
+        with Image.open(path) as header:
+            fast = (
+                header.format in ("JPEG", "MPO")
+                and header.mode in ("RGB", "L")
+                and not has_foreign_profile(header)
+            )
     if not fast:
         return resize_area(load_rgb(path, orientation), target)
     factor = 1

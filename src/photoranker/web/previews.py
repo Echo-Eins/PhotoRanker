@@ -17,6 +17,7 @@ from PIL import Image
 
 from photoranker.domain.photo import Orientation, PhotoRecord
 from photoranker.imaging.decode import has_foreign_profile, load_rgb
+from photoranker.imaging.sniff import Kind, kind_of
 
 PREVIEW_SIZES = (320, 1280, 1920, 2560, 3840)
 """Размеры по длинной стороне. Запрос округляется вверх до ближайшего: так кэш не
@@ -47,6 +48,10 @@ def snap_size(requested: int) -> int:
 
 def render_preview(source: Path, orientation: Orientation, max_side: int) -> Image.Image:
     """Превью в каноническом кадре, длинная сторона не больше max_side (не увеличивает)."""
+    if kind_of(source) is not Kind.JPEG:  # HEIC, RAW, PNG — через канонический кадр
+        out = Image.fromarray(load_rgb(source, orientation))
+        out.thumbnail((max_side, max_side), Image.Resampling.LANCZOS, reducing_gap=3.0)
+        return out
     with Image.open(source) as img:
         fast = img.format in ("JPEG", "MPO") and img.mode in ("RGB", "L")
         if fast and not has_foreign_profile(img):
@@ -65,8 +70,21 @@ class PreviewCache:
         self.root = root
         self.quality = quality
 
-    def path_for(self, record: PhotoRecord, size: int) -> Path:
+    def path_for(self, record: PhotoRecord, size: int | str) -> Path:
         return self.root / record.id[:2] / f"{record.id}-{size}.jpg"
+
+    def full(self, record: PhotoRecord, source: Path) -> Path:
+        """Кадр целиком в JPEG — «оригинал» для браузера, когда сам файл он не покажет (HEIC,
+        RAW): канонический кадр, то есть ровно то, что анализировалось."""
+        target = self.path_for(record, "full")
+        if target.exists():
+            return target
+        target.parent.mkdir(parents=True, exist_ok=True)
+        image = Image.fromarray(load_rgb(source, record.orientation))
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.{id(image)}.tmp")
+        image.save(tmp, format="JPEG", quality=92, subsampling=0)
+        os.replace(tmp, target)
+        return target
 
     def get(self, record: PhotoRecord, source: Path, max_side: int) -> Path:
         """Путь к готовому превью. Одновременная генерация одного превью двумя потоками

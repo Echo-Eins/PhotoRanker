@@ -3,20 +3,33 @@
 Файл, у которого размер и время изменения совпадают с каталогом, не перечитывается.
 Исчезнувшие файлы убираются из съёмки (результаты анализа остаются в кэше: файл может
 вернуться). Оригиналы только читаются.
+
+Форматы: JPEG, PNG, HEIC/HEIF, AVIF и RAW. RAW рядом с JPEG или HEIC того же имени в той же
+папке — не отдельный кадр, а спутник (PLATFORM, раздел 3.2): анализируется JPEG, а RAW
+записывается в файлы кадра (client.files манифеста, роль raw), чтобы раскладка переносила
+их вместе. Съёмка только в RAW — кадры из RAW (imaging/raw.py). Заголовки RAW читают exiv2 и
+LibRaw — разбор чужих байтов в C++, поэтому в пуле процессов: упавший на файле процесс не
+роняет импорт, файл попадает в failed.
 """
 
 import hashlib
 import os
 from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from photoranker.domain.photo import PhotoId, PhotoLocation, PhotoRecord, Shoot
 from photoranker.imaging.exif import read_header
+from photoranker.imaging.sniff import RAW_SUFFIXES
 from photoranker.storage.catalog import Catalog
 
-SUPPORTED_SUFFIXES = frozenset({".jpg", ".jpeg", ".png"})
+SUPPORTED_SUFFIXES = (
+    frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".hif", ".avif"}) | RAW_SUFFIXES
+)
+LOCAL_DEVICE = "local"  # «устройство» папки на диске сервера — этот компьютер
 _CHUNK = 1 << 20
 
 
@@ -29,6 +42,7 @@ class IngestReport:
     added: int = 0  # новые или изменившиеся файлы
     unchanged: int = 0
     removed: int = 0
+    raw_companions: int = 0  # RAW рядом с JPEG того же кадра: спутники, не кадры
     failed: list[tuple[str, str]] = field(default_factory=list)  # (путь, причина)
 
 
@@ -67,6 +81,78 @@ def _read(
     return record, PhotoLocation(shoot.id, rel, photo_id, stat.st_size, stat.st_mtime_ns)
 
 
+def split_raw(rels: list[str]) -> tuple[list[str], dict[str, str]]:
+    """Кадры и спутники: RAW рядом с JPEG (или HEIC, PNG) того же имени в той же папке —
+    спутник этого файла, а не отдельный кадр. Возвращает (кадры по порядку, RAW → его кадр)."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for rel in rels:
+        parent, _, name = rel.rpartition("/")
+        groups.setdefault((parent, name.rsplit(".", 1)[0].lower()), []).append(rel)
+    companions: dict[str, str] = {}
+    for group in groups.values():
+        raws = [r for r in group if _is_raw(r)]
+        others = [r for r in group if not _is_raw(r)]
+        if raws and others:
+            primary = min(others, key=lambda r: (_PRIMARY_ORDER.get(_suffix(r), 9), r))
+            companions.update(dict.fromkeys(raws, primary))
+    return [r for r in rels if r not in companions], companions
+
+
+_PRIMARY_ORDER = {".jpg": 0, ".jpeg": 0, ".heic": 1, ".heif": 1, ".hif": 1, ".avif": 2, ".png": 3}
+
+
+def _suffix(rel: str) -> str:
+    return Path(rel).suffix.lower()
+
+
+def _is_raw(rel: str) -> bool:
+    return _suffix(rel) in RAW_SUFFIXES
+
+
+def _read_safely(
+    root: Path, shoot: Shoot, rel: str, stat: os.stat_result
+) -> tuple[PhotoRecord, PhotoLocation] | str:
+    try:
+        return _read(root, shoot, rel, stat)
+    except Exception as exc:  # битый файл не должен останавливать импорт
+        return f"{type(exc).__name__}: {exc}"
+
+
+type _Result = tuple[PhotoRecord, PhotoLocation] | str
+
+
+def _read_raws(
+    root: Path, shoot: Shoot, items: list[tuple[str, os.stat_result]], workers: int
+) -> Iterator[tuple[str, _Result]]:
+    """Заголовки RAW — в пуле процессов. Пул сломался (процесс упал на файле) — оставшиеся
+    файлы читаются по одному в песочнице: упавший и там — в failed, остальные — как обычно."""
+    if not items:
+        return
+    crashed: list[tuple[str, os.stat_result]] = []
+    with ProcessPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
+        futures = [
+            (rel, stat, pool.submit(_read_safely, root, shoot, rel, stat)) for rel, stat in items
+        ]
+        for rel, stat, fut in futures:
+            try:
+                yield rel, fut.result()
+            except BrokenProcessPool:
+                crashed.append((rel, stat))
+    if not crashed:
+        return
+    from photoranker.pipeline.sandbox import Sandbox, SandboxError
+
+    sandbox = Sandbox(max_memory=None, timeout_s=300)
+    try:
+        for rel, stat in crashed:
+            try:
+                yield rel, sandbox.call(_read_safely, root, shoot, rel, stat)
+            except SandboxError as e:
+                yield rel, f"чтение RAW: {e}"
+    finally:
+        sandbox.close()
+
+
 def ingest_directory(
     catalog: Catalog,
     root: Path,
@@ -77,7 +163,8 @@ def ingest_directory(
 ) -> tuple[Shoot, IngestReport]:
     """Импортировать папку как съёмку name (по умолчанию — имя папки).
 
-    Чтение и хэширование идут в потоках: это ввод-вывод и hashlib, которые отпускают GIL."""
+    Чтение и хэширование идут в потоках: это ввод-вывод и hashlib, которые отпускают GIL;
+    заголовки RAW — в процессах (см. начало модуля)."""
     root = root.resolve()
     if not root.is_dir():
         raise NotADirectoryError(root)
@@ -90,9 +177,11 @@ def ingest_directory(
 
     report = IngestReport()
     known = {loc.rel_path: loc for loc in catalog.locations(shoot.id)}
+    frames, companions = split_raw(list(scan(root)))
+    report.raw_companions = len(companions)
     seen: set[str] = set()
     todo: list[tuple[str, os.stat_result]] = []
-    for rel in scan(root):
+    for rel in frames:
         seen.add(rel)
         stat = (root / rel).stat()
         loc = known.get(rel)
@@ -100,33 +189,79 @@ def ingest_directory(
             report.unchanged += 1
         else:
             todo.append((rel, stat))
+    plain = [t for t in todo if not _is_raw(t[0])]
+    raws = [t for t in todo if _is_raw(t[0])]
 
-    def read_one(
-        item: tuple[str, os.stat_result],
-    ) -> tuple[str, tuple[PhotoRecord, PhotoLocation] | str]:
+    def read_one(item: tuple[str, os.stat_result]) -> tuple[str, _Result]:
         rel, stat = item
-        try:
-            return rel, _read(root, shoot, rel, stat)
-        except Exception as exc:  # битый файл не должен останавливать импорт
-            return rel, f"{type(exc).__name__}: {exc}"
+        return rel, _read_safely(root, shoot, rel, stat)
 
     batch: list[tuple[PhotoRecord, PhotoLocation]] = []
+    done = 0
+
+    def take(rel: str, result: _Result) -> None:
+        nonlocal done
+        if isinstance(result, str):
+            report.failed.append((rel, result))
+        else:
+            batch.append(result)
+            report.added += 1
+        if len(batch) >= 256:
+            catalog.put_photos(batch)
+            batch.clear()
+        done += 1
+        if progress is not None:
+            progress(done, len(todo))
+
     with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
-        for i, (rel, result) in enumerate(pool.map(read_one, todo), start=1):
-            if isinstance(result, str):
-                report.failed.append((rel, result))
-            else:
-                batch.append(result)
-                report.added += 1
-            if len(batch) >= 256:
-                catalog.put_photos(batch)
-                batch.clear()
-            if progress is not None:
-                progress(i, len(todo))
+        for rel, result in pool.map(read_one, plain):
+            take(rel, result)
+    for rel, result in _read_raws(root, shoot, raws, threads):
+        take(rel, result)
     catalog.put_photos(batch)
 
     gone = sorted(set(known) - seen)
     if gone:
         catalog.remove_locations(shoot.id, gone)
         report.removed = len(gone)
+    _record_companions(catalog, shoot, root, companions)
     return shoot, report
+
+
+def _record_companions(
+    catalog: Catalog, shoot: Shoot, root: Path, companions: dict[str, str]
+) -> None:
+    """RAW-спутники — в файлы кадра этого компьютера (client_files, роль raw). Их не
+    хэшируют: RAW не анализируется, а 30–90 МБ на кадр сделали бы импорт в разы дольше."""
+    photo_of = {loc.rel_path: loc.photo for loc in catalog.locations(shoot.id)}
+    rows = []
+    for raw_rel, primary in sorted(companions.items()):
+        pid = photo_of.get(primary)
+        if pid is None:
+            continue  # JPEG не прочитался — и спутника нет
+        st = (root / raw_rel).stat()
+        mtime = datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")
+        rows.append((shoot.id, LOCAL_DEVICE, raw_rel, pid, "", "raw", st.st_size, mtime))
+    with catalog.transaction() as conn:
+        before = {
+            (r[0], r[1])
+            for r in conn.execute(
+                "SELECT client_path, photo_id FROM client_files"
+                " WHERE shoot_id = ? AND device_id = ? AND role = 'raw'",
+                (shoot.id, LOCAL_DEVICE),
+            )
+        }
+        after = {(r[2], r[3]) for r in rows}
+        if before == after:
+            return
+        conn.execute(
+            "DELETE FROM client_files WHERE shoot_id = ? AND device_id = ? AND role = 'raw'",
+            (shoot.id, LOCAL_DEVICE),
+        )
+        conn.executemany(
+            "INSERT INTO client_files (shoot_id, device_id, client_path, photo_id, content_id,"
+            " role, byte_size, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+        present = set(photo_of.values())
+        catalog.mark_changes(conn, shoot.id, photos={pid for _, pid in before ^ after} & present)

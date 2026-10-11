@@ -12,8 +12,15 @@ from PIL import ExifTags, Image
 
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import CameraId, CaptureInfo, ImageFormat, Orientation, TimeSource
+from photoranker.imaging.sniff import RAW_KINDS, kind_of
 
-_FORMATS = {"JPEG": ImageFormat.JPEG, "MPO": ImageFormat.JPEG, "PNG": ImageFormat.PNG}
+_FORMATS = {
+    "JPEG": ImageFormat.JPEG,
+    "MPO": ImageFormat.JPEG,
+    "PNG": ImageFormat.PNG,
+    "HEIF": ImageFormat.HEIF,
+    "AVIF": ImageFormat.AVIF,
+}
 
 # IFD0
 _ORIENTATION = 0x0112
@@ -65,7 +72,15 @@ class ImageHeader:
 
 def read_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
     """Прочитать заголовок. mtime — время изменения файла: запасное время съёмки, если в EXIF
-    времени нет (источник помечается FILE_MTIME)."""
+    времени нет (источник помечается FILE_MTIME). Формат — по первым байтам: RAW читается
+    через exiv2 и LibRaw (imaging/raw.py), остальное — Pillow (HEIC — через pillow-heif)."""
+    kind = kind_of(path)
+    if kind in RAW_KINDS:
+        from photoranker.imaging.raw import read_raw_header
+
+        return read_raw_header(path, mtime=mtime)
+    if kind is None:
+        raise UnsupportedImageError("не снимок: JPEG, PNG, HEIC, AVIF или RAW")
     with Image.open(path) as img:
         fmt = _FORMATS.get(img.format or "")
         if fmt is None:
@@ -74,7 +89,14 @@ def read_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
         exif = img.getexif()
         ifd0: dict[int, Any] = dict(exif)
         sub: dict[int, Any] = dict(exif.get_ifd(ExifTags.IFD.Exif)) if exif else {}
+    return ImageHeader(fmt, stored, _orientation(ifd0.get(_ORIENTATION)), capture(ifd0, sub, mtime))
 
+
+def capture(
+    ifd0: Mapping[int, Any], sub: Mapping[int, Any], mtime: float | None = None
+) -> CaptureInfo:
+    """Данные съёмки из тегов IFD0 и Exif IFD (номер тега → значение) — общее для Pillow и
+    exiv2."""
     captured_at, source = _capture_time(ifd0, sub)
     if captured_at is None and mtime is not None:
         captured_at, source = datetime.fromtimestamp(mtime), TimeSource.FILE_MTIME
@@ -83,7 +105,7 @@ def read_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
     if isinstance(iso, (tuple, list)):
         iso = iso[0] if iso else None
     flash = sub.get(_FLASH)
-    capture = CaptureInfo(
+    return CaptureInfo(
         captured_at=captured_at,
         time_source=source,
         camera=CameraId(
@@ -97,7 +119,6 @@ def read_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
         focal_length_35mm_mm=_number(sub.get(_FOCAL_LENGTH_35MM)),
         flash_fired=bool(flash & 1) if isinstance(flash, int) else None,
     )
-    return ImageHeader(fmt, stored, _orientation(ifd0.get(_ORIENTATION)), capture)
 
 
 def _orientation(value: Any) -> Orientation:

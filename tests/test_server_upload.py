@@ -18,11 +18,11 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.sandbox import Sandbox, SandboxError
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server import tasks
 from photoranker.server.api import uploads as uploads_api
 from photoranker.server.objects import Busy, Kind, sniff
-from photoranker.server.sandbox import Sandbox, SandboxError
 from photoranker.server.services import Services
 from photoranker.server.uploads import FileDecl, Role
 from photoranker.stages.sharpness import SharpnessMapStage

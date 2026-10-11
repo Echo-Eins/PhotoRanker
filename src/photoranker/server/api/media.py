@@ -11,7 +11,11 @@ from photoranker.server.api import services
 from photoranker.web.previews import PREVIEW_SIZES
 
 router = APIRouter(prefix="/api/v1/photos", tags=["изображения"])
-MEDIA = {ImageFormat.JPEG: "image/jpeg", ImageFormat.PNG: "image/png"}
+MEDIA = {
+    ImageFormat.JPEG: "image/jpeg",
+    ImageFormat.PNG: "image/png",
+    ImageFormat.AVIF: "image/avif",
+}
 FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
 
 
@@ -28,8 +32,16 @@ def preview(
 
 @router.get("/{photo_id}/original")
 def original(photo_id: str, request: Request) -> FileResponse:
-    record, source = services(request).library.source(photo_id)
-    return FileResponse(source, media_type=MEDIA[record.format], headers=FOREVER)
+    """Сам файл, если браузер его покажет (JPEG, PNG, AVIF); HEIC и RAW — кадр целиком в
+    JPEG (то, что анализировалось)."""
+    s = services(request)
+    record, source = s.library.source(photo_id)
+    media = MEDIA.get(record.format)
+    if media is None:
+        return FileResponse(
+            s.previews.full(record, source), media_type="image/jpeg", headers=FOREVER
+        )
+    return FileResponse(source, media_type=media, headers=FOREVER)
 
 
 @router.get("/{photo_id}/heatmap.png")

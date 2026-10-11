@@ -1,5 +1,6 @@
 """Чтение изображений: заголовки, декодирование в канонический кадр."""
 
+import pillow_heif
 from PIL import Image
 
 # Предел пикселей проекта — один для заголовков и декодирования, в любом процессе (рабочий
@@ -8,3 +9,8 @@ from PIL import Image
 # Samsung — 200 Мп.
 MAX_PIXELS = 400_000_000
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+
+# HEIC/HEIF (телефоны, HIF Sony) — через pillow-heif: Image.open понимает их как любой
+# формат Pillow. Поворот из контейнера (irot) применяется при чтении, а Orientation из EXIF
+# убирается — повторно кадр не поворачивается. 10-битные кадры переводятся в 8 бит.
+pillow_heif.register_heif_opener()

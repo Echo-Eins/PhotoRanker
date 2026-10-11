@@ -9,6 +9,7 @@ from pathlib import Path
 from photoranker.domain.photo import ShootId
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
 from photoranker.server import jobs
 from photoranker.server.config import ServerConfig
@@ -16,7 +17,6 @@ from photoranker.server.db import Database
 from photoranker.server.events import EventBus, RevisionWatcher
 from photoranker.server.jobs import JobKind, JobRunner
 from photoranker.server.objects import ObjectStore
-from photoranker.server.sandbox import Sandbox
 from photoranker.server.tasks import handlers
 from photoranker.server.tls import Certificate, ensure_certificate
 from photoranker.server.uploads import Uploads

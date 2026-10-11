@@ -33,7 +33,11 @@ from photoranker.web.session import (
 from photoranker.web.statics import RevalidatedStaticFiles
 
 STATIC = Path(__file__).parent / "static"
-_MEDIA = {ImageFormat.JPEG: "image/jpeg", ImageFormat.PNG: "image/png"}
+_MEDIA = {
+    ImageFormat.JPEG: "image/jpeg",
+    ImageFormat.PNG: "image/png",
+    ImageFormat.AVIF: "image/avif",
+}
 
 
 class LabelIn(BaseModel):
@@ -99,10 +103,15 @@ def create_app(
         p = photo(index)
         if not p.path.exists():
             raise HTTPException(404, f"файл {p.location.rel_path} не найден: съёмку переместили?")
+        media = _MEDIA.get(p.record.format)
+        if media is None:  # HEIC, RAW — браузер их не покажет: кадр целиком в JPEG
+            return FileResponse(
+                previews.full(p.record, p.path),
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=3600"},
+            )
         return FileResponse(
-            p.path,
-            media_type=_MEDIA[p.record.format],
-            headers={"Cache-Control": "private, max-age=3600"},
+            p.path, media_type=media, headers={"Cache-Control": "private, max-age=3600"}
         )
 
     @app.get("/about", response_class=HTMLResponse)

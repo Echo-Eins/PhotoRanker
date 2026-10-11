@@ -1,0 +1,190 @@
+"""Форматы кадров (docs/F0.md, раздел е; docs/SERVER.md, раздел 9): HEIC/HEIF, AVIF, RAW —
+заголовок, ориентация, декодирование в тот же канонический кадр, пары RAW + JPEG при
+импорте, загрузка по сети.
+
+RAW-образцы — raw.pixls.us (CC0) из Ф0 в ~/.cache/photoranker/datasets/raw: в репозиторий
+они не кладутся (20–90 МБ каждый); без них эти проверки пропускаются."""
+
+import io
+import os
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from photoranker.domain.photo import ImageFormat, Orientation
+from photoranker.imaging.decode import load_rgb, load_working
+from photoranker.imaging.exif import read_header
+from photoranker.imaging.sniff import Kind, kind_of
+from photoranker.ingest import ingest_directory, split_raw
+from photoranker.storage.catalog import Catalog
+from photoranker.web.previews import render_preview
+from tests.conftest import real_rgb
+
+RAW_DIR = Path.home() / ".cache" / "photoranker" / "datasets" / "raw"
+needs_raw = pytest.mark.skipif(not RAW_DIR.is_dir(), reason="нет образцов RAW Ф0 в ~/.cache")
+
+
+def exif_bytes(orientation: int = 1, taken: str = "2026:10:07 12:00:00") -> bytes:
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    exif[0x010F] = "Apple"
+    exif[0x0110] = "iPhone 15"
+    sub = exif.get_ifd(0x8769)
+    sub[0x9003] = taken
+    sub[0x9011] = "+03:00"
+    return exif.tobytes()
+
+
+def test_heic_rotation_from_container_is_not_repeated(tmp_path: Path) -> None:
+    """pillow-heif применяет поворот контейнера сам и убирает Orientation: кадр уже
+    стоймя, второго поворота нет."""
+    rgb = real_rgb("astronaut")[:, :384]  # 512 × 384: портрет после поворота виден по размеру
+    path = tmp_path / "IMG.HEIC"
+    Image.fromarray(rgb).save(path, format="HEIF", exif=exif_bytes(6), quality=90)
+    assert kind_of(path) is Kind.HEIF
+    h = read_header(path)
+    assert h.format is ImageFormat.HEIF and h.orientation is Orientation.NORMAL
+    assert (h.stored_size.width, h.stored_size.height) == (512, 384)  # уже повёрнут
+    assert h.capture.captured_at == datetime.fromisoformat("2026-10-07T12:00:00+03:00")
+    assert h.capture.camera.model == "iPhone 15"
+    img = load_rgb(path, h.orientation)
+    assert img.shape == (384, 512, 3)
+    work = load_working(path, h.orientation, h.stored_size, 256)
+    assert work.shape == (192, 256, 3)
+    assert render_preview(path, h.orientation, 128).size == (128, 96)
+
+
+def test_avif_keeps_exif_orientation(tmp_path: Path) -> None:
+    rgb = real_rgb("coffee")  # 400 × 600
+    path = tmp_path / "x.avif"
+    Image.fromarray(rgb).save(path, format="AVIF", exif=exif_bytes(6), quality=90)
+    h = read_header(path)
+    assert h.format is ImageFormat.AVIF and h.orientation is Orientation.ROTATE_90_CW
+    assert (h.stored_size.width, h.stored_size.height) == (600, 400)
+    assert load_rgb(path, h.orientation).shape == (600, 400, 3)  # повёрнут при декодировании
+
+
+def test_raw_pairs_and_companions(tmp_path: Path) -> None:
+    rels = ["a/IMG_1.CR2", "a/IMG_1.JPG", "a/IMG_2.NEF", "b/IMG_1.cr2", "b/IMG_3.HEIC",
+            "b/IMG_3.DNG", "b/IMG_3.png"]  # fmt: skip
+    frames, companions = split_raw(rels)
+    assert frames == ["a/IMG_1.JPG", "a/IMG_2.NEF", "b/IMG_1.cr2", "b/IMG_3.HEIC", "b/IMG_3.png"]
+    assert companions == {"a/IMG_1.CR2": "a/IMG_1.JPG", "b/IMG_3.DNG": "b/IMG_3.HEIC"}
+
+
+def test_ingest_records_raw_companion_and_reports_broken_raw(tmp_path: Path) -> None:
+    from tests.conftest import write_jpeg
+
+    shoot_dir = tmp_path / "shoot"
+    write_jpeg(shoot_dir / "IMG_1.JPG", real_rgb("astronaut"))
+    (shoot_dir / "IMG_1.CR2").write_bytes(b"II*\x00" + os.urandom(4000))  # спутник: не читается
+    (shoot_dir / "BROKEN.NEF").write_bytes(b"II*\x00" + os.urandom(4000))  # RAW-кадр, битый
+    with Catalog(tmp_path / "lib.db") as catalog:
+        shoot, report = ingest_directory(catalog, shoot_dir, "s")
+        assert (report.added, report.raw_companions) == (1, 1)
+        assert [rel for rel, _ in report.failed] == ["BROKEN.NEF"]
+        rows = catalog.fetch(
+            "SELECT client_path, role, device_id FROM client_files WHERE shoot_id = ?",
+            (shoot.id,),
+        )
+        assert [tuple(r) for r in rows] == [("IMG_1.CR2", "raw", "local")]
+        rev = catalog.revision(shoot.id)
+        ingest_directory(catalog, shoot_dir, "s")  # ничего не изменилось — ревизия та же
+        assert catalog.revision(shoot.id) == rev
+        (shoot_dir / "IMG_1.CR2").unlink()
+        ingest_directory(catalog, shoot_dir, "s")
+        assert catalog.fetch("SELECT * FROM client_files WHERE shoot_id = ?", (shoot.id,)) == []
+
+
+# ---- RAW на образцах Ф0 ----------------------------------------------------------------
+
+# камера → (правило: превью или проявка, поворот, объектив, пояс)
+EXPECTED = {
+    "Apple__iPhone_12_Pro": (
+        "preview",
+        6,
+        "iPhone 12 Pro back triple camera 4.2mm f/1.6",
+        "-05:00",
+    ),
+    "Canon__Canon_EOS_R10": (
+        "preview",
+        1,
+        "150-600mm F5-6.3 DG OS HSM | Contemporary 015",
+        "-06:00",
+    ),
+    "Nikon__D750": ("preview", 1, "Tamron SP 35mm F/1.8 Di VC USD", None),  # объектив — makernote
+    "Olympus__E-M1MarkIII": ("half", 1, "OLYMPUS M.12-40mm F2.8", "+01:00"),
+    "Panasonic__DC-S5": ("half", 1, "LUMIX S 85/F1.8", "-07:00"),
+    "Sony__ILCE-7M3": ("half", 1, "FE 16-35mm F2.8 GM", "+01:00"),
+    "Google__Pixel_7_Pro": ("half", 3, None, "+10:00"),
+    "Ricoh__GR_III": ("preview", 1, None, None),  # без объектива: lensName exiv2 здесь падал
+    "Fujifilm__X-T4": ("preview", 1, "XF16-55mmF2.8 R LM WR", None),
+}
+
+
+@needs_raw
+@pytest.mark.parametrize("camera", sorted(EXPECTED))
+def test_raw_header_and_decode_agree(camera: str) -> None:
+    import rawpy
+
+    from photoranker.imaging.raw import layout, load_raw
+
+    path = next(RAW_DIR.glob(camera + "*"))
+    source, orientation, lens, zone = EXPECTED[camera]
+    assert kind_of(path) in {Kind.RAW_TIFF, Kind.RAW_CR3, Kind.RAW_RAF, Kind.RAW_ORF, Kind.RAW_RW2}
+    h = read_header(path)
+    with rawpy.imread(str(path)) as raw:
+        assert layout(raw)[0].source == source
+    assert h.format is ImageFormat.RAW and int(h.orientation) == orientation
+    assert h.capture.lens == lens
+    t = h.capture.captured_at
+    assert t is not None and (t.isoformat()[-6:] if t.tzinfo else None) == zone
+    rgb = load_raw(path)  # в ориентации сенсора
+    assert (rgb.shape[1], rgb.shape[0]) == (h.stored_size.width, h.stored_size.height)
+    oriented = load_rgb(path, h.orientation)
+    size = h.orientation.oriented_size(h.stored_size)
+    assert oriented.shape == (size.height, size.width, 3) and oriented.dtype == np.uint8
+    assert 20 < float(oriented.mean()) < 235  # не чёрный и не белый: кадр, а не мусор
+
+
+@needs_raw
+def test_raw_only_folder_becomes_frames(tmp_path: Path) -> None:
+    """Съёмка только в RAW: кадры из RAW, превью для страницы — JPEG."""
+    shoot_dir = tmp_path / "shoot"
+    shoot_dir.mkdir()
+    for camera in ("Canon__Canon_EOS_R10", "Sony__ILCE-7M3"):
+        src = next(RAW_DIR.glob(camera + "*"))
+        (shoot_dir / src.name).symlink_to(src)
+    with Catalog(tmp_path / "lib.db") as catalog:
+        shoot, report = ingest_directory(catalog, shoot_dir, "s")
+        assert report.added == 2 and report.failed == []
+        rows = catalog.shoot_photos(shoot.id)
+    assert {rec.format for _, rec in rows} == {ImageFormat.RAW}
+    sizes = set()
+    for loc, rec in rows:
+        preview = render_preview(shoot_dir / loc.rel_path, rec.orientation, 320)
+        assert max(preview.size) == 320
+        sizes.add(rec.size.long_side)
+    assert sizes == {6000, 3012}  # R10 — по превью, A7 III — проявка в половину
+
+
+def test_heic_upload_and_original_rendition(tmp_path: Path) -> None:
+    from tests.server_env import H, server
+    from tests.test_server_upload import SHARPNESS_ONLY, declare, file, h, put
+
+    path = tmp_path / "x.heic"
+    Image.fromarray(real_rgb("astronaut")).save(path, format="HEIF", exif=exif_bytes(1))
+    data = path.read_bytes()
+    with server(tmp_path, lambda: SHARPNESS_ONLY) as (_, client):
+        batch = declare(client, [file("DCIM/IMG_0001.HEIC", data)], name="s")
+        assert put(client, data).status_code == 200
+        done = client.post(f"/api/v1/batches/{batch['id']}/commit", headers=H).json()["batch"]
+        assert done["imported"] == 1 and done["failed"] == []
+        original = client.get(f"/api/v1/photos/{h(data)}/original")
+        assert original.headers["content-type"] == "image/jpeg"
+        assert Image.open(io.BytesIO(original.content)).size == (512, 512)
+        preview = client.get(f"/api/v1/photos/{h(data)}/preview", params={"max": 320})
+        assert preview.status_code == 200

@@ -248,8 +248,14 @@ def test_cancel_keeps_finished_and_resumes(shoot_env: tuple[Catalog, Shoot], wor
         assert stored == 1  # в главном процессе — ровно один кадр
     status = catalog._conn.execute("SELECT status FROM runs ORDER BY id DESC LIMIT 1").fetchone()[0]
     assert status == "interrupted"
-    again = Runner(catalog, pipeline, workers=workers).run(shoot)
+    seen: list[tuple[int, int]] = []
+    again = Runner(catalog, pipeline, workers=workers).run(
+        shoot, progress=lambda d, t: seen.append((d, t))
+    )
     assert (again.cached, again.computed, again.failed) == (stored, 3 - stored, 0)
+    # ход — по всей съёмке: посчитанное до остановки уже сделано, полоса не падает в ноль
+    if stored < 3:  # пулом могло успеться всё до остановки — тогда считать нечего
+        assert seen[0] == (stored + 1, 3) and seen[-1] == (3, 3)
     # уже поднятое событие останавливает до первой волны
     with pytest.raises(RunCancelled):
         Runner(catalog, pipeline, workers=0).run(shoot, force=True, cancel=cancel)

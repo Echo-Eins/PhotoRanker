@@ -12,14 +12,17 @@
 
 import functools
 import hashlib
+import os
 import sqlite3
+import threading
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from photoranker.domain.decisions import UNDECIDED, Choice, ColorLabel, Decision
 from photoranker.domain.edits import Edit, EditOp
@@ -363,6 +366,15 @@ def capture_sort_key(capture: CaptureInfo) -> float | None:
 
 
 @dataclass(frozen=True, slots=True)
+class ArtifactStatus:
+    """Статус результата без тела (сводки анализа)."""
+
+    status: Literal["ok", "error"]
+    error: str | None
+    created_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class Change:
     entity: Literal["photo", "group"]
     entity_id: str
@@ -395,6 +407,49 @@ class SchemaMismatchError(RuntimeError):
 
 class MigrationError(RuntimeError):
     pass
+
+
+class DecodedCache:
+    """Раскодированные результаты анализа по (каталог, кадр, роль, отпечаток) с меткой
+    `created_at` записи: пока запись та же, второй раз её не раскодируют. Манифест съёмки в
+    20 000 кадров во время анализа строится снова при каждой порции результатов — без кэша это
+    раскодирование всех тел каждый раз (≈ 10 с), с кэшем — только новых. Предел — по памяти
+    (раскодированное ≈ 1,5 размера в базе), давние вытесняются; записи только для чтения."""
+
+    def __init__(self, budget_bytes: int) -> None:
+        self.budget = budget_bytes
+        self.used = 0
+        self._items: OrderedDict[tuple[str, str, str, str], tuple[str, Any, int]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[str, str, str, str], created_at: str) -> Any | None:
+        with self._lock:
+            hit = self._items.get(key)
+            if hit is None or hit[0] != created_at:
+                return None
+            self._items.move_to_end(key)
+            return hit[1]
+
+    def put(self, key: tuple[str, str, str, str], created_at: str, value: Any, size: int) -> None:
+        if size > self.budget:
+            return
+        with self._lock:
+            old = self._items.pop(key, None)
+            if old is not None:
+                self.used -= old[2]
+            self._items[key] = (created_at, value, size)
+            self.used += size
+            while self.used > self.budget and self._items:
+                _, (_, _, freed) = self._items.popitem(last=False)
+                self.used -= freed
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+            self.used = 0
+
+
+DECODED = DecodedCache(int(os.environ.get("PHOTORANKER_DECODE_CACHE_MB", "256")) << 20)
 
 
 @functools.lru_cache(maxsize=100_000)
@@ -933,6 +988,69 @@ class Catalog:
             (shoot, role, fingerprint),
         ).fetchall()
         return {PhotoId(r["photo_id"]): self._artifact(r, payload=payload) for r in rows}
+
+    def shoot_statuses(
+        self, shoot: ShootId, roles: Sequence[tuple[str, str]]
+    ) -> dict[str, dict[PhotoId, ArtifactStatus]]:
+        """Статусы результатов нескольких ролей (роль, отпечаток) для кадров съёмки — одним
+        проходом и без тел: сводка анализа по тысячам кадров."""
+        out: dict[str, dict[PhotoId, ArtifactStatus]] = {role: {} for role, _ in roles}
+        if not roles:
+            return out
+        wanted = {(role, fp) for role, fp in roles}
+        marks = ",".join("?" * len(roles))
+        rows = self._conn.execute(
+            f"""
+            SELECT DISTINCT l.photo_id, a.role, a.fingerprint, a.status, a.error, a.created_at
+            FROM photo_locations AS l
+            JOIN artifacts AS a ON a.scope = 'photo:' || l.photo_id
+            WHERE l.shoot_id = ? AND a.role IN ({marks})
+            """,
+            (shoot, *(role for role, _ in roles)),
+        )
+        for r in rows:
+            if (r["role"], r["fingerprint"]) in wanted:
+                out[r["role"]][PhotoId(r["photo_id"])] = ArtifactStatus(
+                    r["status"], r["error"], r["created_at"]
+                )
+        return out
+
+    def shoot_results[T](
+        self, shoot: ShootId, role: str, fingerprint: str, tp: type[T]
+    ) -> dict[PhotoId, T]:
+        """Удачные результаты роли для кадров съёмки — раскодированными, через `DECODED`:
+        сначала метки записей (без тел), тела читаются и раскодируются только у новых."""
+        rows = self._conn.execute(
+            """
+            SELECT DISTINCT l.photo_id, a.created_at
+            FROM photo_locations AS l
+            JOIN artifacts AS a ON a.scope = 'photo:' || l.photo_id
+            WHERE l.shoot_id = ? AND a.role = ? AND a.fingerprint = ? AND a.status = 'ok'
+            """,
+            (shoot, role, fingerprint),
+        ).fetchall()
+        base = str(self.path)
+        out: dict[PhotoId, T] = {}
+        stale: list[str] = []
+        for r in rows:
+            hit = DECODED.get((base, r["photo_id"], role, fingerprint), r["created_at"])
+            if hit is None:
+                stale.append(r["photo_id"])
+            else:
+                out[PhotoId(r["photo_id"])] = hit
+        for chunk in _chunks(stale, 500):
+            marks = ",".join("?" * len(chunk))
+            for r in self._conn.execute(
+                "SELECT scope, body, arrays, created_at FROM artifacts"
+                f" WHERE role = ? AND fingerprint = ? AND status = 'ok' AND scope IN ({marks})",
+                (role, fingerprint, *(f"photo:{pid}" for pid in chunk)),
+            ):
+                pid = r["scope"].removeprefix("photo:")
+                value = decode(tp, Encoded(r["body"], r["arrays"]))
+                size = 3 * (len(r["body"] or "") + len(r["arrays"] or b"")) // 2 + 200
+                DECODED.put((base, pid, role, fingerprint), r["created_at"], value, size)
+                out[PhotoId(pid)] = value
+        return out
 
     @staticmethod
     def _artifact(row: sqlite3.Row, *, payload: bool = True) -> StoredArtifact:

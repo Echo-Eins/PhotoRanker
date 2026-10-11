@@ -84,6 +84,23 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
     }
 
 
+# стадии анализа по-человечески — для хода на карточке съёмки
+STAGE_TEXT = {
+    "embedding": "сходство кадров",
+    "semantic": "смысл кадров",
+    "detections": "люди и объекты",
+    "poses": "позы",
+    "faces": "лица",
+    "face_probes": "глаза",
+    "face_embeddings": "узнавание лиц",
+    "animals": "животные",
+    "sharpness_map": "карта резкости",
+    "subjects": "главный объект",
+    "focus": "фокус",
+    "exposure": "экспозиция",
+}
+
+
 def analyze(
     setup: Callable[[], AnalysisSetup],
     workers: int,
@@ -115,7 +132,13 @@ def analyze(
                 seen = photo_count(catalog, shoot_id)
                 try:
                     report = r.run(
-                        shoot, force=force, progress=ctx.progress, cancel=ctx.cancel_event
+                        shoot,
+                        force=force,
+                        progress=ctx.progress,
+                        cancel=ctx.cancel_event,
+                        on_wave=lambda k, n, roles: ctx.say(
+                            f"этап {k} из {n}: {', '.join(STAGE_TEXT.get(r, r) for r in roles)}"
+                        ),
                     )
                 except (ModelsUnavailableError, WorkerDiedError) as e:
                     raise RuntimeError(f"модели: {e}") from e

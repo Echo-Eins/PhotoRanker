@@ -424,12 +424,9 @@ class Library:
             items = self.items(shoot)
             with self._lock:
                 decisions = self._catalog.decisions(shoot.id)
-                done = {
-                    role: self._catalog.shoot_artifacts(
-                        shoot.id, role, self._fp[role], payload=False
-                    )
-                    for role in STATUS_ROLES
-                }
+                done = self._catalog.shoot_statuses(
+                    shoot.id, [(role, self._fp[role]) for role in STATUS_ROLES]
+                )
             times = [t for i in items if (t := i.record.capture.captured_at) is not None]
             camera_clock = partial(datetime.replace, tzinfo=None)  # пояс есть не у всех кадров
             out.append(

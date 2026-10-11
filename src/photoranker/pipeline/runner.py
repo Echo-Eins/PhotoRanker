@@ -263,9 +263,11 @@ class Runner:
         retry_failed: bool = False,
         progress: Progress | None = None,
         cancel: threading.Event | None = None,
+        on_wave: Callable[[int, int, list[str]], None] | None = None,
     ) -> RunReport:
         """cancel — событие остановки: проверяется после каждого кадра; тогда run
-        поднимает RunCancelled, а запуск в каталоге отмечается прерванным."""
+        поднимает RunCancelled, а запуск в каталоге отмечается прерванным. on_wave(номер,
+        всего, роли) — перед каждой волной: что сейчас считается (для хода в интерфейсе)."""
         stages = self.pipeline.closure(roles) if roles else self.pipeline.order
         photo_stages = [s for s in stages if isinstance(s, PhotoStage)]
         shoot_stages = [s for s in stages if isinstance(s, ShootStage)]
@@ -284,11 +286,14 @@ class Runner:
         status: Literal["done", "failed", "interrupted"] = "failed"
         try:
             items = self.catalog.shoot_photos(shoot.id)
-            total = sum(
+            planned = sum(
                 len(t.roles)
                 for t in self._plan(shoot, items, photo_stages, None, force, retry_failed, None)
             )
-            done = [0]
+            # ход — по всей съёмке (кадры × роли), а не по оставшемуся: после перезапуска или
+            # догрузки кадров уже посчитанное — уже сделано, полоса не падает в ноль
+            total = max(planned, len({rec.id for _, rec in items}) * len(photo_stages))
+            done = [total - planned]
             stopping = [False]
 
             def tick(result: TaskResult) -> None:
@@ -301,10 +306,17 @@ class Runner:
                     stopping[0] = True
                     raise RunCancelled()
 
-            for wave in sorted(set(waves.values())):
+            order = sorted(set(waves.values()))
+            for k, wave in enumerate(order):
                 if cancel is not None and cancel.is_set():
                     raise RunCancelled()
                 emit = {name for name, w in waves.items() if w == wave}
+                if on_wave is not None:
+                    on_wave(
+                        k + 1,
+                        len(order),
+                        [s.provides.name for s in photo_stages if s.provides.name in emit],
+                    )
                 tasks = self._plan(shoot, items, photo_stages, report, force, retry_failed, emit)
                 self._execute_wave(tasks, report, tick)
             records = [rec for _, rec in items]

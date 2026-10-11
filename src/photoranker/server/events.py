@@ -8,6 +8,7 @@ asyncio. У каждого события — номер; переподключ
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import threading
@@ -51,6 +52,7 @@ class EventBus:
     _next: int = 1
     _subscribers: list[_Subscriber] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _closing: bool = False
 
     def publish(self, type: str, data: dict[str, Any], *, audience: str | None = None) -> Event:
         """Из любого потока."""
@@ -63,6 +65,17 @@ class EventBus:
             if not sub.closed and (audience is None or audience == sub.device_id):
                 sub.loop.call_soon_threadsafe(sub.queue.put_nowait, event)
         return event
+
+    def close(self) -> None:
+        """Сервер останавливается: все потоки событий завершаются (иначе слушатель ждал бы
+        вечно — поток SSE сам не кончается), новые сразу закрываются."""
+        with self._lock:
+            self._closing = True
+            subscribers = list(self._subscribers)
+        for sub in subscribers:
+            sub.closed = True
+            with contextlib.suppress(RuntimeError):  # цикл уже закрыт
+                sub.loop.call_soon_threadsafe(sub.queue.put_nowait, None)
 
     def disconnect(self, device_id: str) -> None:
         """Устройство отозвано — его потоки событий закрываются."""
@@ -80,6 +93,8 @@ class EventBus:
     async def stream(self, last_id: int | None, device_id: str | None) -> AsyncIterator[str]:
         """Поток SSE: пропущенное с last_id (или reset), затем новое и пульс каждые 15 с."""
         sub = _Subscriber(asyncio.get_running_loop(), asyncio.Queue(), device_id)
+        if self._closing:
+            return
         with self._lock:
             reset, missed = False, []
             if last_id is not None:

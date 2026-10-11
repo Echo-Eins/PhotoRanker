@@ -18,6 +18,8 @@ from photoranker.server.discovery import Discovery
 from photoranker.server.services import start
 
 log = logging.getLogger(__name__)
+# остановка: запросам — столько секунд дописаться, потом соединения закрываются
+GRACE_S = 5
 
 
 class _Server(uvicorn.Server):
@@ -44,7 +46,12 @@ def serve(config: ServerConfig) -> None:
     servers = [
         _Server(
             uvicorn.Config(
-                app, host=config.host, port=config.port, log_level="warning", lifespan="off"
+                app,
+                host=config.host,
+                port=config.port,
+                log_level="warning",
+                lifespan="off",
+                timeout_graceful_shutdown=GRACE_S,
             )
         )
     ]
@@ -62,6 +69,7 @@ def serve(config: ServerConfig) -> None:
                     ssl_keyfile=str(cert.key),
                     log_level="warning",
                     lifespan="off",
+                    timeout_graceful_shutdown=GRACE_S,
                 )
             )
         )
@@ -72,6 +80,9 @@ def serve(config: ServerConfig) -> None:
         loop = asyncio.get_running_loop()
 
         def stop() -> None:
+            # потоки событий (SSE) не кончаются сами: без закрытия слушатель ждал бы их вечно,
+            # и остановка не дошла бы до заданий
+            services.events.close()
             for s in servers:
                 s.should_exit = True
 

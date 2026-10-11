@@ -273,12 +273,7 @@ def _load[T](
 ) -> dict[PhotoId, T]:
     if not display.has(role):
         return {}
-    arts = catalog.shoot_artifacts(shoot.id, role, display.fingerprint(role))
-    return {
-        pid: decode(tp, a.payload)
-        for pid, a in arts.items()
-        if a.status == "ok" and a.payload is not None
-    }
+    return catalog.shoot_results(shoot.id, role, display.fingerprint(role), tp)
 
 
 def _shoot_artifact[T](
@@ -336,10 +331,9 @@ def build(
     faces = _load(catalog, shoot, display, "faces", Faces)
     exposure = _load(catalog, shoot, display, "exposure", ExposureReport)
     photo_roles = [s.provides.name for s in display.order if isinstance(s, PhotoStage)]
-    statuses = {
-        role: catalog.shoot_artifacts(shoot.id, role, display.fingerprint(role), payload=False)
-        for role in photo_roles
-    }
+    statuses = catalog.shoot_statuses(
+        shoot.id, [(role, display.fingerprint(role)) for role in photo_roles]
+    )
     ranking = _shoot_artifact(catalog, shoot, display, "ranking", ShootRanking)
     voted = system_votes(ranking, subjects)
     no_ranking = (

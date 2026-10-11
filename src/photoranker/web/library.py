@@ -492,6 +492,7 @@ class Library:
                 "name": shoot.name,
                 "kind": shoot.kind.value,
                 "root": str(shoot.root),
+                "revision": shoot.revision,
             },
             "photos": photos,
             "series": None if series is None else {"count": series[0]},
@@ -518,7 +519,20 @@ class Library:
                 " WHERE shoot_id = ? AND role = 'primary' GROUP BY photo_id",
                 (shoot.id,),
             )
-        return {PhotoId(r["photo_id"]): r["path"] for r in rows}
+        names: dict[PhotoId, str] = {}
+        taken: set[str] = set()
+        # пути с разных устройств совпадают («DCIM/100/IMG_0001.JPG» у двух телефонов), а
+        # страница различает кадры по пути — повтор получает « (2)», как при экспорте
+        for r in sorted(rows, key=lambda r: (r["path"], r["photo_id"])):
+            name = r["path"]
+            stem, dot, suffix = name.rpartition(".")
+            n = 2
+            while name in taken:
+                name = f"{stem} ({n}).{suffix}" if dot else f"{r['path']} ({n})"
+                n += 1
+            taken.add(name)
+            names[PhotoId(r["photo_id"])] = name
+        return names
 
     @staticmethod
     def _base(item: Item, name: str | None = None) -> dict[str, Any]:

@@ -133,6 +133,50 @@ export const jobs = (() => {
   };
 })();
 
+// ---- события сервера (SSE) ----
+// Задания, ревизии съёмок, отзыв устройства — сразу, без опроса. Поток рвётся (сервер
+// перезапустили, ноутбук уснул) — EventSource переподключается сам, с Last-Event-ID; опрос
+// заданий остаётся страховкой.
+export const events = (() => {
+  const listeners = new Map();
+  let source = null;
+  function emit(type, data) {
+    for (const fn of listeners.get(type) ?? []) {
+      try { fn(data); } catch (e) { console.warn(e); }
+    }
+  }
+  return {
+    start() {
+      if (source || typeof EventSource === 'undefined') return;
+      source = new EventSource('/api/v1/events');
+      for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset']) {
+        source.addEventListener(type, (e) => {
+          let data = null;
+          try { data = JSON.parse(e.data); } catch { data = null; }
+          emit(type, data);
+        });
+      }
+    },
+    on(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+      return () => listeners.get(type).delete(fn);
+    },
+  };
+})();
+
+// задание изменилось — список заданий сразу (не дожидаясь опроса); пропущено много — тоже
+let jobsSoon = null;
+const pollJobsSoon = () => {
+  if (jobsSoon) return;
+  jobsSoon = setTimeout(() => { jobsSoon = null; jobs.poll(); }, 200);
+};
+events.on('job', pollJobsSoon);
+events.on('reset', pollJobsSoon);
+events.on('device', (d) => {
+  if (d?.revoked) location.href = '/pair';  // это устройство отозвали на сервере
+});
+
 jobs.onFinished((j) => {
   if (j.state === 'failed') return toast(`${j.title}: ошибка\n${j.error ?? ''}`, 'error', 12000);
   if (j.state === 'cancelled') return toast(`${j.title}: остановлено${j.kind === 'analyze' ? ', посчитанное сохранено' : ''}`, 'warn');

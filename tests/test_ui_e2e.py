@@ -3,6 +3,7 @@
 лиц пропускается (модели GPU — поддельные: тест не зависит от видеокарты)."""
 
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -186,3 +187,62 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     }
     assert (export / "astro_1.jpg").read_bytes() == (shoot_dir / "astro_1.jpg").read_bytes()
     assert sorted(p.name for p in export.iterdir()) == ["astro_1.jpg"]
+
+
+SERVER_SCRIPT = Path(__file__).parent / "web" / "e2e_server.mjs"
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_server_page_end_to_end(tmp_path: Path) -> None:
+    """Страница «Сервер»: состояние, код сопряжения с QR, устройство входит кодом, его
+    отзывают диалогом — и токен сразу перестаёт работать."""
+    port, debug_port = free_port(), free_port()
+    services = start(
+        ServerConfig(data=DataDir(tmp_path / "data"), port=port, workers=0, network=True),
+        previews_dir=tmp_path / "previews",
+    )
+    app = create_app(services, local_hosts=[f"127.0.0.1:{port}"])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    assert CHROME is not None and NODE is not None
+    chrome = subprocess.Popen(
+        [
+            CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+            f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
+            "--no-default-browser-check", "--disable-gpu", "about:blank",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    shot = os.environ.get("PHOTORANKER_E2E_SHOT", "")
+    try:
+        wait_http(f"http://127.0.0.1:{port}/")
+        wait_http(f"http://127.0.0.1:{debug_port}/json/version")
+        run = subprocess.run(
+            [
+                NODE,
+                str(SERVER_SCRIPT),
+                str(debug_port),
+                f"http://127.0.0.1:{port}/",
+                shot,
+                shot.replace(".png", "-pair.png") if shot else "",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        assert run.returncode == 0, run.stdout + run.stderr
+        report = json.loads(run.stdout.strip().splitlines()[-1])
+    finally:
+        chrome.terminate()
+        chrome.wait(timeout=15)
+        server.should_exit = True
+        thread.join(timeout=15)
+        services.close()
+    assert report["errors"] == [], report
+    assert report["statusHasDisk"] and report["qr"] and len(report["code"]) == 6
+    assert report["left"].startswith(("5:00", "4:5"))
+    assert report["listed"] == ["Ноутбук Ани"] and report["deviceName"] == "Ноутбук Ани"
+    assert report["revokedStatus"] == 401

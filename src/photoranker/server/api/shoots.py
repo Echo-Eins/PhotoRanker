@@ -11,6 +11,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from photoranker.domain.decisions import MAX_RATING
+from photoranker.domain.photo import ShootId
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
@@ -125,11 +126,10 @@ def decisions(shoot_id: str, body: DecisionsIn, request: Request) -> dict[str, A
     """Решения пачкой. Поле, которого нет в элементе, не меняется; choice: null — снять
     выбор, color: null — снять метку."""
     items = [i.model_dump(include=i.model_fields_set | {"photo_id"}) for i in body.items]
-    return {
-        "items": services(request).library.set_decisions(
-            shoot_id, items, device_id=principal(request).device_id
-        )
-    }
+    s = services(request)
+    written = s.library.set_decisions(shoot_id, items, device_id=principal(request).device_id)
+    # ревизия после записи: страница по ней узнаёт своё же событие revision и не перечитывает
+    return {"items": written, "revision": s.db.catalog().revision(ShootId(shoot_id))}
 
 
 @router.post("/shoots/{shoot_id}/analyze")

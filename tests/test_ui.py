@@ -150,9 +150,14 @@ def test_decisions_need_header_and_known_photos(env: Env) -> None:
         env.client.get("/api/v1/shoots", headers={"host": "evil.example:8766"}).status_code == 403
     )
     r = env.client.put(url, json=body, headers=H)
-    assert r.json() == {
-        "items": [{"photo_id": first, "choice": "keep", "rating": 3, "color": None, "flag": "pick"}]
-    }
+    assert r.json()["items"] == [
+        {"photo_id": first, "choice": "keep", "rating": 3, "color": None, "flag": "pick"}
+    ]
+    revision = r.json()["revision"]  # страница узнаёт по ней своё же событие revision
+    assert (
+        revision
+        == env.client.get(f"/api/v1/shoots/{env.shoot_id}/photos").json()["shoot"]["revision"]
+    )
     # только выбор — звёзды остаются; метка ставится и снимается
     env.client.put(url, json={"items": [{"photo_id": first, "choice": "reject"}]}, headers=H)
     env.client.put(url, json={"items": [{"photo_id": first, "color": "red"}]}, headers=H)

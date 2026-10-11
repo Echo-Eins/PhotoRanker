@@ -4,7 +4,7 @@ import {
   GRADE_LIMITS, History, arrange, decide, findingText, formatNumber, formatTime, gridLayout, keyAction,
   levelName, moveFocus, pickCandidates, plural, rangeSelect, visibleRows,
 } from './core.js';
-import { escapeHtml, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 
 // ---- состояние съёмки ----
 
@@ -54,6 +54,7 @@ export class ShootState {
   async reload() {
     const data = await api.photos(this.id);
     this.shoot = data.shoot;
+    this.revision = Math.max(this.revision ?? 0, data.shoot.revision ?? 0);
     this.thresholds = data.thresholds;
     this.hasSeries = data.series !== null && data.series !== undefined;
     this.ranking = data.ranking ?? null;
@@ -64,6 +65,12 @@ export class ShootState {
     this.loaded = true;
     this._details.clear();
     this.invalidate();
+  }
+
+  /** Путь кадра по пути или по photo_id (ссылки манифеста ведут по id). */
+  resolve(key) {
+    if (this.byPath.has(key)) return key;
+    return this.photos.find((p) => p.id === key)?.path ?? key;
   }
 
   invalidate() {
@@ -147,9 +154,10 @@ export class ShootState {
     };
     apply(items, choices);
     try {
-      await api.decide(this.id, items.filter((it) => this.byPath.has(it.path)).map((it) => ({
+      const r = await api.decide(this.id, items.filter((it) => this.byPath.has(it.path)).map((it) => ({
         photo_id: this.byPath.get(it.path).id, choice: choices.get(it.path), rating: it.rating,
       })));
+      this.revision = Math.max(this.revision ?? 0, r.revision ?? 0);
     } catch (e) {
       if (revert) apply(revert);
       reportError(e);
@@ -268,6 +276,17 @@ export class ShootView {
     this.unJobs = jobs.onFinished((j) => {
       if (j.shoot_id === this.st.id && j.kind === 'analyze') this.st.reload().catch(reportError);
     });
+    // кадры, решения и результаты с других устройств — по событию ревизии (не чаще раза в 2 с)
+    let pending = null;
+    this.unEvents = events.on('revision', (data) => {
+      if (data.shoot_id !== this.st.id || pending || data.revision <= (this.st.revision ?? 0)) return;
+      // идёт анализ этой съёмки — перечитывает редкий опрос ниже, а не каждая порция
+      if (jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && j.state === 'running')) return;
+      pending = setTimeout(() => {
+        pending = null;
+        this.st.reload().catch(() => {});
+      }, 2000);
+    });
     this.poll = setInterval(() => {
       if (jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && j.state === 'running')) {
         this.st.reload().catch(() => {});
@@ -282,6 +301,7 @@ export class ShootView {
     sessionStorage.setItem(`scroll:${this.st.id}`, String(this.scroll.scrollTop));
     this.unsubscribe();
     this.unJobs();
+    this.unEvents();
     clearInterval(this.poll);
     this.resizer.disconnect();
   }

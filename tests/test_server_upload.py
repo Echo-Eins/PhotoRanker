@@ -557,8 +557,14 @@ def test_export_of_uploaded_shoot_uses_client_names(
     wait_jobs(services)
     photos = client.get(f"/api/v1/shoots/{batch['shoot_id']}/photos", params={"warm": False})
     shown = sorted(p["path"] for p in photos.json()["photos"])
+    # странице нужны разные имена: совпавшее со второго устройства — « (2)»
     assert shown == sorted(
-        ["DCIM/100/IMG_1.JPG", "../../etc/passwd.jpg", "D:\\Card\\IMG_3.JPG", "DCIM/100/IMG_1.JPG"]
+        [
+            "DCIM/100/IMG_1.JPG",
+            "../../etc/passwd.jpg",
+            "D:\\Card\\IMG_3.JPG",
+            "DCIM/100/IMG_1 (2).JPG",
+        ]
     )
     items = [{"photo_id": h(d), "choice": "keep"} for d in (one, two, three, other)]
     client.put(f"/api/v1/shoots/{batch['shoot_id']}/decisions", json={"items": items}, headers=H)

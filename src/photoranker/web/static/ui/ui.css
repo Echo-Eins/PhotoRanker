@@ -433,3 +433,30 @@ table.why td { padding: 1px 6px 1px 0; }
 table.why td.num { text-align: right; font-variant-numeric: tabular-nums; width: 52px; }
 table.why td.plus { color: var(--pick); }
 table.why td.minus { color: var(--reject); }
+
+/* ---- сервер: состояние, сопряжение, устройства ---- */
+a.icon-btn { display: inline-flex; align-items: center; justify-content: center; text-decoration: none; color: var(--text); }
+.server-page { max-width: 980px; margin: 0 auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+.server-page .srv-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 18px; }
+.server-page h2 { margin: 0 0 10px; font-size: 16px; }
+.server-page h3 { margin: 14px 0 6px; font-size: 14px; color: var(--muted); }
+.server-page p { margin: 8px 0; }
+.server-page .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; }
+.server-page .facts dt { color: var(--muted); }
+.server-page .facts dd { margin: 0; overflow-wrap: anywhere; }
+.server-page .warn { color: var(--warn); }
+.server-page .errors { margin: 0; padding-left: 18px; color: var(--muted); }
+.server-page .fp { font-size: 12px; overflow-wrap: anywhere; }
+.pairing { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; }
+.pairing .qr { background: #fff; padding: 10px; border-radius: var(--radius); line-height: 0; }
+.pairing .qr svg { width: 220px; height: 220px; }
+.pairing .code { font: 600 44px/1.1 ui-monospace, "SFMono-Regular", Menlo, monospace; letter-spacing: .08em; }
+table.devices { width: 100%; border-collapse: collapse; }
+table.devices th, table.devices td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
+table.devices th { color: var(--muted); font-weight: 500; }
+table.devices tr.revoked td { color: var(--faint); }
+@media (max-width: 640px) {
+  .server-page .facts { grid-template-columns: 1fr; }
+  .server-page .facts dt { margin-top: 6px; }
+  table.devices th:nth-child(3), table.devices td:nth-child(3) { display: none; }
+}

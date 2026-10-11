@@ -56,6 +56,13 @@ export const api = {
   exportListUrl: (shoot, which, minRating) =>
     `/api/v1/shoots/${enc(shoot)}/export.txt?which=${enc(which)}&min_rating=${minRating}`,
   jobs: () => request('GET', '/api/v1/jobs'),
+  server: () => request('GET', '/api/v1/server'),
+  status: () => request('GET', '/api/v1/status'),
+  devices: () => request('GET', '/api/v1/devices'),
+  me: () => request('GET', '/api/v1/devices/me'),
+  revokeDevice: (id) => request('DELETE', `/api/v1/devices/${enc(id)}`),
+  newPairing: () => request('POST', '/api/v1/pairings'),
+  collectGarbage: () => request('POST', '/api/v1/gc'),
   cancelJob: (id) => request('POST', `/api/v1/jobs/${id}/cancel`),
   previewUrl: (photoId, max) => `/api/v1/photos/${photoId}/preview?max=${max}`,
   originalUrl: (photoId) => `/api/v1/photos/${photoId}/original`,

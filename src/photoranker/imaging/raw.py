@@ -20,7 +20,7 @@ LibRaw разбирают чужие байты в C++ — вызывать эт
 
 import io
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,7 +29,7 @@ import numpy as np
 
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import ImageFormat, Orientation
-from photoranker.imaging.exif import ImageHeader, capture
+from photoranker.imaging.exif import ImageHeader, capture, gps_point
 
 PREVIEW_MIN_SIDE = 3000
 PREVIEW_MIN_FRACTION = 0.5
@@ -62,6 +62,15 @@ _SUB = {
     0xA405: "Exif.Photo.FocalLengthIn35mmFilm",
     0xA431: "Exif.Photo.BodySerialNumber",
     0xA434: "Exif.Photo.LensModel",
+}
+_GPS = {
+    1: "Exif.GPSInfo.GPSLatitudeRef",
+    2: "Exif.GPSInfo.GPSLatitude",
+    3: "Exif.GPSInfo.GPSLongitudeRef",
+    4: "Exif.GPSInfo.GPSLongitude",
+    5: "Exif.GPSInfo.GPSAltitudeRef",
+    6: "Exif.GPSInfo.GPSAltitude",
+    17: "Exif.GPSInfo.GPSImgDirection",
 }
 # объектив, если камера не записала LensModel: таблицы производителей в makernote.
 # Sony2.LensID не берётся: у автофокусных FE он даёт «Manual lens».
@@ -128,6 +137,8 @@ def _value(datum: Any) -> Any:
 
     t = datum.typeId()
     if t in (exiv2.TypeId.unsignedRational, exiv2.TypeId.signedRational):
+        if datum.count() > 1:  # координаты: градусы, минуты, секунды
+            return tuple(datum.toRational(i) for i in range(datum.count()))
         num, den = datum.toRational(0)
         return (num, den) if den else None
     if t in (
@@ -185,7 +196,10 @@ def read_raw_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
     if not isinstance(orientation, int) or orientation not in range(1, 9):
         orientation = _FLIP.get(flip, 1)
     return ImageHeader(
-        ImageFormat.RAW, plan.size, Orientation(orientation), capture(ifd0, sub, mtime)
+        ImageFormat.RAW,
+        plan.size,
+        Orientation(orientation),
+        replace(capture(ifd0, sub, mtime), gps=gps_point(_tags(exif, _GPS))),
     )
 
 

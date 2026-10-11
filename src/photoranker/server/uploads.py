@@ -35,7 +35,7 @@ from photoranker.domain.photo import (
     TimeSource,
 )
 from photoranker.imaging import MAX_PIXELS
-from photoranker.imaging.exif import ImageHeader
+from photoranker.imaging.exif import HEADER_VERSION, ImageHeader
 from photoranker.imaging.inspect import TooManyPixels, inspect
 from photoranker.pipeline.sandbox import Sandbox, SandboxError
 from photoranker.server.db import Database
@@ -317,6 +317,7 @@ class Uploads:
         rel = self.store.rel(object_id)
         path = self.store.path(object_id)
         placed: list[tuple[PhotoRecord, PhotoLocation]] = []
+        reused: list[tuple[PhotoRecord, PhotoLocation]] = []  # запись из каталога
         header: ImageHeader | None = None
         error: str | None = None
         for row in rows:
@@ -326,6 +327,7 @@ class Uploads:
             ):
                 continue
             record = catalog.photo(photo)
+            target = reused if record is not None else placed
             if record is None:
                 if header is None and error is None:
                     header, error = self._header(path)
@@ -346,14 +348,15 @@ class Uploads:
                     capture,
                 )
             stat = path.stat()
-            placed.append(
-                (record, PhotoLocation(shoot, rel, photo, stat.st_size, stat.st_mtime_ns))
-            )
+            loc = PhotoLocation(shoot, rel, photo, stat.st_size, stat.st_mtime_ns)
+            target.append((record, loc))
         if placed:
-            catalog.put_photos(placed)
+            catalog.put_photos(placed, header_version=HEADER_VERSION)
+        if reused:
+            catalog.put_photos(reused)
         with catalog.transaction() as conn:
             conn.execute("UPDATE objects SET error = ? WHERE id = ?", (error, object_id))
-        return {loc.shoot for _, loc in placed}
+        return {loc.shoot for _, loc in placed + reused}
 
     def _header(self, path: Path) -> tuple[ImageHeader | None, str | None]:
         """Заголовок и проверочное декодирование — в песочнице (photoranker.imaging.inspect)."""

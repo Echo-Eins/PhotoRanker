@@ -4,10 +4,13 @@
 
 import hashlib
 from collections.abc import Callable
+from dataclasses import replace
 
-from photoranker.domain.photo import PhotoId, ShootId
+from photoranker.domain.photo import CaptureInfo, PhotoId, ShootId
 from photoranker.domain.subjects import SubjectCategory, Subjects
+from photoranker.imaging.exif import HEADER_VERSION, read_header
 from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.sandbox import Sandbox
 from photoranker.server.groups import GroupKind, Planned, sync, sync_series
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import Encoded, decode
@@ -36,11 +39,53 @@ def refresh_shoot(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
     return changed
 
 
+def refresh_headers(
+    catalog: Catalog, sandbox: Sandbox, *, cancelled: Callable[[], bool] = lambda: False
+) -> int:
+    """Перечитать заголовки кадров, прочитанных прежней версией (GPS появился в Ф2), — в
+    песочнице: файлы загрузок чужие, а RAW читают exiv2 и LibRaw. Время съёмки без EXIF
+    (взятое когда-то из времени файла) не теряется."""
+    stale = catalog.stale_headers(HEADER_VERSION)
+    shoots = {s.id: s for s in catalog.shoots()}
+    done: list[tuple[PhotoId, CaptureInfo]] = []
+    for loc in stale:
+        if cancelled():
+            break
+        shoot = shoots.get(loc.shoot)
+        record = catalog.photo(loc.photo)
+        if shoot is None or record is None:
+            continue
+        path = shoot.root / loc.rel_path
+        try:
+            header = sandbox.call(read_header, path)
+        except Exception:  # нет файла или он не читается — останется прежняя запись
+            continue
+        fresh = header.capture
+        if fresh.captured_at is None:
+            fresh = replace(
+                fresh,
+                captured_at=record.capture.captured_at,
+                time_source=record.capture.time_source,
+            )
+        done.append((loc.photo, fresh))
+        if len(done) >= 256:
+            catalog.update_captures(done, HEADER_VERSION)
+            done.clear()
+    catalog.update_captures(done, HEADER_VERSION)
+    return len(stale)
+
+
 def refresh_library(
-    catalog: Catalog, display: Pipeline, *, cancelled: Callable[[], bool] = lambda: False
+    catalog: Catalog,
+    display: Pipeline,
+    *,
+    sandbox: Sandbox | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> dict[str, bool]:
     """Группы библиотеки; результат — какой вид изменился."""
     out: dict[str, bool] = {}
+    if sandbox is not None:
+        out["headers"] = refresh_headers(catalog, sandbox, cancelled=cancelled) > 0
     if display.has("subjects") and not cancelled():
         out["animal"] = animals(catalog, display)
     return out

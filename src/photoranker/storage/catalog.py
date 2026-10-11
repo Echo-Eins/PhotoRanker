@@ -327,6 +327,11 @@ _MIGRATIONS: tuple[str, ...] = (
 
     ALTER TABLE photos ADD COLUMN header_version INTEGER NOT NULL DEFAULT 0;
     """,
+    # 7: GPS в данных съёмки (CaptureInfo.gps): у прежних записей его нет — null, а сами
+    # координаты появятся, когда заголовок перечитают (header_version)
+    """
+    UPDATE photos SET capture = json_set(capture, '$.gps', json('null'));
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -553,8 +558,15 @@ class Catalog:
 
     # --- фотографии и их расположение ------------------------------------------
 
-    def put_photos(self, items: Iterable[tuple[PhotoRecord, PhotoLocation]]) -> None:
-        """Добавить или обновить фотографии вместе с их расположением, одной транзакцией."""
+    def put_photos(
+        self,
+        items: Iterable[tuple[PhotoRecord, PhotoLocation]],
+        *,
+        header_version: int | None = None,
+    ) -> None:
+        """Добавить или обновить фотографии вместе с их расположением, одной транзакцией.
+        header_version — какой версией чтения заголовка получены записи (exif.HEADER_VERSION);
+        None — записи взяты из каталога, версия остаётся прежней."""
         touched: dict[ShootId, set[str]] = {}
         with self.transaction() as conn:
             for record, loc in items:
@@ -563,14 +575,15 @@ class Catalog:
                 conn.execute(
                     """
                     INSERT INTO photos (id, format, byte_size, stored_width, stored_height,
-                                        orientation, capture_sort, capture)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                                        orientation, capture_sort, capture, header_version)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, coalesce(?, 0))
                     ON CONFLICT (id) DO UPDATE SET
                         format = excluded.format, byte_size = excluded.byte_size,
                         stored_width = excluded.stored_width,
                         stored_height = excluded.stored_height,
                         orientation = excluded.orientation,
-                        capture_sort = excluded.capture_sort, capture = excluded.capture
+                        capture_sort = excluded.capture_sort, capture = excluded.capture,
+                        header_version = coalesce(?, photos.header_version)
                     """,
                     (
                         record.id,
@@ -581,6 +594,8 @@ class Catalog:
                         int(record.orientation),
                         capture_sort_key(record.capture),
                         encode(record.capture).body,
+                        header_version,
+                        header_version,
                     ),
                 )
                 conn.execute(
@@ -596,6 +611,45 @@ class Catalog:
                 touched.setdefault(loc.shoot, set()).add(record.id)
             for shoot, ids in touched.items():
                 self.mark_changes(conn, shoot, photos=ids)
+
+    def update_captures(self, items: Sequence[tuple[PhotoId, CaptureInfo]], version: int) -> None:
+        """Данные съёмки, перечитанные новой версией чтения заголовка; ревизии — у всех
+        съёмок, где есть эти кадры."""
+        with self.transaction() as conn:
+            for pid, capture in items:
+                conn.execute(
+                    "UPDATE photos SET capture = ?, capture_sort = ?, header_version = ?"
+                    " WHERE id = ?",
+                    (encode(capture).body, capture_sort_key(capture), version, pid),
+                )
+            shoots: dict[ShootId, set[str]] = {}
+            for pid, _ in items:
+                for (sid,) in conn.execute(
+                    "SELECT DISTINCT shoot_id FROM photo_locations WHERE photo_id = ?", (pid,)
+                ):
+                    shoots.setdefault(ShootId(sid), set()).add(pid)
+            for sid, ids in shoots.items():
+                self.mark_changes(conn, sid, photos=ids)
+
+    def stale_headers(self, version: int, shoot: ShootId | None = None) -> list[PhotoLocation]:
+        """Расположения кадров, заголовок которых прочитан версией младше version (по одному
+        на кадр; у папки — её файл, у загрузки — объект)."""
+        sql = (
+            "SELECT l.shoot_id, l.rel_path, l.photo_id, l.byte_size, l.mtime_ns"
+            " FROM photo_locations AS l JOIN photos AS p ON p.id = l.photo_id"
+            " WHERE p.header_version < ?"
+        )
+        params: list[object] = [version]
+        if shoot is not None:
+            sql += " AND l.shoot_id = ?"
+            params.append(shoot)
+        seen: set[str] = set()
+        out = []
+        for r in self._conn.execute(sql + " ORDER BY l.photo_id, l.shoot_id, l.rel_path", params):
+            if r["photo_id"] not in seen:
+                seen.add(r["photo_id"])
+                out.append(self._location(r))
+        return out
 
     def remove_locations(self, shoot: ShootId, rel_paths: Sequence[str]) -> None:
         """Убрать файлы из съёмки. Кадр, у которого в съёмке не осталось ни одного файла,

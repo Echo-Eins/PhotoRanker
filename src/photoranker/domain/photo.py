@@ -66,6 +66,20 @@ class CameraId:
 
 
 @dataclass(frozen=True, slots=True)
+class GeoPoint:
+    """Где снято: GPS из EXIF (WGS 84)."""
+
+    lat: float  # широта, градусы, север +
+    lon: float  # долгота, градусы, восток +
+    altitude_m: float | None = None  # над уровнем моря
+    direction_deg: float | None = None  # куда смотрела камера (GPSImgDirection), 0 — север
+
+    def __post_init__(self) -> None:
+        if not (-90.0 <= self.lat <= 90.0 and -180.0 <= self.lon <= 180.0):
+            raise ValueError(f"координаты вне диапазона: {self.lat}, {self.lon}")
+
+
+@dataclass(frozen=True, slots=True)
 class CaptureInfo:
     """Данные съёмки из EXIF. Всё необязательно: у PNG и пересланных фото EXIF часто нет."""
 
@@ -79,6 +93,7 @@ class CaptureInfo:
     focal_length_mm: float | None = None
     focal_length_35mm_mm: float | None = None
     flash_fired: bool | None = None
+    gps: GeoPoint | None = None
 
 
 @dataclass(frozen=True, slots=True)

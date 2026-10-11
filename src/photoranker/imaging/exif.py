@@ -3,7 +3,7 @@
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -11,7 +11,14 @@ from typing import Any
 from PIL import ExifTags, Image
 
 from photoranker.domain.geometry import Size
-from photoranker.domain.photo import CameraId, CaptureInfo, ImageFormat, Orientation, TimeSource
+from photoranker.domain.photo import (
+    CameraId,
+    CaptureInfo,
+    GeoPoint,
+    ImageFormat,
+    Orientation,
+    TimeSource,
+)
 from photoranker.imaging.sniff import RAW_KINDS, kind_of
 
 _FORMATS = {
@@ -58,6 +65,11 @@ _TIME_SOURCES = (
 _OFFSET_RE = re.compile(r"^([+-])(\d{2}):?(\d{2})$")
 
 
+# Версия чтения заголовка: растёт, когда читается больше (2 — GPS). Кадры, прочитанные
+# прежней версией, перечитываются (импорт, пересчёт групп) без хэширования заново.
+HEADER_VERSION = 2
+
+
 class UnsupportedImageError(ValueError):
     pass
 
@@ -89,7 +101,9 @@ def read_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
         exif = img.getexif()
         ifd0: dict[int, Any] = dict(exif)
         sub: dict[int, Any] = dict(exif.get_ifd(ExifTags.IFD.Exif)) if exif else {}
-    return ImageHeader(fmt, stored, _orientation(ifd0.get(_ORIENTATION)), capture(ifd0, sub, mtime))
+        gps_ifd: dict[int, Any] = dict(exif.get_ifd(ExifTags.IFD.GPSInfo)) if exif else {}
+    info = replace(capture(ifd0, sub, mtime), gps=gps_point(gps_ifd))
+    return ImageHeader(fmt, stored, _orientation(ifd0.get(_ORIENTATION)), info)
 
 
 def capture(
@@ -181,3 +195,56 @@ def _parse_datetime(value: str | None, subsec: str | None, offset: str | None) -
         if delta <= timedelta(hours=14):
             dt = dt.replace(tzinfo=timezone(sign * delta))
     return dt
+
+
+# GPS IFD
+_GPS_LAT_REF, _GPS_LAT, _GPS_LON_REF, _GPS_LON = 1, 2, 3, 4
+_GPS_ALT_REF, _GPS_ALT, _GPS_DIR = 5, 6, 17
+
+
+def _dms(value: Any) -> float | None:
+    """Градусы, минуты, секунды (три рациональных) → градусы."""
+    if not isinstance(value, (tuple, list)) or not value:
+        return None
+    parts = [_rational(v) for v in value]
+    if any(p is None for p in parts):
+        return None
+    deg = parts[0] or 0.0
+    minutes = parts[1] if len(parts) > 1 and parts[1] is not None else 0.0
+    seconds = parts[2] if len(parts) > 2 and parts[2] is not None else 0.0
+    return deg + minutes / 60 + seconds / 3600
+
+
+def _rational(value: Any) -> float | None:
+    """Рациональное из EXIF (IFDRational, пара, число) — без отсечения нуля, в отличие от
+    _number: нулевые минуты и секунды координат — обычное дело."""
+    try:
+        if isinstance(value, (tuple, list)) and len(value) == 2:
+            result = value[0] / value[1]
+        else:
+            result = float(value)
+    except TypeError, ValueError, ZeroDivisionError:
+        return None
+    return result if math.isfinite(result) else None
+
+
+def gps_point(gps: Mapping[int, Any]) -> GeoPoint | None:
+    """Точка из GPS IFD (номера тегов, как у Pillow; значения — строки и рациональные).
+    Нулевая точка (0, 0) — не координаты, а пустые поля камеры без спутников."""
+    lat, lon = _dms(gps.get(_GPS_LAT)), _dms(gps.get(_GPS_LON))
+    if lat is None or lon is None:
+        return None
+    if _text(gps.get(_GPS_LAT_REF)) == "S":
+        lat = -lat
+    if _text(gps.get(_GPS_LON_REF)) == "W":
+        lon = -lon
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (abs(lat) < 1e-9 and abs(lon) < 1e-9):
+        return None
+    alt = _rational(gps.get(_GPS_ALT))
+    ref = gps.get(_GPS_ALT_REF)
+    if alt is not None and (ref == 1 or ref == b"\x01"):
+        alt = -alt
+    direction = _rational(gps.get(_GPS_DIR))
+    if direction is not None and not 0 <= direction <= 360:
+        direction = None
+    return GeoPoint(round(lat, 7), round(lon, 7), alt, direction)

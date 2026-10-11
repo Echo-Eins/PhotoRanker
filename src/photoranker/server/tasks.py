@@ -17,6 +17,7 @@ from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError
+from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server.groups import sync_series
 from photoranker.server.jobs import Handler, JobContext, JobKind
@@ -199,7 +200,7 @@ def gc(objects: ObjectStore) -> Handler:
     return run
 
 
-def regroup(display: Pipeline) -> Handler:
+def regroup(display: Pipeline, sandbox: Sandbox | None) -> Handler:
     """Пересчёт групп: съёмки (если задание её) или библиотеки."""
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
@@ -208,7 +209,8 @@ def regroup(display: Pipeline) -> Handler:
             changed = refresh_shoot(ctx.catalog, ShootId(ctx.job.shoot_id), display)
             return {"changed": changed}
         ctx.say("группы библиотеки")
-        return {"changed": refresh_library(ctx.catalog, display, cancelled=ctx.cancelled)}
+        out = refresh_library(ctx.catalog, display, sandbox=sandbox, cancelled=ctx.cancelled)
+        return {"changed": out}
 
     return run
 
@@ -221,6 +223,7 @@ def handlers(
     workers: int,
     memory_limit: int | None = None,
     task_timeout_s: float | None = None,
+    sandbox: Sandbox | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
@@ -229,5 +232,5 @@ def handlers(
         ),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
-        JobKind.GROUPS: regroup(library.display),
+        JobKind.GROUPS: regroup(library.display, sandbox),
     }

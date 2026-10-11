@@ -96,6 +96,7 @@ def start(
         max_chunk_bytes=config.max_chunk_bytes,
         min_free_bytes=config.min_free_bytes,
     )
+    sandbox = Sandbox(max_memory=config.sandbox_memory_bytes)
     analysis = setup or (lambda: _setup(config))
     runner = JobRunner(
         db,
@@ -106,12 +107,12 @@ def start(
             workers=config.workers,
             memory_limit=config.worker_memory_bytes,
             task_timeout_s=config.task_timeout_s,
+            sandbox=sandbox,
         ),
         notify,
     )
     watcher = RevisionWatcher(db, events)
     certificate = ensure_certificate(data.tls, config.name) if config.network else None
-    sandbox = Sandbox(max_memory=config.sandbox_memory_bytes)
 
     def analyze(shoot: ShootId, closing: bool) -> None:
         """Анализ загружаемой съёмки: идущий сам заметит новые кадры, пока пакет открыт;

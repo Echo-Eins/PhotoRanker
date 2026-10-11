@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from photoranker.domain.photo import PhotoId, PhotoLocation, PhotoRecord, Shoot
-from photoranker.imaging.exif import read_header
+from photoranker.imaging.exif import HEADER_VERSION, read_header
 from photoranker.imaging.sniff import RAW_SUFFIXES
 from photoranker.storage.catalog import Catalog
 
@@ -43,6 +43,7 @@ class IngestReport:
     unchanged: int = 0
     removed: int = 0
     raw_companions: int = 0  # RAW рядом с JPEG того же кадра: спутники, не кадры
+    reread: int = 0  # заголовки, перечитанные новой версией чтения (без хэширования)
     failed: list[tuple[str, str]] = field(default_factory=list)  # (путь, причина)
 
 
@@ -65,11 +66,13 @@ def scan(root: Path) -> Iterator[str]:
 
 
 def _read(
-    root: Path, shoot: Shoot, rel: str, stat: os.stat_result
+    root: Path, shoot: Shoot, rel: str, stat: os.stat_result, known: PhotoId | None = None
 ) -> tuple[PhotoRecord, PhotoLocation]:
+    """Заголовок и хэш файла; known — хэш уже известен (файл не менялся, перечитывается
+    только заголовок прежней версии чтения)."""
     path = root / rel
     header = read_header(path, mtime=stat.st_mtime)
-    photo_id = content_id(path)
+    photo_id = known or content_id(path)
     record = PhotoRecord(
         id=photo_id,
         format=header.format,
@@ -110,43 +113,45 @@ def _is_raw(rel: str) -> bool:
 
 
 def _read_safely(
-    root: Path, shoot: Shoot, rel: str, stat: os.stat_result
+    root: Path, shoot: Shoot, rel: str, stat: os.stat_result, known: PhotoId | None = None
 ) -> tuple[PhotoRecord, PhotoLocation] | str:
     try:
-        return _read(root, shoot, rel, stat)
+        return _read(root, shoot, rel, stat, known)
     except Exception as exc:  # битый файл не должен останавливать импорт
         return f"{type(exc).__name__}: {exc}"
 
 
 type _Result = tuple[PhotoRecord, PhotoLocation] | str
+type _Todo = tuple[str, os.stat_result, PhotoId | None]  # путь, stat, известный хэш
 
 
 def _read_raws(
-    root: Path, shoot: Shoot, items: list[tuple[str, os.stat_result]], workers: int
+    root: Path, shoot: Shoot, items: list[_Todo], workers: int
 ) -> Iterator[tuple[str, _Result]]:
     """Заголовки RAW — в пуле процессов. Пул сломался (процесс упал на файле) — оставшиеся
     файлы читаются по одному в песочнице: упавший и там — в failed, остальные — как обычно."""
     if not items:
         return
-    crashed: list[tuple[str, os.stat_result]] = []
+    crashed: list[_Todo] = []
     with ProcessPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
         futures = [
-            (rel, stat, pool.submit(_read_safely, root, shoot, rel, stat)) for rel, stat in items
+            (rel, stat, known, pool.submit(_read_safely, root, shoot, rel, stat, known))
+            for rel, stat, known in items
         ]
-        for rel, stat, fut in futures:
+        for rel, stat, known, fut in futures:
             try:
                 yield rel, fut.result()
             except BrokenProcessPool:
-                crashed.append((rel, stat))
+                crashed.append((rel, stat, known))
     if not crashed:
         return
     from photoranker.pipeline.sandbox import Sandbox, SandboxError
 
     sandbox = Sandbox(max_memory=None, timeout_s=300)
     try:
-        for rel, stat in crashed:
+        for rel, stat, known in crashed:
             try:
-                yield rel, sandbox.call(_read_safely, root, shoot, rel, stat)
+                yield rel, sandbox.call(_read_safely, root, shoot, rel, stat, known)
             except SandboxError as e:
                 yield rel, f"чтение RAW: {e}"
     finally:
@@ -179,22 +184,26 @@ def ingest_directory(
     known = {loc.rel_path: loc for loc in catalog.locations(shoot.id)}
     frames, companions = split_raw(list(scan(root)))
     report.raw_companions = len(companions)
+    stale = {loc.rel_path for loc in catalog.stale_headers(HEADER_VERSION, shoot.id)}
     seen: set[str] = set()
-    todo: list[tuple[str, os.stat_result]] = []
+    todo: list[_Todo] = []
     for rel in frames:
         seen.add(rel)
         stat = (root / rel).stat()
         loc = known.get(rel)
         if loc is not None and loc.byte_size == stat.st_size and loc.mtime_ns == stat.st_mtime_ns:
             report.unchanged += 1
+            if rel in stale:  # прочитан прежней версией: перечитать заголовок, хэш известен
+                todo.append((rel, stat, loc.photo))
+                report.reread += 1
         else:
-            todo.append((rel, stat))
+            todo.append((rel, stat, None))
     plain = [t for t in todo if not _is_raw(t[0])]
     raws = [t for t in todo if _is_raw(t[0])]
 
-    def read_one(item: tuple[str, os.stat_result]) -> tuple[str, _Result]:
-        rel, stat = item
-        return rel, _read_safely(root, shoot, rel, stat)
+    def read_one(item: _Todo) -> tuple[str, _Result]:
+        rel, stat, known_id = item
+        return rel, _read_safely(root, shoot, rel, stat, known_id)
 
     batch: list[tuple[PhotoRecord, PhotoLocation]] = []
     done = 0
@@ -205,9 +214,10 @@ def ingest_directory(
             report.failed.append((rel, result))
         else:
             batch.append(result)
-            report.added += 1
+            if rel not in stale or rel not in known:
+                report.added += 1
         if len(batch) >= 256:
-            catalog.put_photos(batch)
+            catalog.put_photos(batch, header_version=HEADER_VERSION)
             batch.clear()
         done += 1
         if progress is not None:
@@ -218,7 +228,7 @@ def ingest_directory(
             take(rel, result)
     for rel, result in _read_raws(root, shoot, raws, threads):
         take(rel, result)
-    catalog.put_photos(batch)
+    catalog.put_photos(batch, header_version=HEADER_VERSION)
 
     gone = sorted(set(known) - seen)
     if gone:

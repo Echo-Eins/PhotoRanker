@@ -547,7 +547,15 @@ def _photo(
             "f_number": _r(c.f_number, 1),
             "exposure_s": _r(c.exposure_time_s, 6),
             "iso": c.iso,
-            "gps": None,
+            "gps": None
+            if c.gps is None
+            else {
+                "lat": c.gps.lat,
+                "lon": c.gps.lon,
+                "source": "exif",
+                "altitude_m": _r(c.gps.altitude_m, 1),
+                "direction_deg": _r(c.gps.direction_deg, 1),
+            },
         },
         "analysis": dict(analysis),
         "decision": {

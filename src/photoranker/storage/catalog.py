@@ -479,6 +479,12 @@ class Catalog:
                     self._conn.execute("ROLLBACK")
                 raise
 
+    def vacuum(self) -> None:
+        """Переписать файл каталога без свободных страниц (стёртое не остаётся в файле) и
+        сбросить журнал WAL."""
+        self._conn.execute("VACUUM")
+        self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def backup(self, target: Path) -> Path:
         """Онлайн-копия каталога (sqlite3 backup): согласованная, даже если идёт запись."""
         target.parent.mkdir(parents=True, exist_ok=True)

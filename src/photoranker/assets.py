@@ -88,6 +88,21 @@ RTMPOSE_AP10K = Asset(
 )
 ANIMAL_ASSETS: tuple[Asset, ...] = (RTMPOSE_AP10K,)
 
+SFACE = Asset(
+    name="face_recognition_sface_2021dec.onnx",
+    url=(
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
+        "26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_recognition_sface/"
+        "face_recognition_sface_2021dec.onnx"
+    ),
+    sha256="0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+    license="Apache-2.0",
+    source="SFace (MobileFaceNet), OpenCV Zoo: эмбеддинги лиц для узнавания людей — только "
+    "при включённом узнавании; веса учены на CASIA-WebFace, VGGFace2, MS-Celeb-1M "
+    "(условия наборов — «для исследований», docs/F0.md, раздел г)",
+)
+PEOPLE_ASSETS: tuple[Asset, ...] = (SFACE,)
+
 # Модели процесса моделей (ONNX Runtime), собраны tools/export_onnx.py. YOLO26 — fp16 для
 # видеокарты и fp32 для процессора; DINOv2 — fp32 везде (на видеокарте fp32 не медленнее
 # прежнего fp16 torch: 11,6 мс против 12,9, docs/F0.md). Эмбеддер — базовый, а не малый
@@ -140,7 +155,7 @@ SEMANTIC_ASSETS: tuple[Asset, ...] = (
     ),
 )
 MODEL_ASSETS: tuple[Asset, ...] = (*DETECTION_ASSETS, *EMBED_ASSETS, *SEMANTIC_ASSETS)
-ALL_ASSETS: tuple[Asset, ...] = (*FACE_ASSETS, *ANIMAL_ASSETS, *MODEL_ASSETS)
+ALL_ASSETS: tuple[Asset, ...] = (*FACE_ASSETS, *ANIMAL_ASSETS, *PEOPLE_ASSETS, *MODEL_ASSETS)
 
 
 class AssetError(RuntimeError):

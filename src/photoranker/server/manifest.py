@@ -39,7 +39,7 @@ from photoranker.domain.photo import (
 )
 from photoranker.domain.ranking import PhotoVerdict, SeriesRanking, ShootRanking
 from photoranker.domain.sharpness import FocusReport
-from photoranker.domain.subjects import Faces, SubjectCategory, Subjects, TargetLevel
+from photoranker.domain.subjects import Face, Faces, SubjectCategory, Subjects, TargetLevel
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
 from photoranker.server.groups import Group, GroupKind, groups, library_groups_for
@@ -392,6 +392,7 @@ def build(
         selected = order
         shown_groups = all_groups
 
+    person_of = _persons(catalog, list(records))
     files = _client_files(catalog, shoot, requester, locations)
     errors: list[dict[str, Any]] = []
     analysis: dict[PhotoId, dict[str, Any]] = {}
@@ -427,6 +428,7 @@ def build(
             keywords.get(pid, ()),
             revisions.get(("photo", pid), 0),
             duplicate_of.get(pid),
+            person_of,
         )
         for pid in selected
     ]
@@ -548,6 +550,7 @@ def _photo(
     keywords: Iterable[str],
     revision: int,
     duplicate_of: str | None,
+    person_of: Mapping[tuple[str, int], str],
 ) -> dict[str, Any]:
     c = rec.capture
     v = vote.verdict
@@ -661,7 +664,7 @@ def _photo(
                 "score": _r(s.score),
                 "prominence": _r(s.prominence),
                 "face": _box(s.face.box) if s.face is not None else None,
-                "person": None,
+                "person": _person(pid, s.face, faces, person_of),
             }
             for s in subjects.items
         ],
@@ -683,6 +686,37 @@ def _photo(
         ),
         "ui_path": f"/#/s/{shoot.id}/p/{pid}",
     }
+
+
+def _persons(catalog: Catalog, photos: Sequence[str]) -> dict[tuple[str, int], str]:
+    """(кадр, номер лица) → человек; пусто, если узнавание выключено."""
+    out: dict[tuple[str, int], str] = {}
+    for i in range(0, len(photos), 500):
+        chunk = list(photos[i : i + 500])
+        rows = catalog.fetch(
+            "SELECT f.group_id, f.photo_id, f.face FROM face_members AS f JOIN groups AS g"
+            " ON g.id = f.group_id WHERE g.deleted_at IS NULL"
+            f" AND f.photo_id IN ({','.join('?' * len(chunk))})",
+            chunk,
+        )
+        for r in rows:
+            out[(r["photo_id"], int(r["face"]))] = r["group_id"]
+    return out
+
+
+def _person(
+    pid: str,
+    face: Face | None,
+    faces: Faces | None,
+    person_of: Mapping[tuple[str, int], str],
+) -> str | None:
+    """Человек объекта: его лицо — одно из лиц кадра (та же рамка)."""
+    if face is None or faces is None or not person_of:
+        return None
+    for i, f in enumerate(faces.items):
+        if f.box == face.box:
+            return person_of.get((pid, i))
+    return None
 
 
 def _main(

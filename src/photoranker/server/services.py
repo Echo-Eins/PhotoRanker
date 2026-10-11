@@ -17,6 +17,7 @@ from photoranker.server.db import Database
 from photoranker.server.events import EventBus, RevisionWatcher
 from photoranker.server.jobs import JobKind, JobRunner
 from photoranker.server.objects import ObjectStore
+from photoranker.server.regroup import people_enabled
 from photoranker.server.tasks import handlers
 from photoranker.server.tls import Certificate, ensure_certificate
 from photoranker.server.uploads import Uploads
@@ -43,7 +44,9 @@ class Services:
     started_at: float = field(default_factory=time.time)
 
     def setup(self) -> AnalysisSetup:
-        return self.setup_override() if self.setup_override else _setup(self.config)
+        if self.setup_override:
+            return self.setup_override()
+        return _setup(self.config, people=people_enabled(self.db.catalog()))
 
     def close(self) -> None:
         """Остановить в обратном порядке: задания (текущий кадр дописывается), наблюдатель,
@@ -55,13 +58,15 @@ class Services:
         self.db.close()
 
 
-def _setup(config: ServerConfig) -> AnalysisSetup:
-    """Каждое задание — заново: модели могли поставить, пока сервер работает."""
+def _setup(config: ServerConfig, *, people: bool = False) -> AnalysisSetup:
+    """Каждое задание — заново: модели могли поставить (и узнавание — включить), пока
+    сервер работает."""
     return analysis_setup(
         sharpness_mp=config.sharpness_mp,
         models_dir=config.models_dir,
         device=config.device,
         no_models=config.no_models,
+        people=people,
     )
 
 
@@ -97,7 +102,7 @@ def start(
         min_free_bytes=config.min_free_bytes,
     )
     sandbox = Sandbox(max_memory=config.sandbox_memory_bytes)
-    analysis = setup or (lambda: _setup(config))
+    analysis = setup or (lambda: _setup(config, people=people_enabled(db.catalog())))
     runner = JobRunner(
         db,
         handlers(

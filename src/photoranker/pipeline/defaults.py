@@ -6,6 +6,7 @@ from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.exposure import ExposureStage
+from photoranker.stages.face_embeddings import FaceEmbeddingStage
 from photoranker.stages.faces import FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.pose import YoloPoseStage
@@ -24,10 +25,14 @@ def default_pipeline(
     faces: bool = True,
     embeddings: bool = True,
     semantic: bool = True,
+    people: bool = False,
 ) -> Pipeline:
+    """people — узнавание людей включено в библиотеке: эмбеддинги лиц SFace считаются."""
     stages: list[AnyStage] = [SharpnessMapStage(max_megapixels=sharpness_max_megapixels)]
     if faces:
         stages += [FaceStage(), FaceProbeStage()]
+    if faces and people:
+        stages.append(FaceEmbeddingStage())
     if detection:
         stages += [YoloDetectionStage(), YoloPoseStage()]
     if detection and faces:

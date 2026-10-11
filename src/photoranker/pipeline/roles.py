@@ -11,6 +11,7 @@ from enum import StrEnum
 
 from photoranker.domain.animals import AnimalPoses
 from photoranker.domain.exposure import ExposureReport
+from photoranker.domain.people import FaceEmbeddings
 from photoranker.domain.ranking import ShootRanking
 from photoranker.domain.series import Embedding, SeriesSet
 from photoranker.domain.sharpness import FaceProbes, FocusReport, SharpnessMap
@@ -39,6 +40,7 @@ ANIMALS = Role("animals", Scope.PHOTO, AnimalPoses)  # позы животных
 SUBJECTS = Role("subjects", Scope.PHOTO, Subjects)
 EMBEDDING = Role("embedding", Scope.PHOTO, Embedding)
 SEMANTIC = Role("semantic", Scope.PHOTO, Embedding)  # SigLIP 2: смысл кадра (сгустки, поиск)
+FACE_EMBEDDINGS = Role("face_embeddings", Scope.PHOTO, FaceEmbeddings)  # только с узнаванием
 FOCUS = Role("focus", Scope.PHOTO, FocusReport)
 EXPOSURE = Role("exposure", Scope.PHOTO, ExposureReport)
 

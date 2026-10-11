@@ -484,17 +484,26 @@ def test_garbage_collection(env: tuple[Services, TestClient], tmp_path: Path) ->
 
 
 def test_sandbox_survives_crash_hang_and_memory_bomb() -> None:
+    """Падение, зависание, перерасход памяти — ошибка вызова, а следующий вызов идёт в новом
+    процессе. Срок на запуск процесса под нагрузкой (весь набор тестов) — щедрый; короткий
+    — только у проверки зависания."""
     from tests.sandbox_targets import crash, double, hang, hog
 
-    sandbox = Sandbox(max_memory=1 << 30, timeout_s=2)
+    sandbox = Sandbox(max_memory=1 << 30, timeout_s=60)
+    quick = Sandbox(max_memory=1 << 30, timeout_s=3)
     try:
         assert sandbox.call(double, 21) == 42
-        for fn, text in ((crash, "упал"), (hang, "не уложилось"), (hog, "памяти")):
+        for box, fn, text in (
+            (sandbox, crash, "упал"),
+            (quick, hang, "не уложилось"),
+            (sandbox, hog, "памяти"),
+        ):
             with pytest.raises(SandboxError, match=text):
-                sandbox.call(fn)
+                box.call(fn)
             assert sandbox.call(double, 2) == 4  # следующий вызов — в новом процессе
     finally:
         sandbox.close()
+        quick.close()
 
 
 def test_png_upload_and_pixel_limit(tmp_path: Path) -> None:

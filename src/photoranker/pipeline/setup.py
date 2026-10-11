@@ -13,6 +13,7 @@ from photoranker.assets import (
     DETECTION_ASSETS,
     EMBED_ASSETS,
     FACE_ASSETS,
+    PEOPLE_ASSETS,
     SEMANTIC_ASSETS,
     Asset,
     AssetError,
@@ -37,7 +38,9 @@ def analysis_setup(
     models_dir: Path | None = None,
     device: str = "auto",
     no_models: bool = False,
+    people: bool = False,
 ) -> AnalysisSetup:
+    """people — узнавание людей включено в библиотеке (settings people.enabled)."""
     models_dir = models_dir or default_models_dir()
     warnings = []
     absent = missing(FACE_ASSETS, models_dir)
@@ -85,12 +88,19 @@ def analysis_setup(
             f"нет SigLIP 2 ({semantic_absent[0].name}) в {models_dir}: сгустки по темам "
             "строятся по DINOv2 и без имён; установить — photoranker fetch-models"
         )
+    people_absent = missing(PEOPLE_ASSETS, models_dir) if people else []
+    if people and people_absent:
+        warnings.append(
+            f"узнавание людей включено, но нет модели {people_absent[0].name} в {models_dir}: "
+            "люди не считаются; установить — photoranker fetch-models"
+        )
     pipeline = default_pipeline(
         sharpness_max_megapixels=sharpness_mp,
         detection=runtime is not None,
         faces=not absent,
         embeddings=not embed_absent,
         semantic=not semantic_absent,
+        people=people and not people_absent,
     )
     return AnalysisSetup(pipeline, runtime, tuple(warnings))
 

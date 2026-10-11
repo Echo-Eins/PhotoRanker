@@ -14,7 +14,7 @@ from photoranker.domain.photo import ShootId
 from photoranker.server import groups as G
 from photoranker.server import jobs
 from photoranker.server.api import services
-from photoranker.server.app import principal
+from photoranker.server.app import LocalOnly, principal
 from photoranker.server.groups import EditError, Group, GroupKind
 from photoranker.server.jobs import JobKind
 
@@ -198,3 +198,45 @@ def undo_edit(edit_id: int, request: Request) -> dict[str, Any]:
         jobs.submit(catalog, JobKind.GROUPS, shoot, {}, merge_running=False)
     s.runner.wake()
     return {"deleted": edit_id}
+
+
+class PeopleIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/settings/people")
+def people_settings(request: Request) -> dict[str, Any]:
+    catalog = services(request).db.catalog()
+    from photoranker.server.regroup import people_enabled
+
+    faces = catalog.fetch_one(
+        "SELECT count(*) FROM artifacts WHERE role = 'face_embeddings' AND status = 'ok'"
+    )
+    people = catalog.fetch_one(
+        "SELECT count(*) FROM groups WHERE kind = 'person' AND deleted_at IS NULL"
+    )
+    return {
+        "enabled": people_enabled(catalog),
+        "photos_with_faces": int(faces[0]) if faces else 0,
+        "people": int(people[0]) if people else 0,
+    }
+
+
+@router.put("/settings/people")
+def set_people(body: PeopleIn, request: Request, _: LocalOnly) -> dict[str, Any]:
+    """Узнавание людей — только с компьютера сервера. Включить — посчитать лица всех съёмок
+    (анализ берёт готовое из кэша, считает только эмбеддинги лиц); выключить — стереть всё о
+    лицах (раздел 5 GROUPS.md)."""
+    from photoranker.server.regroup import PEOPLE_SETTING, erase_people
+
+    s = services(request)
+    catalog = s.db.catalog()
+    if not body.enabled:
+        erased = erase_people(catalog)
+        return {"enabled": False, "erased": erased}
+    catalog.set_setting(PEOPLE_SETTING, "1")
+    for shoot in catalog.shoots():
+        jobs.submit(catalog, JobKind.ANALYZE, shoot.id, {}, merge_running=False)
+    jobs.submit(catalog, JobKind.GROUPS, None, {})
+    s.runner.wake()
+    return {"enabled": True}

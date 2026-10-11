@@ -32,6 +32,7 @@ from photoranker.server.groups import (
     Planned,
     groups,
     library_groups_for,
+    photo_of,
     sync,
     sync_series,
 )
@@ -251,6 +252,8 @@ def refresh_library(
         out["place"] = places(catalog, open_gazetteer(geo_dir))
     if not cancelled():
         out["visual"] = visual(catalog, display, load_vocabulary(models_dir))
+    if not cancelled() and people_enabled(catalog):
+        out["person"] = persons(catalog, display)
     if not cancelled():  # имя события — по месту: места изменились — события тоже
         out["event"] = False
         for shoot in catalog.shoots():
@@ -602,3 +605,176 @@ def visual(catalog: Catalog, display: Pipeline, vocabulary: Vocabulary | None) -
         for n, i in enumerate(idx[1:], start=2):  # уже по убыванию размера
             planned[i] = replace(planned[i], name=f"{name} ({n})")
     return sync(catalog, shoot=None, kind=GroupKind.VISUAL, planned=planned, marker=marker)
+
+
+# --- люди ----------------------------------------------------------------------------------
+
+PEOPLE_SETTING = "people.enabled"
+PERSON_DISTANCE = 1.0 - 0.363  # косинус ≥ 0,363 — один человек (отправная точка OpenCV SFace)
+PERSON_NEIGHBOURS = 30
+
+
+def face_fingerprint(display: Pipeline) -> str:
+    """Отпечаток эмбеддингов лиц — и когда в конвейере показа стадии нет (узнавание
+    выключено: она не считается, но отпечаток тот же, что при включённом)."""
+    from photoranker.stages.face_embeddings import FaceEmbeddingStage
+
+    if display.has("face_embeddings"):
+        return display.fingerprint("face_embeddings")
+    return Pipeline((*display.stages, FaceEmbeddingStage())).fingerprint("face_embeddings")
+
+
+def people_enabled(catalog: Catalog) -> bool:
+    return catalog.setting(PEOPLE_SETTING) == "1"
+
+
+def persons(catalog: Catalog, display: Pipeline) -> bool:
+    """Люди библиотеки: лица (эмбеддинги SFace) → агломеративные сгустки по косинусу со
+    средней связью, связность — 30 ближайших (масштабируется на десятки тысяч лиц); человек —
+    от двух лиц. Правки «человек» — на уровне лица («кадр#лицо»). Имени нет, пока его не
+    дал пользователь: «Человек 3 · 57 фото». Рёбра «вместе на кадре» — число общих кадров."""
+    from photoranker.domain.people import FaceEmbeddings
+    from photoranker.stages.face_embeddings import FaceEmbeddingStage
+
+    fp = (
+        Pipeline((*display.stages, FaceEmbeddingStage())).fingerprint("face_embeddings")
+        if not display.has("face_embeddings")
+        else display.fingerprint("face_embeddings")
+    )
+    rows = catalog.fetch(
+        "SELECT DISTINCT a.scope, a.created_at, a.body, a.arrays FROM artifacts AS a"
+        " JOIN photo_locations AS l ON a.scope = 'photo:' || l.photo_id"
+        " WHERE a.role = 'face_embeddings' AND a.fingerprint = ? AND a.status = 'ok'"
+        " ORDER BY a.scope",
+        (fp,),
+    )
+    edits = catalog.edits("library", GroupKind.PERSON.value)
+    marker = hashlib.sha256(
+        "|".join(
+            [fp, *(f"{r['scope']}@{r['created_at']}" for r in rows),
+             catalog.edits_digest("library", GroupKind.PERSON.value)]
+        ).encode()
+    ).hexdigest()  # fmt: skip
+    if catalog.setting(f"groups.{GroupKind.PERSON.value}:library") == marker:
+        return False
+    units: list[str] = []
+    vectors: list[np.ndarray] = []
+    for r in rows:
+        pid = r["scope"].removeprefix("photo:")
+        found = decode(FaceEmbeddings, Encoded(r["body"], r["arrays"]))
+        for i, item in enumerate(found.items):
+            if item is not None:
+                units.append(f"{pid}#{i}")
+                vectors.append(item.vector)
+    partition: list[list[str]] = [[u] for u in units]
+    if len(units) >= 2:
+        from sklearn.cluster import AgglomerativeClustering
+        from sklearn.neighbors import kneighbors_graph
+
+        x = np.stack(vectors)
+        graph = kneighbors_graph(
+            x, n_neighbors=min(PERSON_NEIGHBOURS, len(units) - 1), metric="cosine"
+        )
+        labels = (
+            AgglomerativeClustering(
+                n_clusters=None,
+                metric="cosine",
+                linkage="average",
+                distance_threshold=PERSON_DISTANCE,
+                connectivity=graph,
+            )
+            .fit(x)
+            .labels_
+        )
+        clusters: dict[int, list[str]] = {}
+        for u, label in zip(units, labels, strict=True):
+            clusters.setdefault(int(label), []).append(u)
+        partition = list(clusters.values())
+    people = [g for g in apply_edits(partition, edits) if len(g) >= 2]
+    people.sort(key=lambda g: (-len({photo_of(u) for u in g}), min(g)))
+    planned = []
+    for number, members in enumerate(people, start=1):
+        photos = len({photo_of(u) for u in members})
+        planned.append(Planned(tuple(sorted(members)), f"Человек {number} · {_photos(photos)}"))
+    changed = sync(catalog, shoot=None, kind=GroupKind.PERSON, planned=planned, marker=marker)
+    _cooccurrence(catalog)
+    return changed
+
+
+def _photos(n: int) -> str:
+    return f"{n} фото"  # «фото» не склоняется
+
+
+def _cooccurrence(catalog: Catalog) -> None:
+    """Рёбра «вместе на кадре» между людьми: число общих кадров."""
+    rows = catalog.fetch(
+        "SELECT m.group_id, m.photo_id FROM group_members AS m JOIN groups AS g"
+        " ON g.id = m.group_id WHERE g.kind = 'person' AND g.deleted_at IS NULL"
+    )
+    by_photo: dict[str, set[str]] = {}
+    for r in rows:
+        by_photo.setdefault(r["photo_id"], set()).add(r["group_id"])
+    counts: dict[tuple[str, str], int] = {}
+    for people in by_photo.values():
+        for a in people:
+            for b in people:
+                if a < b:
+                    counts[(a, b)] = counts.get((a, b), 0) + 1
+    with catalog.transaction() as conn:
+        conn.execute("DELETE FROM edges WHERE scope = 'library' AND kind = 'cooccur'")
+        conn.executemany(
+            "INSERT INTO edges VALUES ('library', 'cooccur', ?, ?, ?)",
+            [(a, b, float(n)) for (a, b), n in sorted(counts.items())],
+        )
+
+
+def erase_people(catalog: Catalog) -> dict[str, int]:
+    """Выключить узнавание и стереть всё, что известно о лицах: эмбеддинги, группы людей, их
+    правки и рёбра; манифесты съёмок получают removed. Затем VACUUM: данные лиц не остаются
+    в свободных страницах файла каталога."""
+    people = catalog.fetch("SELECT id FROM groups WHERE kind = 'person'")
+    ids = [r["id"] for r in people]
+    with catalog.transaction() as conn:
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, '0')"
+            " ON CONFLICT (key) DO UPDATE SET value = '0'",
+            (PEOPLE_SETTING,),
+        )
+        shoots: dict[str, set[str]] = {}
+        for gid in ids:
+            for (sid,) in conn.execute(
+                "SELECT DISTINCT l.shoot_id FROM group_members AS m JOIN photo_locations AS l"
+                " ON l.photo_id = m.photo_id WHERE m.group_id = ?",
+                (gid,),
+            ).fetchall():
+                shoots.setdefault(sid, set()).add(gid)
+        affected_photos: dict[str, set[str]] = {}
+        for sid, pid in conn.execute(
+            "SELECT DISTINCT l.shoot_id, l.photo_id FROM face_members AS f"
+            " JOIN photo_locations AS l ON l.photo_id = f.photo_id"
+        ).fetchall():
+            affected_photos.setdefault(sid, set()).add(pid)
+        for sid in set(shoots) | set(affected_photos):
+            catalog.mark_changes(
+                conn,
+                ShootId(sid),
+                photos=affected_photos.get(sid, set()),
+                removed_groups=sorted(shoots.get(sid, set())),
+            )
+        removed = {
+            "embeddings": conn.execute(
+                "DELETE FROM artifacts WHERE role = 'face_embeddings'"
+            ).rowcount,
+            "people": len(ids),
+            "edits": conn.execute("DELETE FROM group_edits WHERE kind = 'person'").rowcount,
+            "edges": conn.execute("DELETE FROM edges WHERE kind = 'cooccur'").rowcount,
+        }
+        conn.execute("DELETE FROM face_members")
+        conn.execute(
+            "DELETE FROM group_members"
+            " WHERE group_id IN (SELECT id FROM groups WHERE kind = 'person')"
+        )
+        conn.execute("DELETE FROM groups WHERE kind = 'person'")
+        conn.execute("DELETE FROM settings WHERE key LIKE 'groups.person:%'")
+    catalog.vacuum()
+    return removed

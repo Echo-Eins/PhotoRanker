@@ -11,6 +11,8 @@
 1. План: какие роли каждого кадра ещё не посчитаны с текущим отпечатком. Посчитанное
    не повторяется; результат с ошибкой не повторяется без retry_failed (битый файл не
    исправится сам); стадия, у которой зависимость завершилась ошибкой, пропускается.
+   Временный сбой (нехватка видеопамяти) в каталог не пишется: роль остаётся не
+   посчитанной, а зависящие от неё стадии следующих волн ждут следующего анализа.
 2. CPU-задача = кадр со всеми его недостающими CPU-ролями волны, чтобы изображение
    декодировалось один раз; задачи идут в пул окном ограниченного размера. Рабочие
    процессы читают каталог только для чтения; пишет главный процесс, пачками.
@@ -106,7 +108,8 @@ class RunReport:
     computed: int = 0  # результатов посчитано в этом запуске
     cached: int = 0  # уже были в каталоге
     failed: int = 0  # стадия завершилась ошибкой
-    skipped: int = 0  # не запускались: зависимость с ошибкой
+    skipped: int = 0  # не запускались: зависимость с ошибкой или отложена
+    deferred: int = 0  # временный сбой (нехватка видеопамяти): посчитается в следующий раз
     elapsed_s: float = 0.0
     model_device: str | None = None
     failures: list[tuple[str, str, str]] = field(default_factory=list)  # (область, роль, ошибка)
@@ -118,6 +121,7 @@ class RunReport:
                 "cached": self.cached,
                 "failed": self.failed,
                 "skipped": self.skipped,
+                "deferred": self.deferred,
                 "elapsed_s": round(self.elapsed_s, 3),
                 "model_device": self.model_device,
             }
@@ -221,6 +225,7 @@ class Runner:
         keep_models: bool = False,
         memory_limit: int | None = None,
         task_timeout_s: float | None = None,
+        relieve_memory: Callable[[], bool] | None = None,
     ) -> None:
         """keep_models — не закрывать процесс моделей после run: сервер считает загружаемые
         кадры порциями, и запуск моделей (секунды) не должен ложиться на каждую порцию.
@@ -229,7 +234,10 @@ class Runner:
         memory_limit — предел адресного пространства рабочего процесса (RLIMIT_AS);
         task_timeout_s — сколько пул может не отдавать ни одного кадра, прежде чем зависший
         процесс убивается. Упавший или зависший процесс не валит анализ: подозреваемые кадры
-        считаются по одному в отдельном процессе, и виновник получает ошибку в каталоге."""
+        считаются по одному в отдельном процессе, и виновник получает ошибку в каталоге.
+
+        relieve_memory — попросить других пользователей видеокарты её отпустить, когда
+        модели не хватает памяти даже на один кадр (ModelExecutor)."""
         self.catalog = catalog
         self.pipeline = pipeline
         self.workers = default_workers() if workers is None else workers
@@ -237,6 +245,7 @@ class Runner:
         self.keep_models = keep_models
         self.memory_limit = memory_limit
         self.task_timeout_s = task_timeout_s
+        self.relieve_memory = relieve_memory
         self.flush_every = 16  # результатов кадров на одну транзакцию записи
         # …но не реже раза в секунду: убитый посреди анализа процесс теряет не больше
         # секунды работы — остальное при следующем запуске берётся из каталога
@@ -368,6 +377,17 @@ class Runner:
                     if counted:
                         report.skipped += 1  # type: ignore[union-attr]
                     continue
+                if emit is not None and any(
+                    state.get(dep.name) == "deferred"
+                    or (dep.name not in emit and cached[dep.name].get(scope) is None)
+                    for dep in s.requires
+                ):
+                    # зависимость прежней волны отложена (временный сбой) — ждать её, а с ней
+                    # и всё, что от этой стадии зависит
+                    state[name] = "deferred"
+                    if counted:
+                        report.skipped += 1  # type: ignore[union-attr]
+                    continue
                 have = cached[name].get(scope)
                 if force or have is None or (have == "error" and retry_failed):
                     state[name] = "todo"
@@ -416,7 +436,9 @@ class Runner:
         if gpu_tasks:
             if self._executor is None:
                 assert self.models is not None
-                self._executor = ModelExecutor(self.models, self.pipeline, self.catalog.path)
+                self._executor = ModelExecutor(
+                    self.models, self.pipeline, self.catalog.path, self.relieve_memory
+                )
             executor = self._executor
 
             def run_models() -> None:
@@ -598,6 +620,10 @@ class Runner:
             for r in task_result.results:
                 if r.status == "skipped":
                     report.skipped += 1
+                    continue
+                if r.status == "deferred":
+                    report.deferred += 1
+                    report.failures.append((scope, r.role, r.error or ""))
                     continue
                 stage = self.pipeline.stage(r.role)
                 artifacts.append(

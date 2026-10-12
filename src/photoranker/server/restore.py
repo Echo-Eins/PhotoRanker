@@ -489,6 +489,17 @@ class RestoreService:
                 shutil.rmtree(d, ignore_errors=True)
                 self.tasks.pop(d.name, None)
 
+    def release_idle(self) -> bool:
+        """Отпустить видеокарту по просьбе анализа (ему не хватило памяти): процессы моделей
+        закрываются, если сейчас ничего не исправляется; следующая задача поднимет их снова.
+        True — что-то закрыто."""
+        with self._cond:
+            if self._stop or any(t.state == "running" for t in self.tasks.values()):
+                return False
+            had = bool(self._workers)
+            self._close_workers()
+            return had
+
     def close(self) -> None:
         with self._cond:
             self._stop = True

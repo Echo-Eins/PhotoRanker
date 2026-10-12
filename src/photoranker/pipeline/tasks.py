@@ -28,7 +28,9 @@ class PhotoTask:
 @dataclass(frozen=True, slots=True)
 class StageResult:
     role: str
-    status: Literal["ok", "error", "skipped"]
+    # deferred — временный сбой (нехватка видеопамяти): в каталог не пишется, роль
+    # посчитается при следующем анализе; skipped — не запускалась (ошибка зависимости)
+    status: Literal["ok", "error", "skipped", "deferred"]
     payload: Encoded | None
     error: str | None
     elapsed_s: float

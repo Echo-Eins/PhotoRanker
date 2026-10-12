@@ -169,3 +169,42 @@ def test_new_catalog_needs_no_backup(tmp_path: Path) -> None:
     with Catalog(tmp_path / "new.db") as catalog:
         assert catalog._conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert not (tmp_path / "backups").exists()
+
+
+COLUMNS = (
+    "(scope, role, fingerprint, implementation, status, body, arrays, error, elapsed_s, created_at)"
+)
+
+
+def test_schema_8_forgets_out_of_memory_errors(tmp_path: Path) -> None:
+    """Нехватка видеопамяти, записанная прежней версией ошибкой кадра, удаляется: роль
+    посчитается при следующем анализе. Настоящие ошибки (битый файл) и готовое — на месте."""
+    path = tmp_path / "lib.db"
+    with sqlite3.connect(path) as conn:
+        for number in range(7):
+            conn.executescript(_MIGRATIONS[number])
+        conn.execute("PRAGMA user_version = 7")
+        rows = [
+            ("photo:a", "poses", "error", "модель: Fail: [ONNXRuntimeError] : 1 : FAIL : "
+             "BFCArena::AllocateRawInternal Failed to allocate memory for requested buffer"),
+            ("photo:a", "embedding", "error", "модель: OutOfMemoryError: CUDA out of memory."),
+            ("photo:b", "poses", "error", "UnidentifiedImageError: cannot identify image file"),
+        ]  # fmt: skip
+        for scope, role, status, error in rows:
+            conn.execute(
+                f"INSERT INTO artifacts {COLUMNS} "
+                "VALUES (?, ?, 'f', 'impl', ?, NULL, NULL, ?, 0.0, 'now')",
+                (scope, role, status, error),
+            )
+        conn.execute(
+            f"INSERT INTO artifacts {COLUMNS} VALUES ('photo:b', 'sharpness_map', 'f', "
+            "'impl', 'ok', '{}', NULL, NULL, 0.1, 'now')"
+        )
+    with Catalog(path) as catalog:
+        left = catalog._conn.execute(
+            "SELECT scope, role, status FROM artifacts ORDER BY scope, role"
+        ).fetchall()
+    assert [tuple(r) for r in left] == [
+        ("photo:b", "poses", "error"),
+        ("photo:b", "sharpness_map", "ok"),
+    ]

@@ -51,13 +51,15 @@ class FakeBackend:
     кадра (маска — ромб в его рамке). Управление поведением — через параметры загрузки:
     fail_marker — изображение, у которого первый пиксель равен этому значению, вызывает
     ошибку; oom_above — пачка больше этого размера изображает нехватку видеопамяти;
-    die_on_call — процесс завершается на этом по счёту вызове."""
+    die_on_call — процесс завершается на этом по счёту вызове; oom_flag — путь к файлу:
+    пока он есть, любая пачка изображает нехватку видеопамяти (её держит «чужой процесс»)."""
 
     def __init__(self, options: dict[str, Any]) -> None:
         self.names = {0: "person", 15: "cat", 41: "cup"}
         self.fail_marker = options.get("fail_marker")
         self.oom_above = options.get("oom_above")
         self.die_on_call = options.get("die_on_call")  # имитация падения процесса
+        self.oom_flag = options.get("oom_flag")
         self.model_id = "fake@0"
         self.device = "cpu"
         self.calls: list[int] = []
@@ -82,6 +84,8 @@ class FakeBackend:
             os._exit(3)
         if self.oom_above is not None and len(images) > self.oom_above:
             raise MemoryError("CUDA out of memory (имитация)")
+        if self.oom_flag is not None and os.path.exists(self.oom_flag):
+            raise MemoryError("CUDA out of memory (имитация: память держит другой процесс)")
         out: list[list[np.ndarray]] = []
         for img in images:
             if self.fail_marker is not None and int(img[0, 0, 0]) == self.fail_marker:

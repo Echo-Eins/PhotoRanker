@@ -336,6 +336,17 @@ _MIGRATIONS: tuple[str, ...] = (
     """
     UPDATE photos SET capture = json_set(capture, '$.gps', json('null'));
     """,
+    # 8: нехватка видеопамяти — временный сбой, а прежние версии записывали её ошибкой кадра,
+    # и анализ больше его не считал. Такие записи удаляются: роль посчитается при следующем
+    # анализе (сейчас временный сбой в каталог не пишется). Признаки — как у is_oom.
+    """
+    DELETE FROM artifacts
+    WHERE status = 'error'
+      AND (lower(error) LIKE '%out of memory%'
+        OR lower(error) LIKE '%failed to allocate memory%'
+        OR lower(error) LIKE '%alloc_failed%'
+        OR lower(error) LIKE '%cudaerrormemoryallocation%');
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)

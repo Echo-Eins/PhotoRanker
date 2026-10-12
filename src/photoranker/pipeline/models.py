@@ -11,11 +11,14 @@
 - исполняет модельные стадии по порядку зависимостей;
 - изолирует ошибки: если пачка упала, кадры пересчитываются по одному — ошибка
   остаётся только у виновного кадра;
-- при нехватке видеопамяти делит пачку пополам вплоть до одного кадра;
+- при нехватке видеопамяти делит пачку пополам вплоть до одного кадра; не хватает и
+  одному — просит других отпустить видеокарту, перезапускает свой процесс и повторяет, а
+  не вышло — откладывает роль (не пишет ошибкой: посчитается при следующем анализе);
 - если процесс моделей умер, перезапускает его один раз и повторяет пачку.
 """
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -23,7 +26,7 @@ import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,6 +49,8 @@ from photoranker.pipeline.tasks import (
 from photoranker.storage.catalog import Catalog
 from photoranker.storage.codec import encode
 from photoranker_models.protocol import read_message, write_message
+
+log = logging.getLogger(__name__)
 
 # Процесс моделей запускается изолированным интерпретатором (-I: без PYTHONPATH, текущей
 # папки и пользовательских пакетов); пакет берётся из того же каталога, что у приложения.
@@ -336,14 +341,32 @@ class _Item:
     error: str | None = None  # ошибка декодирования — общая для всех ролей кадра
 
 
+# Подряд неудачных попыток освободить видеопамять, после которых кадры с нехваткой
+# откладываются сразу: память держит чужой процесс, и перезапуск на каждом кадре только
+# перезагружал бы модели.
+MAX_RELIEFS = 2
+DEFERRED_OOM = "нехватка видеопамяти — кадр посчитается при следующем анализе"
+
+
 class ModelExecutor:
-    def __init__(self, runtime: ModelRuntime, pipeline: Pipeline, catalog_path: Path) -> None:
+    """relieve — попросить других пользователей видеокарты отпустить её (сервер: простаивающие
+    процессы исправления резкости); True — что-то освобождено."""
+
+    def __init__(
+        self,
+        runtime: ModelRuntime,
+        pipeline: Pipeline,
+        catalog_path: Path,
+        relieve: Callable[[], bool] | None = None,
+    ) -> None:
         self.runtime = runtime
         self.pipeline = pipeline
         self.catalog_path = catalog_path
         self.worker = ModelWorker(runtime)
         self._loaded: dict[str, LoadedModel] = {}
         self.stop = threading.Event()
+        self.relieve = relieve
+        self._reliefs = 0  # подряд попыток освободить память без успешного предсказания
 
     def close(self) -> None:
         self.worker.close()
@@ -439,6 +462,24 @@ class ModelExecutor:
         result = item.results.get(role)
         return result is not None and result.status != "ok"
 
+    def _relieve_memory(self) -> bool:
+        """Нехватка видеопамяти на одном кадре: попросить других её отпустить и перезапустить
+        свой процесс моделей (арены ONNX Runtime загруженных моделей памяти не возвращают);
+        модели загрузятся заново по мере надобности. False — попытки исчерпаны."""
+        if self._reliefs >= MAX_RELIEFS:
+            return False
+        self._reliefs += 1
+        if self.relieve is not None:
+            try:
+                freed = self.relieve()
+            except Exception:
+                log.exception("освобождение видеопамяти")
+                freed = False
+            log.warning("нехватка видеопамяти: другие процессы освободили память — %s", freed)
+        self.worker.close()
+        self._loaded.clear()
+        return True
+
     def _predict(self, stage: ModelStage[Any], items: list[_Item], batch: int) -> None:
         role = stage.provides.name
         for start in range(0, len(items), batch):
@@ -448,6 +489,16 @@ class ModelExecutor:
             except ModelError as e:
                 if e.oom and len(group) > 1:
                     self._predict(stage, group, max(1, len(group) // 2))
+                    continue
+                if e.oom:
+                    # временно: освободить память и повторить; не вышло — отложить, а не
+                    # записать ошибкой (иначе кадр так и остался бы «не посчитан»)
+                    if self._relieve_memory():
+                        self._predict(stage, group, 1)
+                    else:
+                        group[0].results[role] = StageResult(
+                            role, "deferred", None, DEFERRED_OOM, 0.0
+                        )
                     continue
                 if len(group) > 1:
                     self._predict(stage, group, 1)  # найти виновный кадр
@@ -460,6 +511,7 @@ class ModelExecutor:
                     continue
                 group[0].results[role] = StageResult(role, "error", None, describe_error(exc), 0.0)
                 continue
+            self._reliefs = 0
             elapsed = seconds / len(group)
             for item, value in zip(group, values, strict=True):
                 if not isinstance(value, stage.provides.output):

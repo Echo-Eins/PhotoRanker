@@ -701,3 +701,23 @@ def test_real_osediff_through_the_torch_process(tmp_path: Path) -> None:
                 assert a.size == (256, 256)  # 128 × 2 и 64 × 4
     finally:
         svc.close()
+
+
+def test_release_idle_gives_the_gpu_to_analysis(tmp_path: Path) -> None:
+    """Анализу не хватило видеопамяти: простаивающие процессы исправления закрываются (True),
+    а идущее исправление не трогается (False); следующая задача поднимает процесс снова."""
+    svc = make_enhance_service(tmp_path)
+    try:
+        record, path = photo(tmp_path)
+        t = wait(svc, svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name).id)
+        assert t.state == "done"
+        worker = svc.fake_workers[-1]
+        t.state = "running"  # как будто идёт исправление
+        assert svc.release_idle() is False and not worker.closed
+        t.state = "done"
+        assert svc.release_idle() is True and worker.closed
+        assert svc.release_idle() is False  # закрывать уже нечего
+        again = wait(svc, svc.submit(record, path, "enhance", (0, 0, 100, 100), path.name).id)
+        assert again.state == "done" and not svc.fake_workers[-1].closed
+    finally:
+        svc.close()

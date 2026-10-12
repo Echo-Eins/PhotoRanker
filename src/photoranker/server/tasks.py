@@ -107,7 +107,11 @@ def analyze(
     *,
     memory_limit: int | None = None,
     task_timeout_s: float | None = None,
+    relieve_memory: Callable[[], bool] | None = None,
 ) -> Handler:
+    """relieve_memory — отпустить видеокарту другими службами сервера (исправление
+    резкости), когда моделям анализа не хватает памяти даже на один кадр."""
+
     def run(ctx: JobContext) -> Mapping[str, Any]:
         s = setup()
         catalog = ctx.catalog
@@ -123,6 +127,7 @@ def analyze(
             keep_models=True,
             memory_limit=memory_limit,
             task_timeout_s=task_timeout_s,
+            relieve_memory=relieve_memory,
         ) as r:
             while True:
                 shoot = catalog.shoot_by_id(shoot_id)
@@ -151,19 +156,27 @@ def analyze(
                 totals.cached += report.cached
                 totals.failed += report.failed
                 totals.skipped += report.skipped
+                totals.deferred += report.deferred
                 totals.failures.extend(report.failures)
                 device = report.model_device or device
                 if not _wait_for_more(ctx, catalog, shoot_id, seen):
                     break
         after_change(catalog)
+        warnings = list(s.warnings)
+        if totals.deferred:
+            warnings.append(
+                f"не хватило видеопамяти: {totals.deferred} результатов отложено — "
+                "«Продолжить анализ» досчитает их, когда видеокарта освободится"
+            )
         return {
             "computed": totals.computed,
             "cached": totals.cached,
             "failed": totals.failed,
             "skipped": totals.skipped,
+            "deferred": totals.deferred,
             "device": device,
             "failures": [{"scope": a, "role": b, "error": c} for a, b, c in totals.failures[:20]],
-            "warnings": list(s.warnings),
+            "warnings": warnings,
         }
 
     return run
@@ -300,11 +313,16 @@ def handlers(
     geo_dir: Path | None = None,
     models_dir: Path | None = None,
     atlas: AtlasService | None = None,
+    relieve_memory: Callable[[], bool] | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
         JobKind.ANALYZE: analyze(
-            setup, workers, memory_limit=memory_limit, task_timeout_s=task_timeout_s
+            setup,
+            workers,
+            memory_limit=memory_limit,
+            task_timeout_s=task_timeout_s,
+            relieve_memory=relieve_memory,
         ),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),

@@ -190,7 +190,7 @@ jobs.onFinished((j) => {
     const lines = [`${j.title}: готово за ${r.seconds ?? '?'} с`, `посчитано ${r.computed}, из кэша ${r.cached}, ошибок ${r.failed}`];
     if (r.device) lines.push(`модели на ${r.device}`);
     for (const w of r.warnings ?? []) lines.push(`⚠ ${w}`);
-    toast(lines.join('\n'), r.failed ? 'warn' : 'ok', 9000);
+    toast(lines.join('\n'), r.failed || r.deferred ? 'warn' : 'ok', 9000);
   } else if (j.kind === 'ingest') {
     toast(`${j.title}: новых ${r.added}, без изменений ${r.unchanged}, убрано ${r.removed}${r.failedTotal ? `, не прочитано ${r.failedTotal}` : ''}`, r.failedTotal ? 'warn' : 'ok', 9000);
   } else if (j.kind === 'export') {

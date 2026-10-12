@@ -185,3 +185,93 @@ def test_models_required_but_not_configured(shoot_env: tuple[Catalog, Shoot, Mod
     # Без модельных ролей среда моделей не нужна.
     report = Runner(catalog, pipeline, workers=0).run(shoot, ["sharpness_map"])
     assert report.computed == 7
+
+
+def test_oom_on_one_photo_is_deferred_not_stored(
+    shoot_env: tuple[Catalog, Shoot, ModelRuntime], tmp_path: Path
+) -> None:
+    """Видеопамяти не хватает и одному кадру, освобождение не помогает (её держит чужой
+    процесс): роль откладывается — в каталог не пишется, зависящая CPU-стадия ждёт, — а
+    следующий анализ, когда память свободна, досчитывает всё. Попыток освободить память —
+    не больше MAX_RELIEFS подряд (а не по перезапуску на каждый кадр)."""
+    from photoranker.pipeline.models import MAX_RELIEFS
+
+    catalog, shoot, runtime = shoot_env
+    flag = tmp_path / "busy-gpu"
+    flag.touch()
+    pipeline = make_pipeline(options=(("fail_marker", FAIL), ("oom_flag", str(flag))), batch=3)
+    asked: list[int] = []
+
+    def relieve() -> bool:
+        asked.append(1)
+        return False  # чужой процесс памяти не отдаёт
+
+    report = Runner(catalog, pipeline, workers=0, models=runtime, relieve_memory=relieve).run(shoot)
+    assert (report.deferred, report.failed) == (7, 0), report
+    assert len(asked) == MAX_RELIEFS
+    assert set(stored(catalog, pipeline, shoot, DETECTIONS).values()) == {None}  # не «error»
+    assert set(stored(catalog, pipeline, shoot, PEOPLE).values()) == {None}  # ждут, не ошибка
+    assert len(report.failures) == 7 and "видеопамяти" in report.failures[0][2]
+
+    flag.unlink()  # видеокарта освободилась — «Продолжить анализ»
+    again = Runner(catalog, pipeline, workers=0, models=runtime).run(shoot)
+    assert (again.computed, again.failed, again.deferred) == (6 + 6, 1, 0), again
+    people = stored(catalog, pipeline, shoot, PEOPLE)
+    assert people["2.png"] is None and all(
+        isinstance(v, People) for k, v in people.items() if k != "2.png"
+    )
+
+
+def test_memory_relief_lets_the_photo_through(
+    shoot_env: tuple[Catalog, Shoot, ModelRuntime], tmp_path: Path
+) -> None:
+    """Другие отпустили видеокарту (на сервере — исправление резкости): процесс моделей
+    перезапускается, кадр повторяется и считается — ничего не откладывается."""
+    catalog, shoot, runtime = shoot_env
+    flag = tmp_path / "busy-gpu"
+    flag.touch()
+    pipeline = make_pipeline(options=(("fail_marker", FAIL), ("oom_flag", str(flag))), batch=3)
+    asked: list[int] = []
+
+    def relieve() -> bool:
+        asked.append(1)
+        flag.unlink()
+        return True
+
+    report = Runner(catalog, pipeline, workers=0, models=runtime, relieve_memory=relieve).run(
+        shoot, [DETECTIONS]
+    )
+    assert (report.computed, report.failed, report.deferred) == (6, 1, 0), report
+    assert asked == [1]
+
+
+def test_analysis_job_reports_deferred_photos(
+    shoot_env: tuple[Catalog, Shoot, ModelRuntime], tmp_path: Path
+) -> None:
+    """Задание анализа сервера: просьба освободить память доходит до исполнителя, отложенное
+    — в итоге задания и понятным предупреждением."""
+    from photoranker.pipeline.setup import AnalysisSetup
+    from photoranker.server import jobs
+    from photoranker.server.db import Database
+    from photoranker.server.jobs import JobContext, JobKind
+    from photoranker.server.tasks import analyze
+
+    _, _, runtime = shoot_env
+    flag = tmp_path / "busy-gpu"
+    flag.touch()
+    pipeline = make_pipeline(options=(("oom_flag", str(flag)),), batch=3)
+    db = Database(tmp_path / "server.db").open()
+    try:
+        shoot, _ = ingest_directory(db.catalog(), tmp_path / "shoot", "s")
+        job = jobs.submit(db.catalog(), JobKind.ANALYZE, shoot.id)
+        asked: list[int] = []
+        handler = analyze(
+            lambda: AnalysisSetup(pipeline, runtime, ()),
+            0,
+            relieve_memory=lambda: bool(asked.append(1)),
+        )
+        result = handler(JobContext(db, job, lambda _job: None))
+    finally:
+        db.close()
+    assert result["deferred"] == 7 and result["failed"] == 0 and asked, result
+    assert any("видеопамяти" in w and "Продолжить анализ" in w for w in result["warnings"])

@@ -148,6 +148,7 @@ def start(
             geo_dir=config.geo_dir,
             models_dir=config.models_dir,
             atlas=atlas,
+            relieve_memory=lambda: services.restore is not None and services.restore.release_idle(),
         ),
         notify,
     )

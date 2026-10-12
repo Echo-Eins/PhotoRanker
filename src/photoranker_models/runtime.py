@@ -142,6 +142,9 @@ def is_oom(exc: BaseException) -> bool:
         "failed to allocate memory",
         "alloc_failed",
         "cudaerrormemoryallocation",
+        # cuDNN не смог создать дескриптор (CUDNN_STATUS_INTERNAL_ERROR у cudnnCreate) — так
+        # выглядит нехватка видеопамяти при создании сессии или потока ONNX Runtime
+        "expr=cudnncreate(",
     )
     return isinstance(exc, MemoryError) or any(m in text for m in markers)
 

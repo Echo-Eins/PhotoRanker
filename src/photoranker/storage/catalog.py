@@ -347,6 +347,12 @@ _MIGRATIONS: tuple[str, ...] = (
         OR lower(error) LIKE '%alloc_failed%'
         OR lower(error) LIKE '%cudaerrormemoryallocation%');
     """,
+    # 9: то же для неудачного создания дескриптора cuDNN (cudnnCreate) — тоже нехватка
+    # видеопамяти; признак добавлен в is_oom после миграции 8
+    """
+    DELETE FROM artifacts
+    WHERE status = 'error' AND lower(error) LIKE '%expr=cudnncreate(%';
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)

@@ -176,7 +176,7 @@ COLUMNS = (
 )
 
 
-def test_schema_8_forgets_out_of_memory_errors(tmp_path: Path) -> None:
+def test_schema_8_and_9_forget_out_of_memory_errors(tmp_path: Path) -> None:
     """Нехватка видеопамяти, записанная прежней версией ошибкой кадра, удаляется: роль
     посчитается при следующем анализе. Настоящие ошибки (битый файл) и готовое — на месте."""
     path = tmp_path / "lib.db"
@@ -188,6 +188,8 @@ def test_schema_8_forgets_out_of_memory_errors(tmp_path: Path) -> None:
             ("photo:a", "poses", "error", "модель: Fail: [ONNXRuntimeError] : 1 : FAIL : "
              "BFCArena::AllocateRawInternal Failed to allocate memory for requested buffer"),
             ("photo:a", "embedding", "error", "модель: OutOfMemoryError: CUDA out of memory."),
+            ("photo:a", "faces", "error", "модель: Fail: CUDNN failure 4000: "
+             "CUDNN_STATUS_INTERNAL_ERROR ; GPU=0 ; expr=cudnnCreate(&cudnn_handle_); "),
             ("photo:b", "poses", "error", "UnidentifiedImageError: cannot identify image file"),
         ]  # fmt: skip
         for scope, role, status, error in rows:

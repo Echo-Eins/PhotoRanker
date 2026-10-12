@@ -107,3 +107,23 @@ def test_missing_python_or_weights(tmp_path: Path) -> None:
     with pytest.raises(ModelsUnavailableError, match="нет модели"):
         w.load(ModelSpec("yolo", "yolo26m-seg", "segment"))
     w.close()
+
+
+def test_out_of_memory_is_recognised() -> None:
+    """Признаки нехватки видеопамяти у ONNX Runtime, torch и cuDNN; прочие ошибки — нет."""
+    from photoranker_models.runtime import is_oom
+
+    oom = [
+        RuntimeError("BFCArena::AllocateRawInternal Failed to allocate memory for buffer"),
+        RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB"),
+        RuntimeError(
+            "CUDNN failure 4000: CUDNN_STATUS_INTERNAL_ERROR ; GPU=0 ; "
+            "expr=cudnnCreate(&cudnn_handle_); "
+        ),
+        MemoryError(),
+    ]
+    other = [
+        RuntimeError("CUDNN failure 3: CUDNN_STATUS_BAD_PARAM ; expr=cudnnConvolutionForward"),
+        ValueError("cannot identify image file"),
+    ]
+    assert all(is_oom(e) for e in oom) and not any(is_oom(e) for e in other)

@@ -83,6 +83,11 @@ class WorkerDiedError(RuntimeError):
     pass
 
 
+def _models_python() -> Path:
+    env = os.environ.get("PHOTORANKER_MODELS_PYTHON")
+    return Path(env) if env else Path(sys.executable)
+
+
 @dataclass(frozen=True, slots=True)
 class ModelRuntime:
     """Где взять модели и на чём их считать."""
@@ -91,7 +96,9 @@ class ModelRuntime:
     device: str = "auto"  # auto, cpu, cuda, cuda:N, dml, dml:N
     decode_threads: int = 4
     cpu_threads: int = 0  # потоков ONNX Runtime на процессоре; 0 — по числу ядер
-    python: Path = field(default_factory=lambda: Path(sys.executable))  # интерпретатор процесса
+    # интерпретатор процесса моделей: $PHOTORANKER_MODELS_PYTHON (приложение на ПК — среда с
+    # onnxruntime-gpu компонента CUDA) или этот же
+    python: Path = field(default_factory=_models_python)
 
 
 @dataclass(frozen=True, slots=True)

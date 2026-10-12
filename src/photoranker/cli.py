@@ -324,6 +324,7 @@ def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
         torch_python=getattr(args, "torch_python", None),
         worker_memory_bytes=args.worker_memory,
         strict=getattr(args, "strict", False),
+        stop_on_stdin_eof=getattr(args, "stop_on_stdin_eof", False),
         **extra,
     )
 
@@ -336,6 +337,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     if args.models_dir:
         os.environ["PHOTORANKER_MODELS_DIR"] = str(args.models_dir)
+    if getattr(args, "models_python", None):
+        os.environ["PHOTORANKER_MODELS_PYTHON"] = str(args.models_python)
     network = bool(getattr(args, "network", False))
     config = server_config(args, network=network)
     for host, port in [(config.host, config.port)] + (
@@ -564,11 +567,24 @@ def main(argv: list[str] | None = None) -> int:
             "$PHOTORANKER_TORCH_PYTHON или .venv-models рядом с исходниками",
         )
         p.add_argument(
+            "--models-python",
+            type=Path,
+            help="Python процесса моделей (по умолчанию этот же; иначе $PHOTORANKER_MODELS_PYTHON)"
+            " — например среда с onnxruntime-gpu (компонент CUDA приложения на ПК)",
+        )
+        p.add_argument(
             "--worker-memory",
             type=parse_size,
             default=12 << 30,
             help="предел памяти процесса анализа (Linux, macOS), например 12G",
         )
+        if command == "serve":
+            p.add_argument(
+                "--stop-on-stdin-eof",
+                action="store_true",
+                help="плавно остановиться, когда закроется stdin (сервер, запущенный приложением "
+                "на ПК: в Windows нет SIGTERM, а упавшее приложение закрывает трубу само)",
+            )
         p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("fetch-geo", help="справочник мест GeoNames (имена мест без интернета)")

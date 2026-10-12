@@ -44,3 +44,6 @@ class ServerConfig:
     # интерпретатор среды с torch для OSEDiff («Улучшить детали», docs/RESTORE.md); None —
     # $PHOTORANKER_TORCH_PYTHON или .venv-models рядом с исходниками, если есть
     torch_python: Path | None = None
+    # остановиться, когда закроется stdin: так останавливает сервер приложение на ПК (в
+    # Windows нет SIGTERM), и так же он уходит, если приложение упало
+    stop_on_stdin_eof: bool = False

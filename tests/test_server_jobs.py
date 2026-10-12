@@ -254,3 +254,61 @@ def test_server_killed_mid_analysis_resumes_without_recomputing(tmp_path: Path) 
     assert sharpness == 24  # все кадры посчитаны
     assert {k: after[k] for k in before} == before  # сохранённое до убийства не тронуто
     assert result["cached"] == len(before) and result["failed"] == 0
+
+
+def test_server_stops_when_its_stdin_closes(tmp_path: Path) -> None:
+    """Приложение на ПК останавливает свой сервер, закрывая ему stdin (в Windows нет SIGTERM;
+    упавшее приложение закрывает трубу само): сервер останавливается плавно и сам."""
+    import socket
+    import subprocess
+    import sys
+
+    import httpx
+
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    data = tmp_path / "data"
+    command = [
+        sys.executable, "-m", "photoranker.cli", "--library", str(tmp_path / "library.db"),
+        "serve", "--data", str(data), "--port", str(port), "--no-browser", "--no-models",
+        "--workers", "0", "--stop-on-stdin-eof",
+    ]  # fmt: skip
+    proc = subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                if httpx.get(f"{url}/api/v1/health", timeout=1).status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            assert proc.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+        time.sleep(0.5)
+        assert proc.poll() is None  # пока труба открыта — работает
+        assert proc.stdin is not None
+        proc.stdin.close()
+        assert proc.wait(timeout=20) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    log = (data / "logs" / "server.log").read_text(encoding="utf-8")
+    assert "stdin закрыт" in log and "сервер остановлен" in log, log[-500:]
+
+
+def test_models_python_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Процесс моделей — интерпретатор из $PHOTORANKER_MODELS_PYTHON (компонент CUDA
+    приложения на ПК), иначе этот же."""
+    import sys
+
+    from photoranker.pipeline.models import ModelRuntime
+
+    monkeypatch.delenv("PHOTORANKER_MODELS_PYTHON", raising=False)
+    assert ModelRuntime().python == Path(sys.executable)
+    monkeypatch.setenv("PHOTORANKER_MODELS_PYTHON", str(tmp_path / "cuda" / "python.exe"))
+    assert ModelRuntime().python == tmp_path / "cuda" / "python.exe"

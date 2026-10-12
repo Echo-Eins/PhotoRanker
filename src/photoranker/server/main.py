@@ -7,7 +7,9 @@ import contextlib
 import logging
 import signal
 import socket
-from collections.abc import Iterator
+import sys
+import threading
+from collections.abc import Callable, Iterator
 
 import uvicorn
 
@@ -37,6 +39,17 @@ def local_hosts(port: int) -> list[str]:
 def port_busy(host: str, port: int) -> bool:
     with socket.socket() as probe:
         return probe.connect_ex((host if host != "0.0.0.0" else "127.0.0.1", port)) == 0
+
+
+def _wait_for_eof(loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> None:
+    """Читать stdin до конца: приложение на ПК закрыло трубу (выход) или его не стало —
+    плавная остановка, как по SIGTERM."""
+    with contextlib.suppress(OSError, ValueError):
+        while sys.stdin.buffer.read(4096):
+            pass
+    log.info("stdin закрыт — остановка")
+    with contextlib.suppress(RuntimeError):  # цикл уже закрыт
+        loop.call_soon_threadsafe(stop)
 
 
 def serve(config: ServerConfig) -> None:
@@ -89,6 +102,10 @@ def serve(config: ServerConfig) -> None:
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError):  # Windows: только Ctrl+C ниже
                 loop.add_signal_handler(sig, stop)
+        if config.stop_on_stdin_eof:
+            threading.Thread(
+                target=_wait_for_eof, args=(loop, stop), name="stdin-eof", daemon=True
+            ).start()
         await asyncio.gather(*(s.serve() for s in servers))
 
     log.info("сервер запущен: %s", ", ".join(f"{s.config.host}:{s.config.port}" for s in servers))

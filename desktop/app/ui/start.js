@@ -1,5 +1,7 @@
-// Стартовая страница приложения (docs/DESKTOP.md, раздел 2): серверы, сопряжение, подключение.
+// Стартовая страница приложения (docs/DESKTOP.md, разделы 2 и 14): свой сервер и компоненты
+// (самостоятельная сборка), серверы, сопряжение, подключение.
 const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
@@ -128,6 +130,159 @@ $('#link-form').onsubmit = async (e) => {
   }
 };
 
+// ---- свой сервер (самостоятельная сборка, раздел 14) ----
+
+const mb = (b) => (b >= 1 << 30 ? `${(b / 2 ** 30).toFixed(1)} ГБ` : `${Math.max(1, Math.round(b / 2 ** 20))} МБ`);
+let embedded = null; // состояние из embedded_status; null — сборка без своего сервера
+let progress = {}; // id → последний ход установки
+
+function renderEmbedded() {
+  const phase = embedded.phase;
+  const state = $('#emb-state');
+  const detail = $('#emb-detail');
+  state.className = 'name';
+  $('#emb-open').hidden = phase.state !== 'running';
+  $('#emb-restart').hidden = !['failed', 'stopped', 'running'].includes(phase.state);
+  $('#emb-restart').textContent = phase.state === 'running' ? 'Перезапустить' : 'Запустить';
+  detail.hidden = phase.state !== 'failed';
+  if (phase.state === 'starting') {
+    state.textContent = 'Сервер запускается…';
+    state.classList.add('wait');
+    $('#emb-meta').textContent = 'первый запуск после установки — до минуты';
+  } else if (phase.state === 'running') {
+    state.textContent = 'Сервер работает';
+    state.classList.add('ok');
+    $('#emb-meta').textContent = `${phase.url} · данные: ${embedded.data}`;
+  } else if (phase.state === 'failed') {
+    state.textContent = 'Сервер не запустился';
+    state.classList.add('bad');
+    $('#emb-meta').textContent = `журнал: ${embedded.log}`;
+    detail.textContent = phase.detail;
+  } else {
+    state.textContent = 'Сервер остановлен';
+    $('#emb-meta').textContent = '';
+  }
+}
+
+function renderComponents() {
+  const list = $('#component-list');
+  list.innerHTML = embedded.components.map((c) => {
+    const p = progress[c.id];
+    const busy = Boolean(p) || embedded.installing;
+    const inst = c.installed;
+    let state = '';
+    if (inst) {
+      const cls = inst.verified === false ? 'bad' : inst.verified ? 'ok' : 'warn';
+      const word = inst.verified === false ? 'стоит, но не работает' : 'стоит';
+      state = `<div class="state ${cls}">${word} · ${esc(inst.version)}${inst.detail ? ` · ${esc(inst.detail)}` : ''}</div>`;
+    } else if (!c.recommended) {
+      state = '<div class="state warn">видеокарты NVIDIA не видно — пользы от компонента не будет</div>';
+    }
+    const size = c.size ? ` · ${mb(c.size)}` : '';
+    const install = c.source === 'file' ? 'Поставить из файла…' : `Скачать и поставить${size}`;
+    const bar = p
+      ? `<div class="progress"><span>${esc(p.stage)}</span>${p.total ? `<progress max="${p.total}" value="${p.done}"></progress><span>${mb(p.done)} / ${mb(p.total)}</span>` : '<progress></progress>'}<button class="secondary" data-cancel>Отменить</button></div>`
+      : '';
+    return `<li data-id="${esc(c.id)}"><div class="grow"><div class="name">${esc(c.title)}</div>
+      <div class="meta">${esc(c.description)}</div>${state}</div>
+      <div class="actions">${inst ? `<button class="secondary" data-remove ${busy ? 'disabled' : ''}>Удалить</button>` : ''}
+        <button data-install ${busy || (c.source === 'download' && !c.recommended) ? 'disabled' : ''}>${inst ? 'Поставить заново' : install}</button></div>${bar}</li>`;
+  }).join('');
+  list.querySelectorAll('li').forEach((li) => {
+    const c = embedded.components.find((x) => x.id === li.dataset.id);
+    const btn = (s) => li.querySelector(s);
+    if (btn('[data-install]')) btn('[data-install]').onclick = () => installComponent(c);
+    if (btn('[data-remove]')) btn('[data-remove]').onclick = () => removeComponent(c);
+    if (btn('[data-cancel]')) btn('[data-cancel]').onclick = () => invoke('component_cancel');
+  });
+}
+
+async function refreshEmbedded() {
+  embedded = await invoke('embedded_status');
+  if (!embedded) return;
+  $('#this-pc').hidden = false;
+  $('#components').hidden = false;
+  renderEmbedded();
+  renderComponents();
+}
+
+async function installComponent(c) {
+  let pack = null;
+  if (c.source === 'file') {
+    pack = await invoke('pick_component_pack');
+    if (!pack) return;
+  } else if (!confirm(`Скачать «${c.title}» (${mb(c.size)}) с PyPI и поставить? Сервер перезапустится после установки.`)) {
+    return;
+  }
+  try {
+    progress[c.id] = { stage: 'подготовка', done: 0, total: 0 };
+    renderComponents();
+    await invoke('component_install', { id: c.id, pack });
+  } catch (e) {
+    delete progress[c.id];
+    notice(String(e), true);
+    renderComponents();
+  }
+}
+
+async function removeComponent(c) {
+  if (!confirm(`Удалить «${c.title}»? Сервер перезапустится.`)) return;
+  try {
+    notice(`Удаляем «${c.title}»…`);
+    await invoke('component_remove', { id: c.id });
+    notice('');
+  } catch (e) {
+    notice(String(e), true);
+  }
+  await refreshEmbedded();
+}
+
+/** Вход в свой сервер без лишнего шага: при запуске приложения, если других серверов нет. */
+async function autoEnter() {
+  if (sessionStorage.getItem('entered') || location.hash === '#components' || location.search) return;
+  if (embedded?.phase.state !== 'running') return;
+  const paired = await invoke('servers');
+  if (paired.some((s) => s.fingerprint)) return; // есть сопряжённые — выбирает человек
+  const local = await invoke('local_server').catch(() => null);
+  if (!local) return;
+  sessionStorage.setItem('entered', '1');
+  await connect(local.id);
+}
+
+$('#emb-open').onclick = async () => {
+  const local = await invoke('local_server').catch(() => null);
+  if (local) await connect(local.id);
+  else notice('Сервер этого компьютера не отвечает', true);
+};
+$('#emb-restart').onclick = async () => {
+  try {
+    await invoke('embedded_restart');
+  } catch (e) {
+    notice(String(e), true);
+  }
+};
+
+listen('embedded', async (e) => {
+  if (!embedded) return;
+  embedded.phase = e.payload;
+  renderEmbedded();
+  if (e.payload.state === 'running') {
+    await render();
+    await autoEnter();
+  }
+});
+listen('component-progress', (e) => {
+  progress[e.payload.id] = e.payload;
+  if (embedded) renderComponents();
+});
+listen('component-done', async (e) => {
+  delete progress[e.payload.id];
+  const c = embedded?.components.find((x) => x.id === e.payload.id);
+  if (e.payload.ok) notice(`«${c?.title ?? e.payload.id}» поставлен${e.payload.detail ? `: ${e.payload.detail}` : ''}`);
+  else notice(`«${c?.title ?? e.payload.id}»: ${e.payload.detail ?? 'не получилось'}`, true);
+  await refreshEmbedded();
+});
+
 (async () => {
   const info = await invoke('app_info');
   $('#version').textContent = `Приложение ${info.version}`;
@@ -135,7 +290,10 @@ $('#link-form').onsubmit = async (e) => {
   if (params.get('reason') === 'unauthorized') notice('Сервер отозвал это устройство — нужно сопряжение заново.', true);
   else if (params.get('reason') === 'pair') notice('Нужно сопряжение с сервером.', true);
   else if (info.secrets_warning) notice(info.secrets_warning, true);
+  await refreshEmbedded();
+  if (location.hash === '#components') $('#components').scrollIntoView();
   await render();
+  await autoEnter();
   const link = params.get('link');
   if (link) {
     try {

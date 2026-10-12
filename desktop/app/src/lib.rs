@@ -5,11 +5,13 @@
 //! раскладка, отмена. Значок в области уведомлений, уведомления ОС, один экземпляр,
 //! ссылки `photoranker://pair`, обновление через свой сервер.
 
+mod embedded_host;
 mod proxy;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use photoranker_desktop::client::{self, Client};
@@ -22,7 +24,7 @@ use photoranker_desktop::{cards, discovery, manifest, scan};
 use serde::{Deserialize, Serialize};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
@@ -57,6 +59,8 @@ pub struct App {
     server: Mutex<Option<Server>>,
     import: Mutex<Option<Import>>,
     plans: Mutex<HashMap<String, Plan>>,
+    /// Встроенный сервер самостоятельной сборки (Windows); нет среды сервера — не задан.
+    embedded: OnceLock<Arc<embedded_host::Host>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -162,13 +166,61 @@ fn parse_pair_link(link: String) -> Res<PairLink> {
     PairLink::parse(&link).map_err(err)
 }
 
-/// Сервер этого компьютера — если запущен.
+/// Сервер этого компьютера — если запущен: встроенный (самостоятельная сборка) или свой.
 #[tauri::command]
 async fn local_server(app: tauri::State<'_, App>) -> Res<Option<Server>> {
-    match pair::connect_local(&app.state, &local_url()).await {
+    let url = app.embedded.get().and_then(|h| h.url()).unwrap_or_else(local_url);
+    match pair::connect_local(&app.state, &url).await {
         Ok(s) => Ok(Some(s)),
         Err(_) => Ok(None),
     }
+}
+
+// --- встроенный сервер и компоненты (docs/DESKTOP.md, раздел 14) ----------------------------
+
+/// Состояние встроенного сервера и компонентов; None — сборка без сервера (только клиент).
+#[tauri::command]
+fn embedded_status(app: tauri::State<'_, App>) -> Option<embedded_host::Status> {
+    app.embedded.get().map(|h| embedded_host::status(h))
+}
+
+#[tauri::command]
+async fn embedded_restart(handle: AppHandle, app: tauri::State<'_, App>) -> Res<String> {
+    let host = app.embedded.get().cloned().ok_or("в этой сборке нет своего сервера")?;
+    host.restart(&handle).await
+}
+
+#[tauri::command]
+fn component_install(handle: AppHandle, app: tauri::State<'_, App>, id: String, pack: Option<PathBuf>) -> Res<()> {
+    let host = app.embedded.get().cloned().ok_or("в этой сборке нет своего сервера")?;
+    embedded_host::install(host, handle, id, pack)
+}
+
+#[tauri::command]
+fn component_cancel(app: tauri::State<'_, App>) {
+    if let Some(h) = app.embedded.get() {
+        embedded_host::cancel(h);
+    }
+}
+
+#[tauri::command]
+async fn component_remove(handle: AppHandle, app: tauri::State<'_, App>, id: String) -> Res<()> {
+    let host = app.embedded.get().cloned().ok_or("в этой сборке нет своего сервера")?;
+    embedded_host::remove(&host, &handle, &id).await
+}
+
+#[tauri::command]
+async fn pick_component_pack(handle: AppHandle) -> Option<PathBuf> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    handle
+        .dialog()
+        .file()
+        .set_title("Пакет компонента PhotoRanker")
+        .add_filter("Пакет компонента", &["zip"])
+        .pick_file(move |f| {
+            let _ = tx.send(f.and_then(|p| p.into_path().ok()));
+        });
+    rx.await.ok().flatten()
 }
 
 /// Подключиться: посредник начинает пересылать этому серверу, окно открывает интерфейс.
@@ -603,7 +655,7 @@ async fn check_update(handle: AppHandle, app: tauri::State<'_, App>, install: bo
 
 // --- фон: события сервера, карты, значок ---------------------------------------------------
 
-fn notify(handle: &AppHandle, title: &str, body: &str) {
+pub(crate) fn notify(handle: &AppHandle, title: &str, body: &str) {
     let _ = handle.notification().builder().title(title).body(body).show();
 }
 
@@ -757,6 +809,7 @@ pub fn run() {
             server: Mutex::new(None),
             import: Mutex::new(None),
             plans: Mutex::new(HashMap::new()),
+            embedded: OnceLock::new(),
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -784,6 +837,12 @@ pub fn run() {
             settings,
             set_setting,
             check_update,
+            embedded_status,
+            embedded_restart,
+            component_install,
+            component_cancel,
+            component_remove,
+            pick_component_pack,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -803,7 +862,19 @@ pub fn run() {
             let open = MenuItem::with_id(app, "open", "Открыть", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "Пауза / продолжить загрузку", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &pause, &quit])?;
+            // своя среда сервера (самостоятельная сборка) — поднять сервер сразу
+            let host = embedded_host::Host::discover(&handle);
+            let components = MenuItem::with_id(app, "components", "Компоненты…", host.is_some(), None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &pause, &components, &quit])?;
+            if let Some(host) = host {
+                let _ = app.state::<App>().embedded.set(host.clone());
+                let h = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = host.start(&h).await {
+                        notify(&h, "Сервер не запустился", e.lines().next().unwrap_or_default());
+                    }
+                });
+            }
             let mut tray =
                 TrayIconBuilder::with_id(TRAY_ID).menu(&menu).tooltip("PhotoRanker").on_menu_event(|app, e| {
                     match e.id().as_ref() {
@@ -813,6 +884,14 @@ pub fn run() {
                                 app.state::<App>().import.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
                             {
                                 if i.control.is_paused() { i.control.resume() } else { i.control.pause() }
+                            }
+                        }
+                        "components" => {
+                            show_main(app);
+                            if let Some(w) = app.get_webview_window("main")
+                                && let Ok(url) = format!("{}#components", start_url()).parse()
+                            {
+                                let _ = w.navigate(url);
                             }
                         }
                         "quit" => app.exit(0),
@@ -843,20 +922,32 @@ pub fn run() {
         .on_window_event(|window, event| {
             // закрытие окна при идущей загрузке — в значок
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let importing = window.state::<App>().import.lock().unwrap_or_else(|e| e.into_inner()).is_some();
-                if importing {
+                let app = window.state::<App>();
+                let importing = app.import.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                // свой сервер анализирует — закрытие окна не должно его останавливать
+                let analysing = app.embedded.get().is_some_and(|h| h.busy.load(Ordering::Relaxed));
+                if importing || analysing {
                     api.prevent_close();
                     let _ = window.hide();
-                    notify(
-                        window.app_handle(),
-                        "Загрузка продолжается",
-                        "PhotoRanker работает в значке области уведомлений",
-                    );
+                    let what = if importing {
+                        "Загрузка продолжается"
+                    } else {
+                        "Анализ продолжается"
+                    };
+                    notify(window.app_handle(), what, "PhotoRanker работает в значке области уведомлений");
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("приложение PhotoRanker");
+        .build(tauri::generate_context!())
+        .expect("приложение PhotoRanker")
+        .run(|handle, event| {
+            // выход: свой сервер — плавно (дописывает кадр анализа, задание вернётся в очередь)
+            if let RunEvent::Exit = event
+                && let Some(host) = handle.state::<App>().embedded.get()
+            {
+                host.stop_blocking();
+            }
+        });
 }
 
 #[cfg(test)]

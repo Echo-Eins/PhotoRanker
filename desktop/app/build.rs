@@ -26,6 +26,12 @@ const COMMANDS: &[&str] = &[
     "settings",
     "set_setting",
     "check_update",
+    "embedded_status",
+    "embedded_restart",
+    "component_install",
+    "component_cancel",
+    "component_remove",
+    "pick_component_pack",
 ];
 
 fn main() {

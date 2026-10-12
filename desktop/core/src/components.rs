@@ -292,11 +292,7 @@ async fn fetch(
         return Err(Error::Network(format!("{}: HTTP {status}", wheel.url)));
     }
     // сервер мог не поддержать Range (200) — тогда файл заново
-    let mut file = if resumed {
-        fs::OpenOptions::new().append(true).open(part)?
-    } else {
-        File::create(part)?
-    };
+    let mut file = if resumed { fs::OpenOptions::new().append(true).open(part)? } else { File::create(part)? };
     let mut written = if resumed { have } else { 0 };
     on_bytes(written);
     let mut stream = response.bytes_stream();
@@ -476,7 +472,12 @@ pub async fn install_cuda(
         let r = report.clone();
         let start = base;
         let path = download(&http, w, &layout.downloads(), &cancel, |have| {
-            r(Progress { id: CUDA.into(), stage: format!("скачивание {}", w.name), done: start + have.min(w.size), total })
+            r(Progress {
+                id: CUDA.into(),
+                stage: format!("скачивание {}", w.name),
+                done: start + have.min(w.size),
+                total,
+            })
         })
         .await?;
         base += w.size;
@@ -492,7 +493,9 @@ pub async fn install_cuda(
             let _ = fs::remove_dir_all(&stage);
             return Err(Error::Cancelled);
         }
-        report(Progress { id: CUDA.into(), stage: "распаковка".into(), done: k as u64, total: files.len() as u64 });
+        report(Progress {
+            id: CUDA.into(), stage: "распаковка".into(), done: k as u64, total: files.len() as u64
+        });
         bytes += unpack_wheel(path, &site)?;
     }
     let runtime_python = layout.runtime.join("python");
@@ -581,7 +584,8 @@ pub fn run_check(python: &Path, script: &str, args: &[&Path], timeout: Duration)
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+        let tail: String =
+            stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
         return Err(Error::Other(tail));
     }
     let last = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or_default();
@@ -737,7 +741,9 @@ fn unpack_pack(
             f.write_all(&buf[..n])?;
             done += n as u64;
             if done % (64 << 20) < n as u64 {
-                on_progress(Progress { id: OSEDIFF.into(), stage: "распаковка".into(), done, total: manifest.bytes });
+                on_progress(Progress {
+                    id: OSEDIFF.into(), stage: "распаковка".into(), done, total: manifest.bytes
+                });
             }
         }
         if &hex(&h.finalize()) != expected {
@@ -748,7 +754,12 @@ fn unpack_pack(
     if let Some(missing) = manifest.files.keys().find(|k| !seen.contains_key(*k)) {
         return Err(Error::Pack(format!("в пакете нет файла {missing}")));
     }
-    on_progress(Progress { id: OSEDIFF.into(), stage: "распаковка".into(), done: manifest.bytes, total: manifest.bytes });
+    on_progress(Progress {
+        id: OSEDIFF.into(),
+        stage: "распаковка".into(),
+        done: manifest.bytes,
+        total: manifest.bytes,
+    });
     Ok(())
 }
 

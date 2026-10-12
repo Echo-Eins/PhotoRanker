@@ -15,6 +15,21 @@
       <p class="mute" id="version"></p>
     </header>
     <div id="notice" class="notice" hidden></div>
+    <section id="this-pc" hidden>
+      <h2>Этот компьютер</h2>
+      <div class="embedded" aria-live="polite">
+        <div class="row"><div class="grow"><div class="name" id="emb-state">Сервер запускается…</div>
+          <div class="meta" id="emb-meta"></div></div>
+          <button id="emb-open" hidden>Открыть</button>
+          <button id="emb-restart" class="secondary" hidden>Перезапустить</button></div>
+        <pre id="emb-detail" class="detail" hidden></pre>
+      </div>
+    </section>
+    <section id="components" hidden>
+      <h2>Компоненты</h2>
+      <p class="mute">Необязательные части, которые не входят в установщик: ставятся отсюда и удаляются без следа.</p>
+      <ul id="component-list" class="servers components"></ul>
+    </section>
     <section>
       <h2>Серверы</h2>
       <ul id="servers" class="servers" aria-live="polite"><li class="mute">Ищем серверы…</li></ul>

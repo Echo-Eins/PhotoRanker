@@ -26,7 +26,8 @@ key="$HOME/.config/photoranker/desktop-updater.key"
 
 run() {
     local env=(-e CARGO_HOME=/cache/cargo -e CARGO_TARGET_DIR=/src/desktop/target-docker -e HOME=/home/builder
-               -e XWIN_CACHE_DIR=/cache/xwin -e CARGO_BUILD_JOBS="${JOBS:-4}" -e PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin)
+               -e XWIN_CACHE_DIR=/cache/xwin -e CARGO_BUILD_JOBS="${JOBS:-4}" -e PATH=/opt/cargo/bin:/usr/local/bin:/usr/bin:/bin
+               -e XDG_CACHE_HOME=/cache/xdg)  # инструменты Tauri (NSIS, WebView2) — между сборками
     if [[ -f "$key" ]]; then
         env+=(-e TAURI_SIGNING_PRIVATE_KEY="$(cat "$key")" -e TAURI_SIGNING_PRIVATE_KEY_PASSWORD="")
     fi
@@ -43,6 +44,10 @@ case "${1:-}" in
         run bash -c "cd app && cargo tauri build --bundles appimage,deb --config '$cfg'"
         ;;
     windows)
+        # самостоятельная сборка: среда сервера — tools/windows_bundle.py runtime (раздел 14)
+        if [[ ! -f "$here/target-docker/windows-runtime/runtime/manifest.json" ]]; then
+            echo "нет среды сервера: .venv/bin/python tools/windows_bundle.py runtime" >&2; exit 2
+        fi
         if [[ -f "$key" ]]; then cfg='{}'; else cfg='{"bundle":{"createUpdaterArtifacts":false}}'; fi
         run bash -c "cd app && cargo tauri build --runner cargo-xwin --target x86_64-pc-windows-msvc --bundles nsis --config '$cfg'"
         ;;

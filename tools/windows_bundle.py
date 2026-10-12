@@ -310,6 +310,18 @@ def install_wheels(wheels: list[dict[str, Any]], python: str, target: Path) -> N
     shutil.rmtree(target / "bin", ignore_errors=True)  # запускалки Linux от pip — не нужны
 
 
+def prune_tests(site: Path) -> int:
+    """Тесты внутри библиотек (scipy, sklearn, numba, sympy…) серверу не нужны: около 115 МБ.
+    Каталоги tests и test удаляются только внутри пакетов (рядом есть __init__.py), а не
+    модули вроде numpy.testing."""
+    removed = 0
+    for d in sorted(site.rglob("*"), key=lambda p: len(p.parts)):
+        if d.is_dir() and d.name in ("tests", "test") and (d.parent / "__init__.py").is_file():
+            removed += tree_size(d)[1]
+            shutil.rmtree(d)
+    return removed
+
+
 def build_app_packages(target: Path) -> str:
     """photoranker и photoranker_models — отдельным каталогом app, не в site-packages: процесс
     OSEDiff (Python 3.12) берёт оттуда photoranker_models и не должен видеть колёса 3.14."""
@@ -397,6 +409,7 @@ def cmd_runtime(_: argparse.Namespace) -> None:
     check_magic(python_dir)
     site = python_dir / "Lib" / "site-packages"
     install_wheels(spec["runtime"], "3.14", site)
+    pruned = prune_tests(site)
     wheel = build_app_packages(runtime / "app")
     # пути поиска модулей встроенного Python — только эти (._pth: PYTHONPATH и реестр не
     # действуют); app — пакеты приложения, site-packages — колёса
@@ -442,7 +455,7 @@ def cmd_runtime(_: argparse.Namespace) -> None:
     print(
         f"{STAGE.relative_to(REPO)}: {files} файлов, {size / 2**20:.0f} МБ (модели "
         f"{dir_mb(runtime / 'models'):.0f} МБ, Python {dir_mb(python_dir):.0f} МБ); "
-        f"не скомпилировано {failed}"
+        f"не скомпилировано {failed}, тестов библиотек убрано {pruned / 2**20:.0f} МБ"
     )
 
 

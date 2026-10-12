@@ -21,3 +21,18 @@ input { background: #0d1117; color: var(--fg); border: 1px solid var(--line); bo
 .fingerprint { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
 .fingerprint code { display: block; font: 15px/1.6 ui-monospace, monospace; word-spacing: .3em; margin: 6px 0; }
 details { margin-top: 18px; } summary { cursor: pointer; color: var(--mute); }
+.embedded { padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.embedded .row { display: flex; align-items: center; gap: 12px; }
+.embedded .grow, .components .grow { flex: 1; min-width: 0; }
+.embedded .name, .components .name { font-weight: 600; }
+.embedded .meta, .components .meta { color: var(--mute); font-size: 13px; }
+.embedded .name.ok::before { content: "● "; color: var(--ok); }
+.embedded .name.bad::before { content: "● "; color: var(--bad); }
+.embedded .name.wait::before { content: "● "; color: var(--warn); }
+.detail { margin: 10px 0 0; padding: 8px 10px; max-height: 220px; overflow: auto; white-space: pre-wrap; background: #0d1117; border: 1px solid var(--line); border-radius: 8px; font: 12px/1.45 ui-monospace, monospace; color: var(--mute); }
+.components li { align-items: flex-start; flex-wrap: wrap; }
+.components .state { font-size: 13px; margin-top: 4px; }
+.components .state.ok { color: var(--ok); } .components .state.bad { color: var(--bad); } .components .state.warn { color: var(--warn); }
+.components .actions { display: flex; gap: 8px; }
+.components .progress { flex-basis: 100%; display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--mute); }
+.components progress { flex: 1; height: 8px; accent-color: var(--accent); }

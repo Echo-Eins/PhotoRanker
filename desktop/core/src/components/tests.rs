@@ -209,11 +209,8 @@ fn fake_runtime(root: &Path, wheels: &[Wheel]) -> Layout {
 async fn cuda_component_is_installed_whole_with_its_own_python_first_in_sys_path() {
     let ort = wheel_bytes(&[("onnxruntime/__init__.py", b"# gpu\n"), ("onnxruntime/capi/x.pyd", b"MZ")]);
     let nv = wheel_bytes(&[("nvidia/cudnn/bin/cudnn64_9.dll", b"MZ")]);
-    let files = serve(
-        HashMap::from([("/ort.whl".to_string(), ort.clone()), ("/nv.whl".to_string(), nv.clone())]),
-        None,
-        true,
-    );
+    let files =
+        serve(HashMap::from([("/ort.whl".to_string(), ort.clone()), ("/nv.whl".to_string(), nv.clone())]), None, true);
     let tmp = tempfile::tempdir().unwrap();
     let wheels = vec![
         Wheel {
@@ -234,9 +231,8 @@ async fn cuda_component_is_installed_whole_with_its_own_python_first_in_sys_path
     let layout = fake_runtime(tmp.path(), &wheels);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let s = seen.clone();
-    let installed = install_cuda(&layout, Arc::new(AtomicBool::new(false)), move |p| s.lock().unwrap().push(p))
-        .await
-        .unwrap();
+    let installed =
+        install_cuda(&layout, Arc::new(AtomicBool::new(false)), move |p| s.lock().unwrap().push(p)).await.unwrap();
     assert_eq!(installed.version, "1.31.0");
     assert_eq!(layout.installed(CUDA), Some(installed));
     let dir = layout.dir(CUDA);
@@ -254,7 +250,10 @@ async fn cuda_component_is_installed_whole_with_its_own_python_first_in_sys_path
     assert!(fs::read_dir(layout.downloads()).unwrap().next().is_none(), "скачанное убрано");
     let progress = seen.lock().unwrap();
     assert!(progress.iter().any(|p| p.stage.starts_with("скачивание")));
-    assert_eq!(progress.iter().filter(|p| p.stage.starts_with("скачивание")).map(|p| p.total).max(), Some((ort.len() + nv.len()) as u64));
+    assert_eq!(
+        progress.iter().filter(|p| p.stage.starts_with("скачивание")).map(|p| p.total).max(),
+        Some((ort.len() + nv.len()) as u64)
+    );
 
     // проверка забраковала — компонент стоит, но не используется
     record_check(&layout, CUDA, false, Some("драйвер".into())).unwrap();

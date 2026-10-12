@@ -26,9 +26,7 @@ fn runtime_with(root: &Path, script: &str) -> Spec {
 }
 
 fn env_of(c: &Command) -> Vec<(String, Option<String>)> {
-    c.get_envs()
-        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned())))
-        .collect()
+    c.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|v| v.to_string_lossy().into_owned()))).collect()
 }
 
 #[test]

@@ -721,3 +721,54 @@ def test_release_idle_gives_the_gpu_to_analysis(tmp_path: Path) -> None:
         assert again.state == "done" and not svc.fake_workers[-1].closed
     finally:
         svc.close()
+
+
+def test_osediff_models_from_the_component_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Приложение на ПК (Windows): модель OSEDiff — в каталоге компонента, а не в каталоге
+    моделей установки; процесс torch получает этот каталог. Без компонента — подсказка, где
+    его поставить, а не про tools/ из исходников."""
+    from photoranker.pipeline.models import ModelRuntime
+    from photoranker.server.restore import RestoreService
+
+    models = tmp_path / "models"
+    models.mkdir()
+    component = tmp_path / "components" / "osediff" / "models"
+    (component / "osediff").mkdir(parents=True)
+    (component / "osediff" / "osediff.json").write_text("{}")
+    loaded: list[ModelRuntime] = []
+
+    def factory(rt: ModelRuntime) -> Any:
+        loaded.append(rt)
+        return FakeTorchWorker(rt)
+
+    monkeypatch.setenv("PHOTORANKER_EMBEDDED", "1")
+    svc = RestoreService(
+        tmp_path / "restore",
+        ModelRuntime(models_dir=models, device="cpu"),
+        worker_factory=factory,
+        verify=False,
+        torch_python=None,
+    )
+    try:
+        assert "Компоненты" in (svc.availability(R.MODES["enhance"]) or "")
+    finally:
+        svc.close()
+    svc = RestoreService(
+        tmp_path / "restore",
+        ModelRuntime(models_dir=models, device="cpu"),
+        worker_factory=factory,
+        verify=False,
+        torch_python=Path(sys.executable),
+        torch_models_dir=component,
+    )
+    try:
+        assert svc.availability(R.MODES["enhance"]) is None
+        record, path = photo(tmp_path)
+        t = wait(svc, svc.submit(record, path, "enhance", (0, 0, 64, 64), path.name).id)
+        assert t.state == "done", t.json()
+        (torch_rt,) = [rt for rt in loaded if rt.python == Path(sys.executable)]
+        assert torch_rt.models_dir == component  # модель — из каталога компонента
+    finally:
+        svc.close()

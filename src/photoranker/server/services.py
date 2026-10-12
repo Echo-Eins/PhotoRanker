@@ -88,6 +88,11 @@ def torch_python(config: ServerConfig) -> Path | None:
     return None
 
 
+def _env_path(name: str) -> Path | None:
+    value = os.environ.get(name)
+    return Path(value) if value else None
+
+
 def _setup(config: ServerConfig, *, people: bool = False) -> AnalysisSetup:
     """Каждое задание — заново: модели могли поставить (и узнавание — включить), пока
     сервер работает."""
@@ -204,6 +209,7 @@ def start(
         ModelRuntime(models_dir=config.models_dir or default_models_dir(), device=config.device),
         events.publish,
         torch_python=torch_python(config),
+        torch_models_dir=_env_path("PHOTORANKER_TORCH_MODELS_DIR"),
     )
     watcher.on_change = lambda _shoot, _revision: atlas.mark_dirty()
     watcher.start()

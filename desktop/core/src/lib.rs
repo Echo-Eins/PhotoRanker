@@ -3,6 +3,7 @@
 
 pub mod cards;
 pub mod client;
+pub mod components;
 pub mod discovery;
 pub mod hash;
 pub mod layout;

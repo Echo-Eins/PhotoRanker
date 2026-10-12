@@ -22,6 +22,7 @@ Restormer до 1,5 — на 8 ГБ помещаются вместе; перез
 import dataclasses
 import json
 import logging
+import os
 import shutil
 import threading
 import time
@@ -123,11 +124,15 @@ class RestoreService:
         tile: int = R.TILE,
         verify: bool = True,
         torch_python: Path | None = None,
+        torch_models_dir: Path | None = None,
     ) -> None:
         self.root = root
         self.runtime = runtime
         # интерпретатор среды с torch (OSEDiff); None — «Улучшить детали» недоступно
         self.torch_python = torch_python
+        # модели среды с torch (OSEDiff) — свой каталог у компонента приложения на ПК;
+        # None — общий каталог моделей
+        self.torch_models_dir = torch_models_dir
         self.publish = publish or (lambda _t, _d: None)
         self.worker_factory = worker_factory
         self.tile = tile
@@ -160,9 +165,14 @@ class RestoreService:
         """Почему вид недоступен; None — доступен."""
         models = self.runtime.models_dir
         if m.engine == "torch":
+            embedded = bool(os.environ.get("PHOTORANKER_EMBEDDED"))
             if self.torch_python is None or not self.torch_python.is_file():
+                if embedded:
+                    return "поставьте компонент «Улучшить детали» (приложение → Компоненты)"
                 return "нет среды с torch (tools/models_env.py; serve --torch-python)"
-            if not (models / m.model / "osediff.json").is_file():
+            if not ((self.torch_models_dir or models) / m.model / "osediff.json").is_file():
+                if embedded:
+                    return "компонент «Улучшить детали» неполон — поставьте его заново"
                 return "модель не собрана: tools/export_osediff.py"
             return None
         files = [a for a in RESTORE_ASSETS if a.name.startswith(f"{m.model}-")]
@@ -381,7 +391,11 @@ class RestoreService:
             runtime = self.runtime
             if m.engine == "torch":
                 assert self.torch_python is not None
-                runtime = dataclasses.replace(runtime, python=self.torch_python)
+                runtime = dataclasses.replace(
+                    runtime,
+                    python=self.torch_python,
+                    models_dir=self.torch_models_dir or runtime.models_dir,
+                )
             worker = self._workers[m.engine] = self.worker_factory(runtime)
         if mode not in self._models:
             backend = "osediff" if m.engine == "torch" else "restore"

@@ -42,6 +42,7 @@ dev = [
     "ruff>=0.14",
     "mypy>=1.18",
     "types-jsonschema>=4.23",
+    "uv>=0.12",  # разрешение зависимостей под Windows: tools/windows_bundle.py lock
 ]
 
 [project.scripts]

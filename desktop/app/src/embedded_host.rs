@@ -108,6 +108,10 @@ impl Host {
         if let Some(url) = self.url() {
             return Ok(url);
         }
+        if let Err(detail) = self.spec.verify() {
+            self.set_phase(handle, Phase::Failed { detail: detail.clone() });
+            return Err(detail);
+        }
         self.set_phase(handle, Phase::Starting);
         let spec = self.spec.clone();
         let started = tauri::async_runtime::spawn_blocking(move || {

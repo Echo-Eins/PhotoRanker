@@ -55,9 +55,37 @@ impl Spec {
         self.data.join("logs").join("embedded.log")
     }
 
-    /// Есть ли в установке среда сервера.
+    /// Самостоятельная ли это сборка (в установке есть опись среды сервера).
     pub fn present(&self) -> bool {
-        self.python().is_file() && self.runtime.join("manifest.json").is_file()
+        self.runtime.join("manifest.json").is_file()
+    }
+
+    /// Цела ли среда: Python, пакеты приложения, ONNX Runtime и модели из описи. Оборванная
+    /// установка (в тихом режиме NSIS не проверяет место и при ошибке записи просто
+    /// останавливается) — понятная причина, а не «сервер не запустился».
+    pub fn verify(&self) -> std::result::Result<(), String> {
+        let manifest: serde_json::Value = fs::read_to_string(self.runtime.join("manifest.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        let mut need = vec![
+            self.python(),
+            self.runtime.join("app").join("photoranker").join("__init__.py"),
+            self.runtime.join("python").join("Lib").join("site-packages").join("onnxruntime"),
+        ];
+        for m in manifest["models"].as_array().into_iter().flatten() {
+            if let Some(name) = m["name"].as_str() {
+                need.push(self.runtime.join("models").join(name));
+            }
+        }
+        match need.iter().find(|p| !p.exists()) {
+            None => Ok(()),
+            Some(missing) => Err(format!(
+                "установка неполная: нет {}. Переустановите PhotoRanker и проверьте, хватает ли места на \
+                 диске (программе нужно около 3 ГБ)",
+                missing.display()
+            )),
+        }
     }
 
     /// Команда запуска на порту port: аргументы и окружение (без запуска — проверяемо).

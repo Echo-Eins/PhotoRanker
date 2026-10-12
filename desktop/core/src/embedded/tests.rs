@@ -15,6 +15,9 @@ fn runtime_with(root: &Path, script: &str) -> Spec {
     fs::create_dir_all(&python).unwrap();
     fs::create_dir_all(runtime.join("models")).unwrap();
     fs::write(runtime.join("manifest.json"), "{}").unwrap();
+    fs::create_dir_all(python.join("Lib/site-packages/onnxruntime")).unwrap();
+    fs::create_dir_all(runtime.join("app/photoranker")).unwrap();
+    fs::write(runtime.join("app/photoranker/__init__.py"), "").unwrap();
     let exe = python.join("python");
     fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
     #[cfg(unix)]
@@ -116,4 +119,23 @@ async fn real_server_starts_and_stops_gracefully_by_closing_stdin() {
     assert!(started.elapsed() < Duration::from_secs(30));
     let log = fs::read_to_string(spec.data.join("logs").join("server.log")).unwrap();
     assert!(log.contains("stdin закрыт") && log.contains("сервер остановлен"), "{log}");
+}
+
+#[test]
+fn a_truncated_install_is_reported_not_silently_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let spec = runtime_with(tmp.path(), "exit 0");
+    fs::write(
+        spec.runtime.join("manifest.json"),
+        r#"{"models": [{"name": "yolo26m-seg-fp16.onnx"}]}"#,
+    )
+    .unwrap();
+    // модели нет — установка оборвалась
+    let err = spec.verify().unwrap_err();
+    assert!(err.contains("неполная") && err.contains("yolo26m-seg-fp16.onnx"), "{err}");
+    fs::write(spec.runtime.join("models/yolo26m-seg-fp16.onnx"), "").unwrap();
+    assert!(spec.verify().is_ok());
+    // нет Python — тоже неполная, а сборка по-прежнему самостоятельная (опись на месте)
+    fs::remove_file(spec.python()).unwrap();
+    assert!(spec.present() && spec.verify().unwrap_err().contains("python"));
 }

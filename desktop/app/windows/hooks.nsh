@@ -20,6 +20,21 @@
   ${EndIf}
 !macroend
 
+; Место на диске: среда сервера с моделями — около 2,2 ГБ. В тихом режиме (/S, обновления)
+; NSIS места не проверяет и при ошибке записи останавливается на середине — проверить заранее.
+!define PR_NEED_MB 3000
+
+!macro NSIS_HOOK_PREINSTALL
+  ${GetRoot} "$INSTDIR" $R6
+  ${DriveSpace} "$R6\" "/D=F /S=M" $R5
+  ${If} $R5 < ${PR_NEED_MB}
+    IfSilent +2
+    MessageBox MB_ICONSTOP|MB_OK "На диске $R6 мало места: PhotoRanker нужно около 3 ГБ, свободно $R5 МБ.$\r$\nОсвободите место и запустите установку снова."
+    SetErrorLevel 3
+    Quit
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   !insertmacro PR_VCREDIST_PRESENT $R7
   ${If} $R7 != 1

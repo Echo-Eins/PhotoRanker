@@ -73,8 +73,10 @@ def default_workers() -> int:
 
 
 @functools.cache
+@functools.cache
 def code_version() -> str:
-    """Версия пакета и коммит (с пометкой о незакоммиченных изменениях), если есть git."""
+    """Версия пакета и коммит (с пометкой о незакоммиченных изменениях), если есть git. Один
+    раз за процесс: /health и каждый запуск анализа не запускают git заново."""
     version = photoranker.__version__
     src = Path(photoranker.__file__).resolve().parent
     try:

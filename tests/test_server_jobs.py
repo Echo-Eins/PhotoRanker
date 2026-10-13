@@ -312,3 +312,25 @@ def test_models_python_from_environment(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert ModelRuntime().python == Path(sys.executable)
     monkeypatch.setenv("PHOTORANKER_MODELS_PYTHON", str(tmp_path / "cuda" / "python.exe"))
     assert ModelRuntime().python == tmp_path / "cuda" / "python.exe"
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd/0").exists(), reason="нужен /proc (Linux)")
+def test_children_do_not_inherit_the_app_pipe(tmp_path: Path) -> None:
+    """Сервер забирает трубу stdin приложения себе: дочерние процессы (git, процесс моделей)
+    получают пустой ввод — в Windows наследование трубы, из которой читает поток, вешало бы
+    каждый их запуск. Своя копия по-прежнему видит данные и закрытие трубы."""
+    import subprocess
+    import sys
+
+    code = (
+        "import subprocess\n"
+        "from photoranker.server.main import private_stdin\n"
+        "pipe = private_stdin()\n"
+        "child = subprocess.run(['readlink', '/proc/self/fd/0'], capture_output=True, text=True)\n"
+        "print('child', child.stdout.strip())\n"
+        "print('read', pipe.read().decode())\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], input=b"hello", capture_output=True, timeout=30, check=True
+    ).stdout.decode()
+    assert "child /dev/null" in out and "read hello" in out, out

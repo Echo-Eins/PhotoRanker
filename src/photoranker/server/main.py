@@ -5,11 +5,12 @@
 import asyncio
 import contextlib
 import logging
+import os
 import signal
 import socket
-import sys
 import threading
 from collections.abc import Callable, Iterator
+from typing import BinaryIO
 
 import uvicorn
 
@@ -41,11 +42,33 @@ def port_busy(host: str, port: int) -> bool:
         return probe.connect_ex((host if host != "0.0.0.0" else "127.0.0.1", port)) == 0
 
 
-def _wait_for_eof(loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> None:
-    """Читать stdin до конца: приложение на ПК закрыло трубу (выход) или его не стало —
+def private_stdin() -> BinaryIO:
+    """Забрать stdin себе, а процессу (и его детям) — пустой ввод.
+
+    В Windows поток, ждущий чтения из синхронной трубы stdin, блокирует её дублирование:
+    subprocess при каждом запуске наследует стандартный ввод (DuplicateHandle), и любой
+    дочерний процесс — git для версии в /health, процесс моделей — висел бы, пока приложение
+    держит трубу открытой. Поэтому трубу читает только своя копия, а стандартный ввод —
+    NUL."""
+    own = os.dup(0)  # копия не наследуется детьми
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    if os.name == "nt":  # subprocess берёт стандартный ввод через GetStdHandle
+        import ctypes
+        import msvcrt
+
+        ctypes.windll.kernel32.SetStdHandle(-10, msvcrt.get_osfhandle(0))  # type: ignore[attr-defined]
+    return os.fdopen(own, "rb", buffering=0)
+
+
+def _wait_for_eof(
+    loop: asyncio.AbstractEventLoop, stop: Callable[[], None], pipe: BinaryIO
+) -> None:
+    """Читать трубу до конца: приложение на ПК закрыло её (выход) или его не стало —
     плавная остановка, как по SIGTERM."""
     with contextlib.suppress(OSError, ValueError):
-        while sys.stdin.buffer.read(4096):
+        while pipe.read(4096):
             pass
     log.info("stdin закрыт — остановка")
     with contextlib.suppress(RuntimeError):  # цикл уже закрыт
@@ -53,6 +76,8 @@ def _wait_for_eof(loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> 
 
 
 def serve(config: ServerConfig) -> None:
+    # до запуска служб: их потоки и процессы не должны унаследовать трубу приложения
+    pipe = private_stdin() if config.stop_on_stdin_eof else None
     logs.setup(config.data.ensure().logs)
     services = start(config)
     app = create_app(services, local_hosts=local_hosts(config.port))
@@ -102,9 +127,9 @@ def serve(config: ServerConfig) -> None:
         for sig in (signal.SIGINT, signal.SIGTERM):
             with contextlib.suppress(NotImplementedError):  # Windows: только Ctrl+C ниже
                 loop.add_signal_handler(sig, stop)
-        if config.stop_on_stdin_eof:
+        if pipe is not None:
             threading.Thread(
-                target=_wait_for_eof, args=(loop, stop), name="stdin-eof", daemon=True
+                target=_wait_for_eof, args=(loop, stop, pipe), name="stdin-eof", daemon=True
             ).start()
         await asyncio.gather(*(s.serve() for s in servers))
 

@@ -377,6 +377,14 @@ def copy_models(target: Path) -> list[dict[str, Any]]:
         verify(asset, source)  # закреплённый sha256 — та же проверка, что у fetch-models
         shutil.copy2(asset.path(source), target / asset.name)
         out.append({"name": asset.name, "sha256": asset.sha256, "license": asset.license})
+        # распакованные части (face_landmarker/*.tflite, rtmpose-…/end2end.onnx): без них
+        # модель считается отсутствующей (assets.missing)
+        for member in asset.members:
+            src = asset.member(source, member)
+            dst = asset.member(target, member)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            out.append({"name": dst.relative_to(target).as_posix(), "part_of": asset.name})
     return out
 
 

@@ -13,8 +13,10 @@ dml, dml:N, cpu — явно. Явно заказанное недоступно
 """
 
 import ast
+import base64
 import hashlib
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -61,15 +63,59 @@ def _ort() -> Any:
     return ort
 
 
+# Модель-проба из одного узла Identity (opset 13, 88 байт): поднимается ли исполнитель
+# видеокарты на самом деле. Пакет DirectML объявляет DmlExecutionProvider и там, где у
+# видеокарты нет DirectX 12 для вычислений (виртуальные, «базовый адаптер»), — сессия
+# тогда молча уходит на процессор.
+_PROBE = base64.b64decode(
+    "CAcSEXBob3RvcmFua2VyLXByb2JlOjsKEAoBeBIBeSIISWRlbnRpdHkSBXByb2JlWg8KAXgSCgoICAESBAoCCAFi"
+    "DwoBeRIKCggIARIECgIIAUIECgAQDQ=="
+)
+_WORKS: dict[str, bool] = {}  # исполнитель → поднялся ли (одна проба на процесс)
+_REASON = {
+    "CUDAExecutionProvider": "нет библиотек CUDA/cuDNN или драйвер NVIDIA старее нужного",
+    "DmlExecutionProvider": "у видеокарты нет DirectX 12 для вычислений (виртуальная, базовый "
+    "адаптер) или драйвер старый",
+}
+
+
+def provider_works(provider: str, options: dict[str, Any] | None = None) -> bool:
+    """Поднимается ли исполнитель: сессия пробы, первым — он."""
+    if provider not in _WORKS:
+        ort = _ort()
+        if provider == "CUDAExecutionProvider" and hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()  # CUDA и cuDNN из пакетов nvidia-* — как у настоящей сессии
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        try:
+            s = ort.InferenceSession(
+                _PROBE,
+                sess_options=so,
+                providers=[(provider, options or {}), "CPUExecutionProvider"],
+            )
+            _WORKS[provider] = s.get_providers()[0] == provider
+        except Exception:  # исполнитель упал при создании — тоже «не поднялся»
+            _WORKS[provider] = False
+    return _WORKS[provider]
+
+
 def resolve_device(requested: str) -> Device:
+    """auto — лучшее, что действительно работает: CUDA, DirectML, процессор (не поднялся
+    исполнитель видеокарты — процессор и предупреждение в журнал процесса); явно заданное
+    устройство — строго: не поднялось — ошибка, а не тихий процессор."""
     ort = _ort()
     available = set(ort.get_available_providers())
     kind, _, index = requested.partition(":")
     if kind == "auto":
-        if "CUDAExecutionProvider" in available:
-            return Device("cuda")
-        if "DmlExecutionProvider" in available:
-            return Device("dml")
+        for gpu, name in (("CUDAExecutionProvider", "cuda"), ("DmlExecutionProvider", "dml")):
+            if gpu not in available:
+                continue
+            if provider_works(gpu):
+                return Device(name)
+            print(
+                f"photoranker: {gpu} не поднялся ({_REASON[gpu]}) — считаю на процессоре",
+                file=sys.stderr,
+            )
         return Device("cpu")
     if kind == "cpu":
         return Device("cpu")
@@ -118,8 +164,8 @@ def session(
     wanted = providers[0][0] if isinstance(providers[0], tuple) else providers[0]
     if s.get_providers()[0] != wanted:
         raise DeviceUnavailableError(
-            f"{device.name}: {wanted} не поднялся (нет библиотек CUDA/cuDNN или драйвер "
-            f"старее нужного), ONNX Runtime перешёл бы на {s.get_providers()[0]}"
+            f"{device.name}: {wanted} не поднялся ({_REASON.get(wanted, 'исполнитель не создан')})"
+            f", ONNX Runtime перешёл бы на {s.get_providers()[0]}"
         )
     return s
 

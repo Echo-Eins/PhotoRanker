@@ -127,3 +127,46 @@ def test_out_of_memory_is_recognised() -> None:
         ValueError("cannot identify image file"),
     ]
     assert all(is_oom(e) for e in oom) and not any(is_oom(e) for e in other)
+
+
+def test_auto_device_falls_back_to_cpu_when_the_gpu_provider_does_not_come_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Пакет DirectML объявляет DmlExecutionProvider и там, где у видеокарты нет DirectX 12
+    (виртуальная машина, базовый адаптер): сессия уходит на процессор. auto — тогда процессор
+    (с fp32-моделями), а не ошибка каждого кадра; явно заданный dml — строгая ошибка с
+    причиной про DirectX, а не про CUDA."""
+    from photoranker_models import runtime
+
+    class Session:
+        def __init__(self, model: object, sess_options: object, providers: list) -> None:
+            first = providers[0][0] if isinstance(providers[0], tuple) else providers[0]
+            self.first = first if working.get(first, True) else "CPUExecutionProvider"
+
+        def get_providers(self) -> list[str]:
+            return [self.first, "CPUExecutionProvider"]
+
+    class FakeOrt:
+        class SessionOptions:
+            log_severity_level = 0
+            graph_optimization_level = 0
+            intra_op_num_threads = 0
+
+        class GraphOptimizationLevel:
+            ORT_ENABLE_ALL = 99
+
+        InferenceSession = Session
+
+        @staticmethod
+        def get_available_providers() -> list[str]:
+            return ["DmlExecutionProvider", "CPUExecutionProvider"]
+
+    working = {"DmlExecutionProvider": False}
+    monkeypatch.setattr(runtime, "_ort", lambda: FakeOrt)
+    monkeypatch.setattr(runtime, "_WORKS", {})
+    assert runtime.resolve_device("auto") == runtime.Device("cpu")
+    with pytest.raises(runtime.DeviceUnavailableError, match="DirectX 12"):
+        runtime.session(Path("m.onnx"), runtime.resolve_device("dml"))
+    working["DmlExecutionProvider"] = True
+    monkeypatch.setattr(runtime, "_WORKS", {})
+    assert runtime.resolve_device("auto") == runtime.Device("dml")

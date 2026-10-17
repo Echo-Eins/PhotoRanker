@@ -92,6 +92,50 @@ def test_shoot_name_bound_to_folder(
         ingest_directory(catalog, other, "s")
 
 
+def test_unreadable_scan_keeps_photos_decisions_and_revision(
+    catalog: Catalog, photo_factory: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photoranker.domain.decisions import Choice, Decision
+
+    source = photo_factory("sub/a.jpg")
+    shoot, _ = ingest_directory(catalog, source.parent.parent, "s")
+    photo = catalog.locations(shoot.id)[0].photo
+    decision = Decision(Choice.KEEP, 5)
+    catalog.set_decisions(shoot.id, [(photo, decision)])
+    revision = catalog.revision(shoot.id)
+    walk = os.walk
+
+    def denied(root: Path, *, onerror: Callable[[OSError], None]) -> object:
+        onerror(PermissionError(13, "отказано в доступе", str(source.parent)))
+        return walk(root)
+
+    monkeypatch.setattr(os, "walk", denied)
+    with pytest.raises(PermissionError):
+        ingest_directory(catalog, source.parent.parent, "s")
+    assert len(catalog.locations(shoot.id)) == 1
+    assert catalog.decisions(shoot.id) == {photo: decision}
+    assert catalog.revision(shoot.id) == revision
+
+
+def test_source_changed_while_hashing_is_not_registered(
+    catalog: Catalog, photo_factory: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photoranker import ingest
+
+    source = photo_factory("a.jpg")
+    original = ingest.content_id
+
+    def change(path: Path) -> PhotoId:
+        hashed = original(path)
+        path.write_bytes(path.read_bytes() + b"changed")
+        return hashed
+
+    monkeypatch.setattr(ingest, "content_id", change)
+    shoot, report = ingest_directory(catalog, source.parent, "s")
+    assert not catalog.locations(shoot.id)
+    assert len(report.failed) == 1 and "изменился" in report.failed[0][1]
+
+
 def test_artifacts_store_ok_and_error(catalog: Catalog) -> None:
     scope = photo_scope(PhotoId("0" * 32))
     ok = StoredArtifact(scope, "r", "fp1", "impl", "ok", Encoded("{}", b"blob"), None, 0.1)
@@ -107,3 +151,20 @@ def test_artifacts_store_ok_and_error(catalog: Catalog) -> None:
         catalog.put_artifacts(
             [StoredArtifact(scope, "r", "fp4", "i", "error", Encoded("{}", None), "e", 0)]
         )
+
+
+def test_cancelled_scan_does_not_mutate_catalog(catalog: Catalog, tmp_path: Path) -> None:
+    from tests.conftest import real_rgb, write_jpeg
+
+    root = tmp_path / "photos"
+    write_jpeg(root / "a.jpg", real_rgb("astronaut"))
+    shoot, _ = ingest_directory(catalog, root)
+    revision = catalog.revision(shoot.id)
+
+    def stop() -> None:
+        raise InterruptedError("shutdown")
+
+    with pytest.raises(InterruptedError, match="shutdown"):
+        ingest_directory(catalog, root, check=stop)
+    assert catalog.revision(shoot.id) == revision
+    assert len(catalog.locations(shoot.id)) == 1

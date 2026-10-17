@@ -49,12 +49,20 @@ def env(request: Request) -> dict[str, Any]:
     return {
         "version": code_version(),
         "models": {
-            "gpu": setup.runtime is not None,
+            "available": setup.runtime is not None,
+            # None: наличие файлов моделей не доказывает готовность GPU. Проверка
+            # исполнителя происходит в изолированном процессе при запуске анализа.
+            "gpu": False if setup.runtime is None or setup.runtime.device == "cpu" else None,
+            "device_requested": setup.runtime.device if setup.runtime else None,
             "faces": "faces" in roles,
             "focus": "focus" in roles,
         },
         "warnings": list(setup.warnings),
         "workers": s.config.workers,
+        "capabilities": {
+            "path_import": principal(request).local,
+            "copy_export": principal(request).local,
+        },
     }
 
 
@@ -76,11 +84,23 @@ def _gpu() -> list[dict[str, Any]]:
         ).stdout
     except subprocess.SubprocessError, OSError:
         return []
+
+    def number(value: str) -> int | None:
+        try:
+            parsed = int(value)
+        except ValueError:
+            return None
+        return parsed if parsed >= 0 else None
+
     gpus = []
     for line in out.strip().splitlines():
-        name, used, total, util = (x.strip() for x in line.split(","))
-        gpus.append({"name": name, "memory_used_mb": int(used), "memory_total_mb": int(total),
-                     "utilization": int(util)})  # fmt: skip
+        fields = [x.strip() for x in line.rsplit(",", 3)]
+        if len(fields) != 4:
+            continue
+        name, used, total, util = fields
+        usage = number(util)
+        gpus.append({"name": name, "memory_used_mb": number(used), "memory_total_mb": number(total),
+                     "utilization": usage if usage is None or usage <= 100 else None})  # fmt: skip
     return gpus
 
 

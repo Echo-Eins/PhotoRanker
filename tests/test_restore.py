@@ -496,7 +496,10 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
     assert r["smaller"] == p["size"] == "96×96 px", (r["smaller"], p["size"])
     d = r["done"]
     assert d["same"] and d["clip"] == "inset(0px 50% 0px 0px)" and d["natural"][0] > 0, d
-    assert r["split"] != d["clip"] and r["zoomAfterDrag"] == p["zoom"], (
+    # Готовый результат переключает на настоящие 100%, даже если маленький кадр
+    # был вписан с увеличением. Перетаскивание ползунка сохраняет именно этот масштаб.
+    assert d["zoom"] == "100 %"
+    assert r["split"] != d["clip"] and r["zoomAfterDrag"] == d["zoom"], (
         r["split"],
         r["zoomAfterDrag"],
     )

@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Protocol
 
 from photoranker.pipeline.runner import RunCancelled
@@ -126,22 +127,27 @@ def submit(
     device_id: str | None = None,
     merge_running: bool = True,
 ) -> Job:
-    """Поставить задание. Такое же уже в очереди или идёт (вид и съёмка) — вернуть его:
+    """Поставить задание. Такое же уже в очереди или идёт (вид, съёмка, параметры) — вернуть:
     второй анализ той же съёмки ничего бы не добавил. merge_running=False — склеивать только
     с ожидающим: идущее могло уже пройти точку, где заметило бы новые кадры (загрузка)."""
     states = ("queued", "running") if merge_running else ("queued",)
+    parameters = dict(params or {})
+    if kind is JobKind.INGEST and "path" in parameters:
+        parameters["path"] = str(Path(str(parameters["path"])).expanduser().resolve())
     with catalog.transaction() as conn:
-        same = conn.execute(
+        candidates = conn.execute(
             f"SELECT * FROM jobs WHERE kind = ? AND shoot_id IS ?"
-            f" AND state IN ({','.join('?' * len(states))}) ORDER BY id LIMIT 1",
+            f" AND state IN ({','.join('?' * len(states))}) ORDER BY id",
             (kind.value, shoot_id, *states),
-        ).fetchone()
-        if same is not None and kind is not JobKind.EXPORT:
-            return _job(same)
+        ).fetchall()
+        if kind is not JobKind.EXPORT:
+            for same in candidates:
+                if json.loads(same["params"]) == parameters:
+                    return _job(same)
         cur = conn.execute(
             "INSERT INTO jobs (kind, shoot_id, params, state, device_id, created_at)"
             " VALUES (?, ?, ?, 'queued', ?, ?) RETURNING *",
-            (kind.value, shoot_id, json.dumps(dict(params or {})), device_id, _now()),
+            (kind.value, shoot_id, json.dumps(parameters), device_id, _now()),
         )
         return _job(cur.fetchone())
 
@@ -349,7 +355,7 @@ class JobRunner:
         if ctx is not None and ctx.job.id == job_id:
             ctx.cancel_event.set()
 
-    def stop(self, timeout: float = 60.0) -> None:
+    def stop(self, timeout: float | None = 60.0) -> None:
         self._stop.set()
         ctx = self._current
         if ctx is not None:
@@ -357,6 +363,8 @@ class JobRunner:
         self._wake.set()
         if self._thread.is_alive():
             self._thread.join(timeout)
+            if self._thread.is_alive():
+                raise TimeoutError("задание ещё выполняется; каталог нельзя закрывать")
 
     def _loop(self) -> None:
         while not self._stop.is_set():

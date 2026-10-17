@@ -1,23 +1,19 @@
 """Съёмки, кадры, решения, анализ и экспорт (данные страницы отбора и клиентов)."""
 
-import threading
-from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from photoranker.domain.decisions import MAX_RATING
-from photoranker.domain.photo import ShootId
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
 from photoranker.server.jobs import JobKind
-from photoranker.web.library import Item
-from photoranker.web.previews import PreviewCache
+from photoranker.storage.catalog import DecisionConflict
 
 GRID_THUMB = 320  # миниатюра сетки отбора (shoot.js) — её и прогревать
 
@@ -29,19 +25,65 @@ class PathShootIn(BaseModel):
     name: str | None = Field(default=None, max_length=200)
 
 
-class DecisionIn(BaseModel):
-    photo_id: str = Field(min_length=1, max_length=64)
+class DecisionFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     choice: Literal["best", "keep", "reject"] | None = None
     rating: int | None = Field(default=None, ge=0, le=MAX_RATING)
     color: Literal["red", "yellow", "green", "blue", "purple"] | None = None
+
+
+class DecisionIn(DecisionFields):
+    photo_id: str = Field(min_length=1, max_length=64)
+    expected: DecisionFields | None = None
+
+
+class CrossShootDecisionIn(DecisionIn):
+    shoot_id: str = Field(min_length=1, max_length=64)
+
+
+class CrossShootDecisionsIn(BaseModel):
+    items: list[CrossShootDecisionIn] = Field(min_length=1, max_length=100_000)
 
 
 class DecisionsIn(BaseModel):
     items: list[DecisionIn] = Field(min_length=1, max_length=100_000)
 
 
+class DecisionKey(BaseModel):
+    shoot_id: str = Field(min_length=1, max_length=64)
+    photo_id: str = Field(min_length=1, max_length=64)
+
+
+class DecisionKeys(BaseModel):
+    items: list[DecisionKey] = Field(min_length=1, max_length=100_000)
+
+
+class DecisionOut(DecisionFields):
+    photo_id: str
+    rating: int
+    flag: Literal["none", "pick", "reject"]
+
+
+class ShootDecisionOut(DecisionOut):
+    shoot_id: str
+
+
+class DecisionsOut(BaseModel):
+    items: list[DecisionOut]
+    revision: int
+
+
+class ReadDecisionsOut(BaseModel):
+    items: list[ShootDecisionOut]
+
+
+class CrossShootDecisionsOut(ReadDecisionsOut):
+    revisions: dict[str, int]
+
+
 class AnalyzeIn(BaseModel):
     force: bool = False
+    retry_failed: bool = True
 
 
 Which = Literal["picks", "not_rejected", "rated"]
@@ -51,34 +93,6 @@ class ExportIn(BaseModel):
     folder: str = Field(min_length=1, max_length=4096)
     which: Which = "picks"
     min_rating: int = Field(default=1, ge=1, le=MAX_RATING)
-
-
-class Warmer:
-    """Миниатюры открытой съёмки — заранее, в одном фоновом потоке; открытие другой
-    съёмки останавливает прогрев прежней."""
-
-    def __init__(self) -> None:
-        self._generation = 0
-        self._lock = threading.Lock()
-
-    def warm(self, previews: PreviewCache, items: Sequence[Item]) -> None:
-        with self._lock:
-            self._generation += 1
-            generation = self._generation
-
-        def run() -> None:
-            for item in items:
-                if self._generation != generation:
-                    return
-                try:
-                    previews.get(item.record, item.path, GRID_THUMB)
-                except Exception:  # битый или исчезнувший файл покажется ошибкой на странице
-                    continue
-
-        threading.Thread(target=run, name="thumbnails", daemon=True).start()
-
-
-warmer = Warmer()
 
 
 def _visible(request: Request, shoot: dict[str, Any]) -> dict[str, Any]:
@@ -113,8 +127,8 @@ def photos(shoot_id: str, request: Request, warm: bool = True) -> dict[str, Any]
     s = services(request)
     data = s.library.photos(shoot_id)
     data["shoot"] = _visible(request, data["shoot"])
-    if warm:
-        warmer.warm(s.previews, s.library.items(s.library.shoot(shoot_id)))
+    if warm and s.warmer is not None:
+        s.warmer.submit([p["id"] for p in data["photos"]], [GRID_THUMB])
     return data
 
 
@@ -123,15 +137,36 @@ def photo(shoot_id: str, photo_id: str, request: Request) -> dict[str, Any]:
     return services(request).library.photo(shoot_id, photo_id)
 
 
-@router.put("/shoots/{shoot_id}/decisions")
+@router.put("/shoots/{shoot_id}/decisions", response_model=DecisionsOut)
 def decisions(shoot_id: str, body: DecisionsIn, request: Request) -> dict[str, Any]:
     """Решения пачкой. Поле, которого нет в элементе, не меняется; choice: null — снять
     выбор, color: null — снять метку."""
-    items = [i.model_dump(include=i.model_fields_set | {"photo_id"}) for i in body.items]
-    s = services(request)
-    written = s.library.set_decisions(shoot_id, items, device_id=principal(request).device_id)
-    # ревизия после записи: страница по ней узнаёт своё же событие revision и не перечитывает
-    return {"items": written, "revision": s.db.catalog().revision(ShootId(shoot_id))}
+    items = [{**i.model_dump(exclude_unset=True), "shoot_id": shoot_id} for i in body.items]
+    result = _patch_decisions(items, request)
+    return {
+        "items": [{k: v for k, v in i.items() if k != "shoot_id"} for i in result["items"]],
+        "revision": result["revisions"][shoot_id],
+    }
+
+
+def _patch_decisions(items: list[dict[str, Any]], request: Request) -> dict[str, Any]:
+    try:
+        return services(request).library.patch_decisions(
+            items, device_id=principal(request).device_id
+        )
+    except DecisionConflict as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@router.post("/decisions/read", response_model=ReadDecisionsOut)
+def read_decisions(body: DecisionKeys, request: Request) -> dict[str, Any]:
+    return {"items": services(request).library.read_decisions([i.model_dump() for i in body.items])}
+
+
+@router.put("/decisions", response_model=CrossShootDecisionsOut)
+def cross_shoot_decisions(body: CrossShootDecisionsIn, request: Request) -> dict[str, Any]:
+    """Одно выделение Атласа: все съёмки принимаются или отклоняются вместе."""
+    return _patch_decisions([i.model_dump(exclude_unset=True) for i in body.items], request)
 
 
 @router.post("/shoots/{shoot_id}/analyze")
@@ -142,7 +177,7 @@ def analyze(shoot_id: str, body: AnalyzeIn, request: Request) -> dict[str, Any]:
         s.db.catalog(),
         JobKind.ANALYZE,
         shoot.id,
-        {"force": body.force},
+        {"force": body.force, "retry_failed": body.retry_failed},
         device_id=principal(request).device_id,
     )
     s.runner.wake()
@@ -178,10 +213,11 @@ def export_list(
     who = principal(request)
     shoot = library.shoot(shoot_id)
     items = library.selection(shoot_id, which, min_rating)
-    if who.local:  # полные пути: список для скриптов на этом компьютере
-        lines = [library.display_path(shoot, i) for i in items]
-    else:  # устройству — имена, как при экспорте (путь сервера не раскрывается)
-        lines = [f.name for f in library.export_files(shoot, items, device_id=who.device_id)]
+    files = library.export_files(shoot, items, device_id=who.device_id)
+    if who.local and shoot.kind.value == "path":
+        lines = [str(f.source) for f in files]
+    else:
+        lines = [f.name for f in files]
     text = "".join(f"{line}\n" for line in lines)
     name = f"{shoot.name}-{which}.txt".replace('"', "")
     return PlainTextResponse(

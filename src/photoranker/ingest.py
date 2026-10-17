@@ -14,8 +14,10 @@ LibRaw — разбор чужих байтов в C++, поэтому в пул
 
 import hashlib
 import os
+import time
+from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -56,9 +58,14 @@ def content_id(path: Path) -> PhotoId:
     return PhotoId(digest.hexdigest())
 
 
-def scan(root: Path) -> Iterator[str]:
-    """Пути поддерживаемых файлов относительно root (через «/»), без скрытых файлов и папок."""
-    for dirpath, dirnames, filenames in os.walk(root):
+def scan(root: Path, check: Callable[[], None] = lambda: None) -> Iterator[str]:
+    """Полный обход или ошибка: непроходимая папка не означает удаление её кадров."""
+
+    def onerror(error: OSError) -> None:
+        raise error
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
+        check()
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for name in sorted(filenames):
             if not name.startswith(".") and Path(name).suffix.lower() in SUPPORTED_SUFFIXES:
@@ -73,6 +80,14 @@ def _read(
     path = root / rel
     header = read_header(path, mtime=stat.st_mtime)
     photo_id = known or content_id(path)
+    after = path.stat()
+    if (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) != (
+        after.st_dev,
+        after.st_ino,
+        after.st_size,
+        after.st_mtime_ns,
+    ):
+        raise OSError(f"файл изменился во время чтения: {path}")
     record = PhotoRecord(
         id=photo_id,
         format=header.format,
@@ -126,23 +141,68 @@ type _Todo = tuple[str, os.stat_result, PhotoId | None]  # путь, stat, из�
 
 
 def _read_raws(
-    root: Path, shoot: Shoot, items: list[_Todo], workers: int
+    root: Path,
+    shoot: Shoot,
+    items: list[_Todo],
+    workers: int,
+    check: Callable[[], None] = lambda: None,
 ) -> Iterator[tuple[str, _Result]]:
-    """Заголовки RAW — в пуле процессов. Пул сломался (процесс упал на файле) — оставшиеся
-    файлы читаются по одному в песочнице: упавший и там — в failed, остальные — как обычно."""
+    """RAW: ограниченная очередь, проверка остановки и срок 5 минут на заголовок.
+
+    Упавший или зависший пул изолируется; оставшиеся файлы проверяются по одному.
+    Остановка не ждёт завершения тысяч уже поставленных декодирований.
+    """
     if not items:
         return
+    count = max(1, min(workers, len(items)))
+    pool = ProcessPoolExecutor(max_workers=count)
+    remaining = iter(items)
+    pending: deque[tuple[_Todo, Future[_Result]]] = deque()
     crashed: list[_Todo] = []
-    with ProcessPoolExecutor(max_workers=max(1, min(workers, len(items)))) as pool:
-        futures = [
-            (rel, stat, known, pool.submit(_read_safely, root, shoot, rel, stat, known))
-            for rel, stat, known in items
-        ]
-        for rel, stat, known, fut in futures:
+    broken = False
+
+    def submit_one() -> None:
+        nonlocal broken
+        if (item := next(remaining, None)) is not None:
+            rel, stat, known = item
             try:
-                yield rel, fut.result()
+                pending.append((item, pool.submit(_read_safely, root, shoot, rel, stat, known)))
             except BrokenProcessPool:
-                crashed.append((rel, stat, known))
+                crashed.append(item)
+                broken = True
+
+    try:
+        for _ in range(count * 2):
+            submit_one()
+            if broken:
+                break
+        while pending and not broken:
+            item, future = pending[0]
+            deadline = time.monotonic() + 300
+            try:
+                while True:
+                    check()
+                    try:
+                        result = future.result(timeout=0.25)
+                        break
+                    except TimeoutError:
+                        if time.monotonic() >= deadline:
+                            raise
+            except BrokenProcessPool, TimeoutError:
+                broken = True
+                break
+            pending.popleft()
+            yield item[0], result
+            submit_one()
+        if broken:
+            crashed.extend(item for item, _ in pending)
+            crashed.extend(remaining)
+            pool.terminate_workers()
+    except BaseException:
+        pool.terminate_workers()
+        raise
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
     if not crashed:
         return
     from photoranker.pipeline.sandbox import Sandbox, SandboxError
@@ -150,6 +210,7 @@ def _read_raws(
     sandbox = Sandbox(max_memory=None, timeout_s=300)
     try:
         for rel, stat, known in crashed:
+            check()
             try:
                 yield rel, sandbox.call(_read_safely, root, shoot, rel, stat, known)
             except SandboxError as e:
@@ -165,6 +226,7 @@ def ingest_directory(
     *,
     threads: int = 4,
     progress: Callable[[int, int], None] | None = None,
+    check: Callable[[], None] = lambda: None,
 ) -> tuple[Shoot, IngestReport]:
     """Импортировать папку как съёмку name (по умолчанию — имя папки).
 
@@ -173,6 +235,9 @@ def ingest_directory(
     root = root.resolve()
     if not root.is_dir():
         raise NotADirectoryError(root)
+    # До любых записей: os.walk по умолчанию молча пропускает ошибки доступа. Удалять
+    # «пропавшие» кадры можно лишь после полного успешного обхода.
+    frames, companions = split_raw(list(scan(root, check)))
     name = name or root.name
     shoot = catalog.shoot_by_name(name)
     if shoot is None:
@@ -182,12 +247,12 @@ def ingest_directory(
 
     report = IngestReport()
     known = {loc.rel_path: loc for loc in catalog.locations(shoot.id)}
-    frames, companions = split_raw(list(scan(root)))
     report.raw_companions = len(companions)
     stale = {loc.rel_path for loc in catalog.stale_headers(HEADER_VERSION, shoot.id)}
     seen: set[str] = set()
     todo: list[_Todo] = []
     for rel in frames:
+        check()
         seen.add(rel)
         stat = (root / rel).stat()
         loc = known.get(rel)
@@ -210,6 +275,7 @@ def ingest_directory(
 
     def take(rel: str, result: _Result) -> None:
         nonlocal done
+        check()
         if isinstance(result, str):
             report.failed.append((rel, result))
         else:
@@ -224,17 +290,20 @@ def ingest_directory(
             progress(done, len(todo))
 
     with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
-        for rel, result in pool.map(read_one, plain):
+        for rel, result in pool.map(read_one, plain, buffersize=max(1, threads * 2)):
             take(rel, result)
-    for rel, result in _read_raws(root, shoot, raws, threads):
+    for rel, result in _read_raws(root, shoot, raws, threads, check):
         take(rel, result)
     catalog.put_photos(batch, header_version=HEADER_VERSION)
 
+    # Проверить спутники до удаления записей: исчезнувший во время чтения RAW —
+    # ошибка импорта, а не основание удалять решения по остальным кадрам.
+    check()
+    _record_companions(catalog, shoot, root, companions)
     gone = sorted(set(known) - seen)
     if gone:
         catalog.remove_locations(shoot.id, gone)
         report.removed = len(gone)
-    _record_companions(catalog, shoot, root, companions)
     return shoot, report
 
 
@@ -254,14 +323,14 @@ def _record_companions(
         rows.append((shoot.id, LOCAL_DEVICE, raw_rel, pid, "", "raw", st.st_size, mtime))
     with catalog.transaction() as conn:
         before = {
-            (r[0], r[1])
+            (r[0], r[1], r[2], r[3])
             for r in conn.execute(
-                "SELECT client_path, photo_id FROM client_files"
+                "SELECT client_path, photo_id, byte_size, mtime FROM client_files"
                 " WHERE shoot_id = ? AND device_id = ? AND role = 'raw'",
                 (shoot.id, LOCAL_DEVICE),
             )
         }
-        after = {(r[2], r[3]) for r in rows}
+        after = {(r[2], r[3], r[6], r[7]) for r in rows}
         if before == after:
             return
         conn.execute(
@@ -274,4 +343,4 @@ def _record_companions(
             rows,
         )
         present = set(photo_of.values())
-        catalog.mark_changes(conn, shoot.id, photos={pid for _, pid in before ^ after} & present)
+        catalog.mark_changes(conn, shoot.id, photos={r[1] for r in before ^ after} & present)

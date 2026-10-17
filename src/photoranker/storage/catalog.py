@@ -17,7 +17,7 @@ import sqlite3
 import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -426,6 +426,10 @@ class MigrationError(RuntimeError):
     pass
 
 
+class DecisionConflict(ValueError):
+    """Поле решения изменено другим клиентом; вся пачка остаётся незаписанной."""
+
+
 class DecodedCache:
     """Раскодированные результаты анализа по (каталог, кадр, роль, отпечаток) с меткой
     `created_at` записи: пока запись та же, второй раз её не раскодируют. Манифест съёмки в
@@ -812,42 +816,102 @@ class Catalog:
         """Записать решения одной транзакцией. Решение по умолчанию (ни выбора, ни звёзд,
         ни метки) удаляет запись. Кадр, которого нет в съёмке, — ошибка (KeyError), и ничего
         не записывается. Возвращает новую ревизию съёмки (None — ничего не изменилось)."""
-        items = list(items)
-        now = _now()
         with self.transaction() as conn:
-            for photo, d in items:
-                exists = conn.execute(
-                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
-                    (shoot, photo),
-                ).fetchone()
-                if exists is None:
-                    raise KeyError(f"в съёмке нет кадра {photo!r}")
-                if d == UNDECIDED:
-                    conn.execute(
-                        "DELETE FROM decisions WHERE shoot_id = ? AND photo_id = ?", (shoot, photo)
-                    )
-                else:
-                    conn.execute(
-                        """
-                        INSERT INTO decisions
-                            (shoot_id, photo_id, choice, rating, color, device_id, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (shoot_id, photo_id) DO UPDATE SET
-                            choice = excluded.choice, rating = excluded.rating,
-                            color = excluded.color, device_id = excluded.device_id,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            shoot,
-                            photo,
-                            None if d.choice is None else d.choice.value,
-                            d.rating,
-                            None if d.color is None else d.color.value,
-                            device_id,
-                            now,
-                        ),
-                    )
-            return self.mark_changes(conn, shoot, photos=[p for p, _ in items])
+            return self._write_decisions(conn, shoot, items, device_id=device_id)
+
+    def _write_decisions(
+        self,
+        conn: sqlite3.Connection,
+        shoot: ShootId,
+        items: Iterable[tuple[PhotoId, Decision]],
+        *,
+        device_id: str | None = None,
+    ) -> int | None:
+        now = _now()
+        changed = []
+        current = self.decisions(shoot)
+        for photo, d in dict(items).items():
+            exists = conn.execute(
+                "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
+                (shoot, photo),
+            ).fetchone()
+            if exists is None:
+                raise KeyError(f"в съёмке нет кадра {photo!r}")
+            if current.get(photo, UNDECIDED) == d:
+                continue
+            changed.append(photo)
+            if d == UNDECIDED:
+                conn.execute(
+                    "DELETE FROM decisions WHERE shoot_id = ? AND photo_id = ?", (shoot, photo)
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO decisions
+                        (shoot_id, photo_id, choice, rating, color, device_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (shoot_id, photo_id) DO UPDATE SET
+                        choice = excluded.choice, rating = excluded.rating,
+                        color = excluded.color, device_id = excluded.device_id,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        shoot,
+                        photo,
+                        None if d.choice is None else d.choice.value,
+                        d.rating,
+                        None if d.color is None else d.color.value,
+                        device_id,
+                        now,
+                    ),
+                )
+        return self.mark_changes(conn, shoot, photos=changed)
+
+    def patch_decisions(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        device_id: str | None = None,
+    ) -> tuple[list[tuple[ShootId, PhotoId, Decision]], dict[ShootId, int]]:
+        """Прочитать, проверить ожидаемые поля и записать всю пачку одной транзакцией.
+
+        Поля других клиентов, не затронутые изменением, сохраняются. expected даёт
+        сравнение только нужных полей, в том числе для безопасной отмены и повтора.
+        Пачка может затрагивать несколько съёмок (выделение в Атласе).
+        """
+        updated: dict[ShootId, dict[PhotoId, Decision]] = {}
+        revisions = {}
+        with self.transaction() as conn:
+            current: dict[ShootId, dict[PhotoId, Decision]] = {}
+            for change in changes:
+                sid, pid = ShootId(str(change["shoot_id"])), PhotoId(str(change["photo_id"]))
+                if sid not in current:
+                    current[sid] = self.decisions(sid)
+                group = updated.setdefault(sid, {})
+                old = group.get(pid, current[sid].get(pid, UNDECIDED))
+                expected = change.get("expected") or {}
+                for field, value in expected.items():
+                    if field not in ("choice", "rating", "color"):
+                        raise ValueError(f"неизвестное поле решения: {field}")
+                    if getattr(old, field) != value:
+                        raise DecisionConflict(
+                            "Решение уже изменено в другом окне. "
+                            "Данные обновлены; проверьте их и повторите действие."
+                        )
+                choice = change.get("choice", old.choice)
+                rating = change.get("rating")
+                color = change.get("color", old.color)
+                group[pid] = Decision(
+                    Choice(choice) if choice is not None else None,
+                    old.rating if rating is None else int(rating),
+                    ColorLabel(color) if color is not None else None,
+                )
+            for sid, items in updated.items():
+                self._write_decisions(conn, sid, items.items(), device_id=device_id)
+                revisions[sid] = self.revision(sid)
+        return [
+            (sid, pid, d) for sid, items in updated.items() for pid, d in items.items()
+        ], revisions
 
     def keywords(self, shoot: ShootId) -> dict[PhotoId, tuple[str, ...]]:
         rows = self._conn.execute(

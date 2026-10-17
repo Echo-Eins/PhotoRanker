@@ -11,6 +11,7 @@
 Ошибки — {"error": текст} с подходящим кодом.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.requests import ClientDisconnect
 
 from photoranker.pipeline.runner import code_version
 from photoranker.server import auth
@@ -117,6 +119,28 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
             if cookie and not token and request.method not in _SAFE and not _csrf(request):
                 return _error(403, "нужен заголовок X-PhotoRanker")
         request.state.principal = Principal(not network, device, bool(cookie and not token))
+        if request.method not in _SAFE and not path.startswith("/api/v1/objects/"):
+            # Content-Length может отсутствовать (chunked) или быть недостоверным.
+            # Ограничиваем реальные байты до JSON-декодирования; сначала проверен вход.
+            chunks = []
+            size = 0
+            stream = request.stream()
+            try:
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(anext(stream), timeout=60)
+                    except StopAsyncIteration:
+                        break
+                    size += len(chunk)
+                    if size > MAX_BODY_BYTES:
+                        return _error(413, f"тело запроса больше {MAX_BODY_BYTES >> 20} МБ")
+                    chunks.append(chunk)
+            except TimeoutError:
+                return _error(408, "истекло время ожидания тела запроса")
+            except ClientDisconnect:
+                return _error(400, "запрос оборван")
+            # _CachedRequest передаёт сохранённое тело дальше без второго чтения сети.
+            request._body = b"".join(chunks)
         return await call_next(request)
 
     @app.exception_handler(ObjectError)

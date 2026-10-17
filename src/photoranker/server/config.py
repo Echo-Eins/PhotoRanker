@@ -27,6 +27,7 @@ class ServerConfig:
     max_chunk_bytes: int = 64 << 20
     max_batch_files: int = 100_000
     max_pixels: int = MAX_PIXELS
+    preview_cache_bytes: int = 4 << 30
     min_free_bytes: int = 1 << 30  # запас на диске: забитый диск роняет и каталог
     # предел адресного пространства процесса, проверяющего загруженные файлы (Linux, macOS):
     # декодирование кадра 400 Мп — 1,2 ГБ, с переводом цвета через Pillow — вдвое больше

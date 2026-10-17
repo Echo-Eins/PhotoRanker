@@ -518,7 +518,7 @@ class AtlasService:
         self._stop.set()
         self._dirty.set()
         if self._thread is not None:
-            self._thread.join(10)
+            self._thread.join()
 
     def _loop(
         self,

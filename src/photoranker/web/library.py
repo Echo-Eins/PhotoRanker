@@ -15,9 +15,7 @@ analyze` без параметров): отпечаток — функция н�
 
 import io
 import math
-import os
 import re
-import shutil
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -32,7 +30,7 @@ from PIL import Image
 from photoranker.analysis import findings
 from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.sharpness.render import tile_rgba
-from photoranker.domain.decisions import MAX_RATING, Choice, ColorLabel, Decision
+from photoranker.domain.decisions import MAX_RATING, Choice, Decision
 from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.geometry import Box, BoxMask, Disk, Region
 from photoranker.domain.photo import (
@@ -55,10 +53,11 @@ from photoranker.domain.subjects import (
     Subjects,
     TargetLevel,
 )
-from photoranker.ingest import content_id
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
+from photoranker.storage.files import copy_verified
+from photoranker.storage.objects import object_relative
 
 # Правила и пороги — общие с ранжированием (analysis.findings), предварительные до разметки.
 RULES = FindingParams()
@@ -674,37 +673,58 @@ class Library:
         """Что и под какими именами копировать. Папка — те же относительные пути. Загруженная
         съёмка — пути у клиента (сначала устройства, которое просит, затем любого), без
         «..» и корня; совпавшие имена разных кадров получают « (2)», « (3)»…"""
-        if shoot.kind is ShootKind.PATH:
-            return [ExportFile(i.path, i.location.rel_path, i.record.id) for i in items]
         with self._lock:
             rows = self._catalog.fetch(
-                "SELECT photo_id, device_id, client_path FROM client_files"
-                " WHERE shoot_id = ? AND role = 'primary' ORDER BY client_path",
+                "SELECT photo_id, device_id, client_path, content_id, role FROM client_files"
+                " WHERE shoot_id = ? AND role IN ('primary', 'raw') ORDER BY client_path",
                 (shoot.id,),
             )
-        names: dict[str, str] = {}  # кадр → первый по алфавиту путь, свой — прежде чужих
-        own: set[str] = set()
-        for r in rows:
-            pid = r["photo_id"]
-            mine = device_id is not None and r["device_id"] == device_id
-            if pid not in names or (mine and pid not in own):
-                names[pid] = r["client_path"]
-                if mine:
-                    own.add(pid)
+        selected = {i.record.id for i in items}
+        rows = [r for r in rows if r["photo_id"] in selected]
+        if shoot.kind is ShootKind.PATH:
+            return [ExportFile(i.path, i.location.rel_path, i.record.id) for i in items] + [
+                ExportFile(shoot.root / r["client_path"], r["client_path"], r["content_id"] or None)
+                for r in rows
+                if r["role"] == "raw" and r["device_id"] == "local"
+            ]
+        # По одному имени для основного кадра и каждого RAW-спутника; своё устройство
+        # имеет приоритет. Превью RAW не является оригиналом и не получает расширение RAW.
+        preferred: dict[tuple[str, str, str], Any] = {}
+        for row in rows:
+            key = (row["photo_id"], row["role"], row["content_id"] if row["role"] == "raw" else "")
+            old = preferred.get(key)
+            if old is None or (row["device_id"] == device_id and old["device_id"] != device_id):
+                preferred[key] = row
+        raw_by_photo: dict[str, list[Any]] = {}
+        for (pid, role, _), raw in preferred.items():
+            if role == "raw":
+                raw_by_photo.setdefault(pid, []).append(raw)
         taken: set[str] = set()
         out = []
-        for i in items:
-            ext = ".png" if i.record.format.value == "png" else ".jpg"
-            name = safe_relative(names.get(i.record.id, "")) or f"{i.record.id}{ext}"
+
+        def add(source: Path, name: str, content: str) -> None:
             stem, dot, suffix = name.rpartition(".")
             if not dot:
                 stem, suffix = name, ""
             n = 2
-            while name.lower() in taken:  # регистр: папка назначения может быть на NTFS
+            while name.casefold() in taken:
                 name = f"{stem} ({n}).{suffix}" if suffix else f"{stem} ({n})"
                 n += 1
-            taken.add(name.lower())
-            out.append(ExportFile(i.path, name, i.path.name))
+            taken.add(name.casefold())
+            out.append(ExportFile(source, name, content))
+
+        for item in items:
+            primary = preferred.get((item.record.id, "primary", ""))
+            content = primary["content_id"] if primary else item.path.name
+            ext = ".png" if item.record.format.value == "png" else ".jpg"
+            name = (
+                safe_relative(primary["client_path"] if primary else "") or f"{item.record.id}{ext}"
+            )
+            add(shoot.root / object_relative(content), name, content)
+            for raw in raw_by_photo.get(item.record.id, []):
+                content = raw["content_id"]
+                name = safe_relative(raw["client_path"]) or f"{content}.raw"
+                add(shoot.root / object_relative(content), name, content)
         return out
 
     def photo(self, shoot_id: str, photo_id: str) -> dict[str, Any]:
@@ -808,15 +828,60 @@ class Library:
         pid = PhotoId(photo_id)
         reader = self._reader()
         record = reader.photo(pid)
-        paths = reader.paths_of(pid)
+        paths = reader.fetch(
+            "SELECT s.root, l.rel_path, l.byte_size, l.mtime_ns FROM photo_locations AS l"
+            " JOIN shoots AS s ON s.id = l.shoot_id WHERE l.photo_id = ?"
+            " ORDER BY s.created_at, l.rel_path",
+            (pid,),
+        )
         if record is None:
             raise NotFound("нет такой фотографии")
-        for path in paths:
-            if path.exists():
-                return record, path
+        changed = False
+        for row in paths:
+            path = Path(row["root"]) / row["rel_path"]
+            try:
+                stat = path.stat()
+            except OSError:
+                continue
+            if (stat.st_size, stat.st_mtime_ns) != (row["byte_size"], row["mtime_ns"]):
+                changed = True
+                continue
+            return record, path
+        if changed:
+            raise NotFound("исходный файл изменился: запустите проверку новых файлов съёмки")
         raise NotFound("файл не найден: съёмку переместили или удалили?")
 
     # -- решения --
+
+    def read_decisions(self, keys: Sequence[Mapping[str, str]]) -> list[dict[str, Any]]:
+        """Только нужные пользовательские решения, без декодирования результатов анализа."""
+        out = []
+        grouped: dict[str, list[str]] = {}
+        for key in keys:
+            grouped.setdefault(key["shoot_id"], []).append(key["photo_id"])
+        with self._lock:
+            for sid, ids in grouped.items():
+                shoot = self.shoot(sid)
+                current = self._catalog.decisions(shoot.id)
+                members = {
+                    r[0]
+                    for r in self._catalog.fetch(
+                        "SELECT DISTINCT photo_id FROM photo_locations WHERE shoot_id = ?",
+                        (sid,),
+                    )
+                }
+                for photo_id in ids:
+                    pid = PhotoId(photo_id)
+                    if pid not in members:
+                        raise NotFound(f"в съёмке нет кадра {pid!r}")
+                    out.append(
+                        {
+                            "shoot_id": sid,
+                            "photo_id": pid,
+                            **decision_json(current.get(pid, Decision())),
+                        }
+                    )
+        return out
 
     def set_decisions(
         self,
@@ -827,26 +892,31 @@ class Library:
     ) -> list[dict[str, Any]]:
         """changes: [{photo_id, choice?, rating?, color?}] — чего нет в изменении, берётся из
         текущего решения; choice: null — снять выбор."""
-        shoot = self.shoot(shoot_id)
+        result = self.patch_decisions(
+            [{**c, "shoot_id": shoot_id} for c in changes],
+            device_id=device_id,
+        )
+        return [{k: v for k, v in item.items() if k != "shoot_id"} for item in result["items"]]
+
+    def patch_decisions(
+        self,
+        changes: Sequence[Mapping[str, Any]],
+        *,
+        device_id: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            current = self._catalog.decisions(shoot.id)
-            updated: dict[PhotoId, Decision] = {}
-            for c in changes:
-                pid = PhotoId(str(c["photo_id"]))
-                old = updated.get(pid) or current.get(pid, Decision())
-                choice = old.choice
-                if "choice" in c:
-                    choice = None if c["choice"] is None else Choice(c["choice"])
-                rating = int(c["rating"]) if c.get("rating") is not None else old.rating
-                color = old.color
-                if "color" in c:
-                    color = None if c["color"] is None else ColorLabel(c["color"])
-                updated[pid] = Decision(choice, rating, color)
+            for sid in {str(c["shoot_id"]) for c in changes}:
+                self.shoot(sid)
             try:
-                self._catalog.set_decisions(shoot.id, updated.items(), device_id=device_id)
+                updated, revisions = self._catalog.patch_decisions(changes, device_id=device_id)
             except KeyError as e:
                 raise NotFound(e.args[0]) from e
-        return [{"photo_id": pid, **decision_json(d)} for pid, d in updated.items()]
+        return {
+            "items": [
+                {"shoot_id": sid, "photo_id": pid, **decision_json(d)} for sid, pid, d in updated
+            ],
+            "revisions": revisions,
+        }
 
     # -- экспорт --
 
@@ -880,10 +950,10 @@ def _analysis_state(arts: Iterable[Any]) -> Literal["none", "partial", "done", "
 class ExportFile:
     source: Path
     name: str  # путь в папке назначения: относительный, через «/», без «..»
-    content: str  # хэш источника: такой же файл в папке назначения — пропуск
+    content: str | None  # None — RAW-спутник; хэш вычисляется при копировании
 
 
-_WINDOWS_RESERVED = re.compile(r'[<>:"|?*]')
+_WINDOWS_RESERVED = re.compile(r'[<>:"|?*\x00-\x1f\x7f]')
 
 
 def safe_relative(client_path: str) -> str:
@@ -894,7 +964,8 @@ def safe_relative(client_path: str) -> str:
     if parts and re.fullmatch(r"[A-Za-z]:", parts[0]):
         parts = parts[1:]
     clean = [_WINDOWS_RESERVED.sub("_", p).rstrip(" .") or "_" for p in parts]
-    return "/".join(clean)
+    reserved = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)", re.IGNORECASE)
+    return "/".join(f"_{p}" if reserved.match(p) else p for p in clean)
 
 
 @dataclass(slots=True)
@@ -934,22 +1005,16 @@ def copy_selection(
     for n, f in enumerate(files):
         if cancelled():
             break
-        target = dest / f.name
-        if dest not in target.parents:  # имена готовит safe_relative; это — последний рубеж
-            raise ValueError(f"имя выходит за папку экспорта: {f.name}")
         if not f.source.exists():
             report.missing.append(f.name)
-        elif target.exists():
-            if target.stat().st_size == f.source.stat().st_size and content_id(target) == f.content:
+        else:
+            outcome = copy_verified(f.source, dest, f.name, f.content)
+            if outcome == "copied":
+                report.copied += 1
+            elif outcome == "same":
                 report.same += 1
             else:
                 report.conflicts.append(f.name)
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_name(f".{target.name}.part")
-            shutil.copy2(f.source, tmp)
-            os.replace(tmp, target)
-            report.copied += 1
         if progress is not None:
             progress(n + 1, len(files))
     return report

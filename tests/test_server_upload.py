@@ -664,3 +664,28 @@ def test_gc_job_and_status(env: tuple[Services, TestClient], tmp_path: Path) -> 
         client.get(f"/api/v1/batches/{batch['id']}").json()["batch"]["objects"][h(data)]["offset"]
         == 1000
     )
+
+
+def test_export_never_substitutes_raw_preview_for_original(
+    env: tuple[Services, TestClient],
+    tmp_path: Path,
+) -> None:
+    from photoranker.web.library import copy_selection
+
+    services, client = env
+    preview = jpeg(tmp_path, "preview.jpg")
+    raw = b"II*\x00" + os.urandom(2000)
+    batch = declare(
+        client,
+        [file("IMG.DNG", raw, preview={"blake2b": h(preview), "size": len(preview)})],
+        name="raw",
+    )
+    assert put(client, preview).status_code == 200
+    shoot = services.library.shoot(batch["shoot_id"])
+    files = services.library.export_files(shoot, services.library.items(shoot))
+    assert len(files) == 1 and files[0].name == "IMG.DNG"
+    assert files[0].content == h(raw)
+    assert files[0].source != services.objects.path(h(preview))
+    report = copy_selection(files, shoot.root, tmp_path / "export")
+    assert report.copied == 0 and report.missing == ["IMG.DNG"]
+    assert not (tmp_path / "export/IMG.DNG").exists()

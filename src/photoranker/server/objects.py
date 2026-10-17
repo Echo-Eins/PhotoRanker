@@ -16,6 +16,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,7 @@ from pathlib import Path
 from photoranker.imaging.sniff import SNIFF_BYTES, Kind, sniff
 from photoranker.server.datadir import DataDir
 from photoranker.storage.catalog import Catalog
+from photoranker.storage.objects import object_relative
 
 OBJECT_ID = re.compile(r"[0-9a-f]{32}")
 PART_TTL = timedelta(days=7)  # недогруженное и брошенные пакеты дольше недели — мусор
@@ -178,7 +180,9 @@ class ObjectStore:
         self.max_object_bytes = max_object_bytes
         self.max_chunk_bytes = max_chunk_bytes
         self.min_free_bytes = min_free_bytes
-        self._locks: dict[str, threading.Lock] = {}
+        self._locks: weakref.WeakValueDictionary[str, threading.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         self._guard = threading.Lock()
 
     @staticmethod
@@ -189,12 +193,12 @@ class ObjectStore:
 
     def path(self, object_id: str) -> Path:
         self.check_id(object_id)
-        return self.data.objects / object_id[:2] / object_id[2:4] / object_id
+        return self.data.objects / object_relative(object_id)
 
     @staticmethod
     def rel(object_id: str) -> str:
         """Адрес внутри хранилища — rel_path кадра загруженной съёмки."""
-        return f"{object_id[:2]}/{object_id[2:4]}/{object_id}"
+        return object_relative(object_id)
 
     def _part(self, object_id: str) -> Path:
         return self.data.parts / f"{object_id}.part"

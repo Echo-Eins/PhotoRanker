@@ -14,7 +14,7 @@ from typing import Any
 
 from photoranker.atlas import data as atlas_data
 from photoranker.atlas.service import AtlasService, photo_source
-from photoranker.domain.photo import ShootId
+from photoranker.domain.photo import ShootId, ShootKind
 from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
 from photoranker.pipeline.pipeline import Pipeline
@@ -34,11 +34,11 @@ PORTION_WAIT_S = 10.0
 IDLE_POLL_S = 1.0
 
 
-def after_change(catalog: Catalog) -> None:
+def after_change(catalog: Catalog) -> jobs.Job:
     """Кадры или их результаты изменились — пересчитать группы библиотеки (места,
     животные, сгустки, люди): задание в очередь, склеивается с уже ожидающим. Пересчёт сам
     узнаёт, что входы вида не изменились, и ничего не делает."""
-    jobs.submit(catalog, JobKind.GROUPS, None, {})
+    return jobs.submit(catalog, JobKind.GROUPS, None, {})
 
 
 def open_batches(catalog: Catalog, shoot: ShootId) -> int:
@@ -66,7 +66,9 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
     name = ctx.job.params.get("name") or None
     ctx.say("чтение файлов")
     try:
-        shoot, report = ingest_directory(ctx.catalog, folder, name, progress=ctx.progress)
+        shoot, report = ingest_directory(
+            ctx.catalog, folder, name, progress=ctx.progress, check=ctx.check
+        )
     except NotADirectoryError as e:
         raise ValueError(f"нет такой папки: {e.args[0]}") from e
     except ShootRootMismatchError as e:
@@ -113,10 +115,21 @@ def analyze(
     резкости), когда моделям анализа не хватает памяти даже на один кадр."""
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
+        started = time.monotonic()
         s = setup()
         catalog = ctx.catalog
         shoot_id = ShootId(str(ctx.job.shoot_id))
+        shoot = catalog.shoot_by_id(shoot_id)
+        if shoot is None:
+            raise ValueError("съёмка удалена")
+        imported = None
+        if shoot.kind is ShootKind.PATH:
+            ctx.say("проверка файлов")
+            _, imported = ingest_directory(
+                catalog, shoot.root, shoot.name, progress=ctx.progress, check=ctx.check
+            )
         force = bool(ctx.job.params.get("force", False))
+        retry_failed = bool(ctx.job.params.get("retry_failed", False))
         totals = RunReport()
         device = None
         with Runner(
@@ -139,6 +152,7 @@ def analyze(
                     report = r.run(
                         shoot,
                         force=force,
+                        retry_failed=retry_failed,
                         progress=ctx.progress,
                         cancel=ctx.cancel_event,
                         on_wave=lambda k, n, roles: ctx.say(
@@ -150,6 +164,7 @@ def analyze(
                 except WorkersBrokenError as e:
                     raise RuntimeError(str(e)) from e
                 force = False
+                retry_failed = False  # старые ошибки — один раз за явный запуск, не за порцию
                 # события и стабильные id серий — сразу, а не при запросе
                 refresh_shoot(catalog, shoot_id, s.pipeline)
                 totals.computed += report.computed
@@ -161,14 +176,17 @@ def analyze(
                 device = report.model_device or device
                 if not _wait_for_more(ctx, catalog, shoot_id, seen):
                     break
-        after_change(catalog)
+        followup = after_change(catalog)
         warnings = list(s.warnings)
+        if imported is not None and imported.failed:
+            warnings.append(f"не прочитано файлов при проверке папки: {len(imported.failed)}")
         if totals.deferred:
             warnings.append(
                 f"не хватило видеопамяти: {totals.deferred} результатов отложено — "
                 "«Продолжить анализ» досчитает их, когда видеокарта освободится"
             )
         return {
+            "seconds": round(time.monotonic() - started, 2),
             "computed": totals.computed,
             "cached": totals.cached,
             "failed": totals.failed,
@@ -177,6 +195,7 @@ def analyze(
             "device": device,
             "failures": [{"scope": a, "role": b, "error": c} for a, b, c in totals.failures[:20]],
             "warnings": warnings,
+            "followup_job_id": followup.id,
         }
 
     return run
@@ -229,7 +248,7 @@ def export(library: Library) -> Handler:
         report = copy_selection(
             files, shoot.root, dest, progress=ctx.progress, cancelled=ctx.cancelled
         )
-        return {"dest": str(dest.expanduser().resolve()), "total": len(items), **report.as_json()}
+        return {"dest": str(dest.expanduser().resolve()), "total": len(files), **report.as_json()}
 
     return run
 
@@ -265,8 +284,8 @@ def regroup(
             cancelled=ctx.cancelled,
         )
         # группы и кадры библиотеки обновлены — Атлас досчитает раскладку и миниатюры
-        jobs.submit(ctx.catalog, JobKind.ATLAS, None, {})
-        return {"changed": out}
+        followup = jobs.submit(ctx.catalog, JobKind.ATLAS, None, {})
+        return {"changed": out, "followup_job_id": followup.id}
 
     return run
 

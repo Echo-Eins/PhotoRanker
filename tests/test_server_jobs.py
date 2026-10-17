@@ -45,6 +45,17 @@ def test_submit_reuses_an_active_job(db: Database) -> None:
     assert [j.id for j in jobs.recent(c)] == [e2.id, e1.id, a.id]
 
 
+def test_job_deduplication_keeps_different_sources_and_parameters(db: Database) -> None:
+    c = db.catalog()
+    a = jobs.submit(c, JobKind.INGEST, None, {"path": "/photos/a"})
+    b = jobs.submit(c, JobKind.INGEST, None, {"path": "/photos/b"})
+    same = jobs.submit(c, JobKind.INGEST, None, {"path": "/photos/a/../a"})
+    assert a.id != b.id and same.id == a.id
+    first = jobs.submit(c, JobKind.ANALYZE, None, {"force": False})
+    forced = jobs.submit(c, JobKind.ANALYZE, None, {"force": True})
+    assert first.id != forced.id
+
+
 def test_runner_runs_reports_and_finishes(db: Database) -> None:
     seen: list[tuple[JobState, int]] = []
 

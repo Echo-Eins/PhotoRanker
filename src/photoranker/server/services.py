@@ -57,8 +57,12 @@ class Services:
         return _setup(self.config, people=people_enabled(self.db.catalog()))
 
     def close(self) -> None:
-        """Остановить в обратном порядке: задания (текущий кадр дописывается), наблюдатель,
-        каталог."""
+        """Остановить наблюдатель и фоновые службы, затем закрыть каталог.
+
+        Текущий кадр задания дописывается до освобождения его соединений.
+        """
+        self.watcher.stop()
+        self.runner.stop(timeout=None)
         self.atlas.stop()
         if self.warmer is not None:
             self.warmer.close()
@@ -66,8 +70,6 @@ class Services:
             self.restore.close()
         self.previews.close()
         albums.set_facts_dir(None)
-        self.runner.stop()
-        self.watcher.stop()
         self.sandbox.close()
         self.library.close()
         self.db.close()
@@ -183,7 +185,11 @@ def start(
         config,
         db,
         library,
-        PreviewCache(previews_dir or default_cache_dir()),
+        PreviewCache(
+            previews_dir or default_cache_dir(),
+            max_bytes=config.preview_cache_bytes,
+            reserve_bytes=config.min_free_bytes,
+        ),
         events,
         runner,
         watcher,

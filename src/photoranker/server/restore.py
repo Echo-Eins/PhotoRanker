@@ -524,5 +524,5 @@ class RestoreService:
             for t in running:
                 t.state = "cancelled"
             self._cond.notify_all()
-        self._thread.join(timeout=30)
+        self._thread.join()
         self._close_workers()

@@ -15,8 +15,11 @@ CMYK и 16-битные PNG идут через общий декодер (photo
 BASE px: все следующие размеры кадра — из неё. Один кадр готовится одним потоком за раз.
 """
 
+import contextlib
 import os
+import shutil
 import threading
+import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -92,9 +95,26 @@ def render_preview(source: Path, orientation: Orientation, max_side: int) -> Ima
 
 
 class PreviewCache:
-    def __init__(self, root: Path, *, quality: int = 90, background: bool = True) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        quality: int = 90,
+        background: bool = True,
+        max_bytes: int = 4 << 30,
+        reserve_bytes: int = 1 << 30,
+    ) -> None:
         self.root = root
         self.quality = quality
+        self.max_bytes = max(0, max_bytes)
+        self.reserve_bytes = max(0, reserve_bytes)
+        self._maintenance = (
+            ThreadPoolExecutor(1, thread_name_prefix="preview-prune") if background else None
+        )
+        self._maintenance_due = 0.0
+        self._maintenance_pending = False
+        self._added_bytes = 0
+        self._closed = False
         # замки по кадру (живут, пока ими пользуются) и один поток основ фоном
         self._locks: weakref.WeakValueDictionary[str, threading.Lock] = (
             weakref.WeakValueDictionary()
@@ -126,7 +146,7 @@ class PreviewCache:
         for bigger in PREVIEW_SIZES:
             if bigger > size:
                 path = self.path_for(record, bigger)
-                if path.exists():
+                if self._hit(path):
                     return path
         return None
 
@@ -137,14 +157,96 @@ class PreviewCache:
         """Кадр целиком в JPEG — «оригинал» для браузера, когда сам файл он не покажет (HEIC,
         RAW): канонический кадр, то есть ровно то, что анализировалось."""
         target = self.path_for(record, "full")
-        if target.exists():
+        if self._hit(target):
             return target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        image = Image.fromarray(load_rgb(source, record.orientation))
-        tmp = target.with_name(f".{target.name}.{os.getpid()}.{id(image)}.tmp")
-        image.save(tmp, format="JPEG", quality=92, subsampling=0)
-        os.replace(tmp, target)
+        with self._lock(record.id):
+            if not self._hit(target):
+                with self._heavy:
+                    image = Image.fromarray(load_rgb(source, record.orientation))
+                    self._save(image, target, 92)
         return target
+
+    def _hit(self, target: Path) -> bool:
+        try:
+            touched = target.stat().st_mtime
+            if time.time() - touched > 60:
+                os.utime(target, None)
+        except FileNotFoundError:
+            return False
+        self._maintain()
+        return True
+
+    def _maintain(self) -> None:
+        with self._locks_guard:
+            if self._closed or self._maintenance_pending:
+                return
+            if time.monotonic() < self._maintenance_due and self._added_bytes < 128 << 20:
+                return
+            self._maintenance_due = time.monotonic() + 300
+            self._added_bytes = 0
+            self._maintenance_pending = True
+            executor = self._maintenance
+
+            def run() -> None:
+                try:
+                    self.prune()
+                except OSError:
+                    pass  # кэш восстанавливаемый; следующая проверка повторит уборку
+                finally:
+                    with self._locks_guard:
+                        self._maintenance_pending = False
+
+            if executor is not None:
+                executor.submit(run)
+                return
+        run()
+
+    def prune(self, *, grace_seconds: float = 60) -> int:
+        """LRU на диске; свежие файлы оставляются для ответов HTTP в полёте.
+
+        Предел мягкий на время grace_seconds и между проверками (5 минут или
+        128 МиБ новых превью). Оригиналы и посторонние каталоги не затрагиваются.
+        """
+        if not self.root.exists():
+            return 0
+        now = time.time()
+        entries = []
+        total = 0
+        for target in self.root.glob("*/*.jpg"):
+            if target.is_symlink() or target.parent.is_symlink():
+                continue
+            try:
+                meta = target.stat()
+            except FileNotFoundError:
+                continue
+            entries.append((meta.st_mtime, target, meta.st_size))
+            total += meta.st_size
+        need = max(total - self.max_bytes, self.reserve_bytes - shutil.disk_usage(self.root).free)
+        removed = 0
+        for touched, target, size in sorted(entries):
+            if removed >= need:
+                break
+            if now - touched < grace_seconds:
+                continue
+            lock = self._lock(target.name.split("-", 1)[0])
+            if not lock.acquire(blocking=False):
+                continue  # другой размер этого кадра сейчас читается или готовится
+            try:
+                if target.stat().st_mtime != touched:
+                    continue  # кадр открыли после обхода
+                target.unlink()
+                removed += size
+            except OSError:
+                # нет — уже убран; в Windows файл, который сейчас отдаётся ответом, удалить
+                # нельзя (PermissionError) — пропустить его, а не бросать уборку целиком
+                pass
+            finally:
+                lock.release()
+        for target in self.root.glob("*/.*.tmp"):
+            with contextlib.suppress(OSError):
+                if now - target.stat().st_mtime > 3600:
+                    target.unlink()
+        return removed
 
     def get(
         self, record: PhotoRecord, source: Path, max_side: int, *, via_base: bool = False
@@ -155,10 +257,10 @@ class PreviewCache:
         декодирование исходника на все размеры; ответу на запрос это дольше)."""
         size = snap_size(max_side)
         target = self.path_for(record, size)
-        if target.exists():
+        if self._hit(target):
             return target
         with self._lock(record.id):
-            if target.exists():  # пока ждали — сделал другой поток
+            if self._hit(target):  # пока ждали — сделал другой поток
                 return target
             larger = self.larger_cached(record, size)
             heavy = larger is None and self.expensive(record, source)
@@ -182,14 +284,19 @@ class PreviewCache:
     def _save(self, image: Image.Image, target: Path, quality: int) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        image.save(tmp, format="JPEG", quality=quality, subsampling=0)
-        os.replace(tmp, target)
+        try:
+            image.save(tmp, format="JPEG", quality=quality, subsampling=0)
+            os.replace(tmp, target)
+            with self._locks_guard:
+                self._added_bytes += target.stat().st_size
+            self._maintain()
+        finally:
+            image.close()
+            with contextlib.suppress(FileNotFoundError):
+                tmp.unlink()
 
     def _base_later(self, record: PhotoRecord, source: Path) -> None:
         """Основа дорогого исходника — фоном (ответ на этот запрос её не ждёт)."""
-        if self._bases is None or record.id in self._pending:
-            return
-        self._pending.add(record.id)
 
         def run() -> None:
             try:
@@ -197,10 +304,25 @@ class PreviewCache:
             except Exception:  # исходник пропал или испорчен — запрос кадра скажет сам
                 pass
             finally:
-                self._pending.discard(record.id)
+                with self._locks_guard:
+                    self._pending.discard(record.id)
 
-        self._bases.submit(run)
+        with self._locks_guard:
+            if (
+                self._bases is None
+                or self._closed
+                or record.id in self._pending
+                or len(self._pending) >= 32
+            ):
+                return
+            self._pending.add(record.id)
+
+            self._bases.submit(run)
 
     def close(self) -> None:
-        if self._bases is not None:
-            self._bases.shutdown(wait=False, cancel_futures=True)
+        with self._locks_guard:
+            self._closed = True
+        for executor in (self._bases, self._maintenance):
+            if executor is not None:
+                executor.shutdown(wait=True, cancel_futures=True)
+        self._pending.clear()

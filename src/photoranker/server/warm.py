@@ -54,6 +54,8 @@ class PreviewWarmer:
             seen.add(pid)
             queue.extend((pid, size) for size in wanted)
         with self._cond:
+            if self._stopped:
+                return 0
             self._queue = queue
             self._cond.notify()
         return len(queue)
@@ -84,4 +86,4 @@ class PreviewWarmer:
             self._stopped = True
             self._queue = deque()
             self._cond.notify()
-        self._thread.join(timeout=5)
+        self._thread.join()

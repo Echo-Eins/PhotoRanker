@@ -223,3 +223,67 @@ def test_only_physical_interfaces_are_announced(monkeypatch: pytest.MonkeyPatch)
     ]
     monkeypatch.setattr(ifaddr, "get_adapters", lambda: fake)
     assert [str(a) for a in discovery.lan_addresses()] == ["192.168.1.20", "10.0.0.5"]
+
+
+def test_chunked_json_limit_counts_actual_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photoranker.server import app
+
+    monkeypatch.setattr(app, "MAX_BODY_BYTES", 32)
+    with live_server(tmp_path) as (_, url):
+        headers = {**H, "Content-Type": "application/json"}
+        # httpx sends an iterator without Content-Length as actual chunked HTTP.
+        oversized = iter([b'{"path":"', b"a" * 100, b'"}'])
+        r = httpx.post(f"{url}/api/v1/shoots", content=oversized, headers=headers)
+        assert r.status_code == 413
+        small = iter([b'{"path":', b'"/missing"}'])
+        r = httpx.post(f"{url}/api/v1/shoots", content=small, headers=headers)
+        assert r.status_code == 200, r.text  # body is replayed correctly to the JSON parser
+
+
+def test_gpu_unavailable_fields_do_not_fail_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from photoranker.server.api import system
+
+    monkeypatch.setattr(system.shutil, "which", lambda _: "/nvidia-smi")
+    monkeypatch.setattr(
+        system.subprocess,
+        "run",
+        lambda *a, **k: SimpleNamespace(
+            stdout="GPU, [N/A], 16384, [Not Supported]\nmalformed\nGPU 2, 100, 200, 101\n"
+        ),
+    )
+    assert system._gpu() == [
+        {"name": "GPU", "memory_used_mb": None, "memory_total_mb": 16384, "utilization": None},
+        {"name": "GPU 2", "memory_used_mb": 100, "memory_total_mb": 200, "utilization": None},
+    ]
+
+
+def test_events_reset_after_restart_and_bound_slow_subscriber() -> None:
+    import asyncio
+
+    from photoranker.server.events import BUFFER, EventBus
+
+    async def scenario() -> None:
+        old = EventBus()
+        new = EventBus()
+        for last in (old.last_id, new.last_id + 1000):
+            stream = new.stream(last, None)
+            assert "retry:" in await anext(stream)
+            assert "event: reset" in await anext(stream)
+            await stream.aclose()
+        stream = new.stream(None, None)
+        await anext(stream)
+        sub = new._subscribers[0]
+        for i in range(BUFFER * 3):
+            new.publish("job", {"i": i})
+        assert len(sub.pending) <= BUFFER
+        await asyncio.sleep(0)
+        assert sub.queue.qsize() <= BUFFER
+        assert "event: reset" in await anext(stream)
+        new.close()
+        await stream.aclose()
+
+    asyncio.run(scenario())

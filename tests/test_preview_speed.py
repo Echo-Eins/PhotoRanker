@@ -249,3 +249,119 @@ def test_heavy_sources_decoded_at_most_two_at_once(
         t.join()
     assert peak[0] == P.HEAVY_AT_ONCE, peak
     assert all(cache.path_for(r, 640).exists() for r in recs)
+
+
+def test_disk_cache_prunes_old_files_and_preserves_recent_responses(tmp_path: Path) -> None:
+    import os
+
+    root = tmp_path / "cache"
+    folder = root / "ab"
+    folder.mkdir(parents=True)
+    old, recent = folder / "old.jpg", folder / "recent.jpg"
+    old.write_bytes(b"a" * 100)
+    recent.write_bytes(b"b" * 100)
+    os.utime(old, (time.time() - 3600, time.time() - 3600))
+    orphan = folder / ".failed.tmp"
+    orphan.write_bytes(b"partial")
+    os.utime(orphan, (time.time() - 7200, time.time() - 7200))
+    cache = P.PreviewCache(root, background=False, max_bytes=100, reserve_bytes=0)
+    try:
+        assert cache.prune() == 100
+        assert not old.exists() and not orphan.exists()
+        assert recent.read_bytes() == b"b" * 100
+    finally:
+        cache.close()
+
+
+def test_pruning_does_not_delete_preview_while_deriving_another_size(
+    tmp_path: Path, source: tuple[PhotoRecord, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    rec, path = source
+    cache = P.PreviewCache(tmp_path / "cache", background=False, max_bytes=0, reserve_bytes=0)
+    try:
+        big = cache.get(rec, path, 1280)
+        os.utime(big, (time.time() - 3600, time.time() - 3600))
+        derive = P.derive_preview
+
+        def during_pruning(src: Path, size: int) -> Image.Image:
+            cache.prune(grace_seconds=0)
+            return derive(src, size)
+
+        monkeypatch.setattr(P, "derive_preview", during_pruning)
+        small = cache.get(rec, path, 640)
+        with Image.open(small) as image:
+            assert max(image.size) == 640
+        assert big.exists()
+        assert cache.prune(grace_seconds=0) > 0
+        assert not big.exists() and not small.exists()
+    finally:
+        cache.close()
+
+
+def test_full_preview_is_generated_once_and_failed_write_is_cleaned(
+    tmp_path: Path,
+    source: tuple[PhotoRecord, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rec, path = source
+    cache = P.PreviewCache(tmp_path / "cache", background=False)
+    calls = []
+    original = P.load_rgb
+
+    def decode(*args: Any) -> Any:
+        calls.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(P, "load_rgb", decode)
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        with ThreadPoolExecutor(4) as pool:
+            results = list(pool.map(lambda _: cache.full(rec, path), range(4)))
+        assert len(calls) == 1 and all(p.exists() for p in results)
+        old_save = Image.Image.save
+
+        def broken(img: Any, dest: Path, **kwargs: Any) -> None:
+            dest.write_bytes(b"partial")
+            raise OSError("disk full")
+
+        monkeypatch.setattr(Image.Image, "save", broken)
+        with pytest.raises(OSError, match="disk full"):
+            cache.get(rec, path, 320)
+        assert not list(cache.root.rglob("*.tmp"))
+        monkeypatch.setattr(Image.Image, "save", old_save)
+        assert cache.get(rec, path, 320).exists()
+    finally:
+        cache.close()
+
+
+def test_pruning_skips_a_file_windows_will_not_delete_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """В Windows превью, которое сейчас отдаётся ответом, удалить нельзя (PermissionError):
+    уборка пропускает его и убирает остальное, а не бросается целиком."""
+    import os
+
+    root = tmp_path / "cache"
+    folder = root / "ab"
+    folder.mkdir(parents=True)
+    busy, other = folder / "aaa-640.jpg", folder / "bbb-640.jpg"
+    for f in (busy, other):
+        f.write_bytes(b"x" * 100)
+        os.utime(f, (time.time() - 3600, time.time() - 3600))
+    real_unlink = Path.unlink
+
+    def unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == busy:
+            raise PermissionError(32, "файл занят другим процессом", str(self))
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    cache = P.PreviewCache(root, background=False, max_bytes=0, reserve_bytes=0)
+    try:
+        assert cache.prune(grace_seconds=0) == 100
+        assert busy.exists() and not other.exists()
+    finally:
+        cache.close()

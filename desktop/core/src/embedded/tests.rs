@@ -125,11 +125,7 @@ async fn real_server_starts_and_stops_gracefully_by_closing_stdin() {
 fn a_truncated_install_is_reported_not_silently_ignored() {
     let tmp = tempfile::tempdir().unwrap();
     let spec = runtime_with(tmp.path(), "exit 0");
-    fs::write(
-        spec.runtime.join("manifest.json"),
-        r#"{"models": [{"name": "yolo26m-seg-fp16.onnx"}]}"#,
-    )
-    .unwrap();
+    fs::write(spec.runtime.join("manifest.json"), r#"{"models": [{"name": "yolo26m-seg-fp16.onnx"}]}"#).unwrap();
     // модели нет — установка оборвалась
     let err = spec.verify().unwrap_err();
     assert!(err.contains("неполная") && err.contains("yolo26m-seg-fp16.onnx"), "{err}");

@@ -2,6 +2,9 @@
 // фильтры, поиск, выделение, уровни, цвет и размер. Сцена 3D и плоский режим — два
 // рисовальщика одной модели: что умеет одна, умеет и другая.
 
+import { DecisionJournal } from '../decisions.js';
+import { api } from '../api.js';
+
 export const LAYOUTS = [
   ['similarity', 'Сходство'],
   ['time', 'Время'],
@@ -96,12 +99,47 @@ export class AtlasModel extends Emitter {
     this.focus = []; // стек групп: уровни «библиотека › событие › серия»
     this.highlight = null; // Uint8Array — совпадения поиска (null — поиска нет)
     this.etag = null;
+    this.userDecisions = new Map();
+    this.history = new DecisionJournal({
+      prepare: async (keys) => {
+        if (!keys.length) return;
+        const data = await api.readDecisions(keys.map((key) => {
+          const [shoot_id, photo_id] = JSON.parse(key);
+          return { shoot_id, photo_id };
+        }));
+        this.userDecisions.clear();
+        for (const { shoot_id, photo_id, ...value } of data.items) this.userDecisions.set(JSON.stringify([shoot_id, photo_id]), value);
+      },
+      read: (key) => this.userDecisions.get(key),
+      paint: (items) => { for (const { key, value } of items) Object.assign(this.userDecisions.get(key) ?? {}, value); },
+      write: async (items) => {
+        const r = await api.decideMany(items.map(({ key, ...patch }) => {
+          const [shoot_id, photo_id] = JSON.parse(key);
+          return { shoot_id, photo_id, ...patch };
+        }));
+        return r.items.map(({ shoot_id, photo_id, ...value }) => ({ key: JSON.stringify([shoot_id, photo_id]), value }));
+      },
+
+    });
   }
 
   /** Данные с сервера: первый раз — снимок целиком, дальше — разница с имеющимся (только
    * изменившиеся и новые строки; номера прежних кадров в пределах базы не меняются).
    * false — ничего нового. */
-  async load() {
+  load() {
+    if (this.loading) { this.loadAgain = true; return this.loading; }
+    this.loading = (async () => {
+      let changed = false;
+      do {
+        this.loadAgain = false;
+        changed = await this.loadOnce() || changed;
+      } while (this.loadAgain);
+      return changed;
+    })().finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
+  async loadOnce() {
     const q = new URLSearchParams({ scope: this.scope });
     if (this.raw) {
       q.set('since', String(this.seq));
@@ -369,6 +407,7 @@ export class AtlasModel extends Emitter {
 
   // ---- поиск: имена групп и язык запросов умных альбомов ----
   async search(q) {
+    const token = (this.searchToken = (this.searchToken ?? 0) + 1);
     const query = q.trim();
     if (!query) {
       this.highlight = null;
@@ -385,7 +424,6 @@ export class AtlasModel extends Emitter {
     const mask = new Uint8Array(this.n);
     for (const g of groups) for (const i of g.members) mask[i] = 1;
     let photos = [];
-    const token = (this.searchToken = (this.searchToken ?? 0) + 1);
     if (/[:<>=]/.test(query)) {
       // все совпадения (а не первые 500): подсветка — по всем кадрам области
       const r = await fetch(`/api/v1/query?limit=0&q=${encodeURIComponent(query)}`).then((x) => x.json());
@@ -660,30 +698,15 @@ export class AtlasModel extends Emitter {
   }
   setSizeBy(by) { this.sizeBy = by; this.recolor(); }
 
-  /** Решение для кадров (P/X/U/0–5) — на сервер по съёмкам, сразу и в модели. */
+  /** Вся пачка, включая разные съёмки, сохраняется атомарно общей командой. */
   async decide(indices, change) {
-    const byShoot = new Map();
-    for (const i of indices) {
-      const sid = this.shoots[this.shoot[i]].id;
-      if (!byShoot.has(sid)) byShoot.set(sid, []);
-      byShoot.get(sid).push({ photo_id: this.ids[i], ...change });
-    }
-    for (const [sid, items] of byShoot) {
-      const r = await fetch(`/api/v1/shoots/${encodeURIComponent(sid)}/decisions`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-PhotoRanker': '1' }, body: JSON.stringify({ items }),
-      });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `решение: ошибка ${r.status}`);
-    }
-    // в модели — сразу; итог с правилами серий придёт с новой ревизией
-    const code = (v) => this.decisionNames.indexOf(v);
-    for (const i of indices) {
-      if (change.choice === 'reject') { this.decision[i] = code('reject'); this.rating[i] = -1; }
-      else if (change.choice === 'keep' && this.decision[i] === code('reject')) this.decision[i] = code('keep');
-      else if (change.choice === 'best') this.decision[i] = code('best');
-      if (Number.isInteger(change.rating)) this.rating[i] = change.rating;
-    }
-    this.recolor();
+    const keys = indices.map((i) => JSON.stringify([this.shoots[this.shoot[i]].id, this.ids[i]]));
+    return this.history.execute(keys, change);
   }
+
+  undo() { return this.history.undo(); }
+  redo() { return this.history.redo(); }
+
 }
 
 export const KIND_ORDER = { event: 0, place: 1, person: 2, visual: 3, animal: 4, series: 5, manual: 6, album: 7 };

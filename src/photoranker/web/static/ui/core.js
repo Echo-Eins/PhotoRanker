@@ -147,6 +147,7 @@ export function matches(p, filter, grades) {
   }
   if (filter.best && !p.verdict?.best) return false;
   if (filter.rejected && !p.verdict?.rejected) return false;
+  if (filter.disputed && !(p.verdict?.disputed || p.verdict?.leastBad)) return false;
   if (filter.unanalyzed && p.analysis === 'done') return false;
   return true;
 }

@@ -161,7 +161,9 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     picked = {p: ["pick", 0] for p in ["astro_1.jpg", *singles]}
     assert report["afterPickBest"] == {**untouched, **picked}
     assert report["afterPickBestUndo"] == untouched  # Ctrl+Z снимает весь отбор одним шагом
-    assert report["verdictSection"].startswith("ОЦЕНКА В СЕРИИ\nместо 1 из 2\nлучший в серии")
+    assert report["verdictSection"].startswith(
+        "РЕКОМЕНДАЦИЯ СИСТЕМЫ\nОЦЕНКА В СЕРИИ\nместо 1 из 2\nлучший в серии"
+    )
     assert report["afterKeys"] == expected
     assert "выделено 2" in report["status"]
     assert report["picksShown"] == ["astro_1.jpg"]

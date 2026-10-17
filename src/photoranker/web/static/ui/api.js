@@ -3,14 +3,14 @@
 // сети без входа получает 401 — тогда страница входа по коду сопряжения.
 
 export class ApiError extends Error {
-  constructor(status, message) {
-    super(message);
+  constructor(status, message, cause) {
+    super(message, { cause });
     this.status = status;
   }
 }
 
 async function request(method, url, body) {
-  const init = { method, headers: {} };
+  const init = { method, headers: {}, signal: AbortSignal.timeout(60000) };
   if (method !== 'GET') init.headers['X-PhotoRanker'] = '1';
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
@@ -19,8 +19,8 @@ async function request(method, url, body) {
   let response;
   try {
     response = await fetch(url, init);
-  } catch {
-    throw new ApiError(0, 'сервер не отвечает — он запущен? (photoranker serve)');
+  } catch (error) {
+    throw new ApiError(0, 'сервер не отвечает — он запущен? (photoranker serve)', error);
   }
   if (response.status === 401) {
     location.href = '/pair';
@@ -31,7 +31,7 @@ async function request(method, url, body) {
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    data = null;
+    if (response.ok) throw new ApiError(502, 'сервер вернул повреждённый ответ; обновите страницу');
   }
   if (!response.ok) {
     const detail = data?.error ?? (Array.isArray(data?.detail) ? data.detail.map((d) => d.msg).join('; ') : data?.detail);
@@ -46,10 +46,12 @@ export const api = {
   env: () => request('GET', '/api/v1/env'),
   shoots: () => request('GET', '/api/v1/shoots'),
   addShoot: (path, name) => request('POST', '/api/v1/shoots', { path, name: name || null }),
-  photos: (shoot) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos`),
+  photos: (shoot, warm = false) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos?warm=${warm}`),
   photo: (shoot, photoId) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos/${enc(photoId)}`),
   /** items: [{photo_id, choice?, rating?, color?}] — чего нет, то не меняется. */
   decide: (shoot, items) => request('PUT', `/api/v1/shoots/${enc(shoot)}/decisions`, { items }),
+  readDecisions: (items) => request('POST', '/api/v1/decisions/read', { items }),
+  decideMany: (items) => request('PUT', '/api/v1/decisions', { items }),
   analyze: (shoot, force = false) => request('POST', `/api/v1/shoots/${enc(shoot)}/analyze`, { force }),
   exportCopy: (shoot, folder, which, minRating) =>
     request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating }),

@@ -15,6 +15,7 @@ export function bindSelection(stage, overlay, model, getRenderer) {
   };
   const onDown = (e) => {
     if (!e.shiftKey || e.button !== 0 || !getRenderer()) return; // нет рисовальщика (башня) — не выделяем
+    if (e.target.closest('.map-controls, .atlas-minimap, .atlas-rel, .atlas-tour')) return;
     e.preventDefault();
     e.stopPropagation(); // камера не крутится, пока выделяем
     drag = { lasso: e.altKey, add: e.ctrlKey || e.metaKey, points: [local(e)] };
@@ -33,7 +34,10 @@ export function bindSelection(stage, overlay, model, getRenderer) {
   const onUp = (e) => {
     if (!drag) return;
     e.stopPropagation();
-    const proj = getRenderer().projectAll();
+    const renderer = getRenderer();
+    if (!renderer) { onCancel(); return; }
+    const proj = renderer.projectAll();
+    drag.points.push(local(e)); // последний pointermove мог быть объединён браузером
     const pts = drag.points;
     const inside = [];
     if (drag.lasso && pts.length > 2) {
@@ -53,13 +57,21 @@ export function bindSelection(stage, overlay, model, getRenderer) {
     path.setAttribute('d', '');
     drag = null;
   };
+  const onCancel = () => {
+    drag = null;
+    path.setAttribute('d', '');
+  };
   stage.addEventListener('pointerdown', onDown, true);
   stage.addEventListener('pointermove', onMove, true);
   stage.addEventListener('pointerup', onUp, true);
+  stage.addEventListener('pointercancel', onCancel, true);
+  stage.addEventListener('lostpointercapture', onCancel);
   return () => {
     stage.removeEventListener('pointerdown', onDown, true);
     stage.removeEventListener('pointermove', onMove, true);
     stage.removeEventListener('pointerup', onUp, true);
+    stage.removeEventListener('pointercancel', onCancel, true);
+    stage.removeEventListener('lostpointercapture', onCancel);
     svg.remove();
   };
 }

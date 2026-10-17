@@ -325,7 +325,7 @@ export class Flat2D {
     return new Promise((resolve) => {
       const start = performance.now();
       const anim = (now) => {
-        const k = Math.min(1, (now - start) / ms);
+        const k = this.reduceMotion ? 1 : Math.min(1, (now - start) / ms);
         step(k);
         if (k >= 1) { this.animations.delete(anim); resolve(); }
       };
@@ -427,5 +427,4 @@ export class Flat2D {
     this.canvas.remove();
   }
 }
-
 

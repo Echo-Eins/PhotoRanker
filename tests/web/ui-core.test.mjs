@@ -56,6 +56,19 @@ test('фильтры и пустые группы', () => {
   assert.equal(arrange(ps, { gap: 5, sort: 'time', filter: { flag: 'kept' } }).groups[0].total, 3);
 });
 
+test('проверка выбора использует спорность рекомендации независимо от личного флага', () => {
+  const ps = [
+    photo('disputed', 0, { flag: 'pick', verdict: { disputed: true } }),
+    photo('least-bad', 1, { flag: 'reject', verdict: { leastBad: true } }),
+    photo('ordinary', 2, { verdict: { best: true } }),
+    photo('unprocessed', 3),
+  ];
+  const filtered = (filter) => arrange(ps, { gap: 5, sort: 'time', filter }).groups.flatMap((g) => g.photos.map((p) => p.path));
+  assert.deepEqual(filtered({ flag: 'all', disputed: true }), ['disputed', 'least-bad']);
+  assert.deepEqual(filtered({ flag: 'picks', disputed: true }), ['disputed']);
+  assert.equal(ps[1].flag, 'reject');
+});
+
 test('раскладка сетки, видимые строки, движение фокуса через разрыв групп', () => {
   const ps = [...'abcde'].map((c, i) => photo(c, i)).concat([...'xy'].map((c, i) => photo(c, 100 + i)));
   const { groups } = arrange(ps, { gap: 5, sort: 'time', filter: { flag: 'all' } });

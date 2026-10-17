@@ -32,6 +32,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
 const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
 const page = (method, params) => send(method, params, sessionId);
+// Колесо обрабатывает compositor: физическое окно тоже должно вмещать viewport CDP.
+const { windowId } = await send('Browser.getWindowForTarget', { targetId });
+await send('Browser.setWindowBounds', { windowId, bounds: { width: 1440, height: 1000 } });
+await page('Page.bringToFront');
 await page('Runtime.enable');
 await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 const evaluate = async (expression) => (await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
@@ -83,6 +87,7 @@ try {
   // масштаб колесом к курсору: каждый шаг — то же умножение, до предела, без «вязкости»
   const stage = await evaluate(`(() => { const b = document.querySelector('.atlas-stage').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; })()`);
   const scales = [];
+  out.wheelTarget = await evaluate(`(() => { const b = document.querySelector('.atlas-stage').getBoundingClientRect(); return document.elementsFromPoint(b.left + b.width / 2, b.top + b.height / 2).map(e => [e.tagName, String(e.className)]); })()`);
   for (let k = 0; k < 60; k++) {
     await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: stage[0], y: stage[1], deltaX: 0, deltaY: -120 });
     await sleep(90);

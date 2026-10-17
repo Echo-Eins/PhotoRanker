@@ -16,7 +16,11 @@ SCRIPT = Path(__file__).parent / "web" / "graphlayout_test.mjs"
 def test_graph_layout() -> None:
     assert NODE is not None
     run = subprocess.run(
-        [NODE, "--test", str(SCRIPT)], capture_output=True, text=True, timeout=300, check=False
+        [NODE, "--test", "--test-reporter=tap", str(SCRIPT)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
     )
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
     assert "# fail 0" in run.stdout

@@ -198,6 +198,7 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
             reports[mode] = json.loads(run.stdout.strip().splitlines()[-1])
         decided = httpx.get(f"http://127.0.0.1:{port}/api/v1/shoots/{shoot.id}/manifest").json()
 
+    (tmp_path / "atlas-report.json").write_text(json.dumps(reports, ensure_ascii=False, indent=2))
     for mode, r in reports.items():
         assert "failure" not in r, (
             f"{mode}: {r.get('failure')}\n{json.dumps(r, ensure_ascii=False)[:2000]}"
@@ -307,6 +308,7 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
         )
         assert run.returncode == 0, run.stdout + run.stderr
         r = json.loads(run.stdout.strip().splitlines()[-1])
+        (tmp_path / "graph-report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2))
     assert "failure" not in r, f"{r.get('failure')}\n{json.dumps(r, ensure_ascii=False)[:3000]}"
     assert r["errors"] == [], r["errors"]
     for view in ("overview", "middle", "close"):
@@ -317,7 +319,10 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
         assert -2 <= lab["gap"] <= 30, lab
         assert lab["x0"] - 40 <= lab["centre"] <= lab["x1"] + 40, lab
     # колесо: каждый шаг — то же умножение (не мельчает у цели), предел достигается
-    assert r["zoom"]["minRatio"] > 1.1, r["zoom"]  # плавно, но каждый шаг — заметно ближе
+    assert r["zoom"]["minRatio"] > 1.1, (
+        r["zoom"],
+        r["wheelTarget"],
+    )  # каждый шаг заметно ближе
     assert r["zoom"]["last"] == r["zoom"]["max"], r["zoom"]
     # крупно: превью не мельче экранного размера снимка (и не больше оригинала: крупнее
     # его превью не бывает), с допуском на ступени размеров

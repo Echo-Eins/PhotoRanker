@@ -1,7 +1,9 @@
 // Съёмка: общее состояние (кадры, выделение, история решений) и сетка.
 import { api } from './api.js';
+import { DecisionJournal } from './decisions.js';
+import { icon } from './icons.js';
 import {
-  GRADE_LIMITS, History, arrange, decide, findingText, formatNumber, formatTime, gridLayout, keyAction,
+  GRADE_LIMITS, arrange, findingText, formatNumber, formatTime, gridLayout, keyAction,
   levelName, moveFocus, pickCandidates, plural, rangeSelect, visibleRows,
 } from './core.js';
 import { escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
@@ -15,9 +17,14 @@ export async function loadShoot(id) {
   if (!st) {
     st = new ShootState(id);
     states.set(id, st);
-    if (states.size > 3) states.delete(states.keys().next().value);
+    if (states.size > 3) {
+      const old = [...states.keys()].find((key) => key !== id && !states.get(key).listeners.size && !states.get(key).history.pending);
+      if (old) { states.get(old).stopSync(); states.delete(old); }
+    }
   }
-  if (!st.loaded) await st.reload();
+  states.delete(id);
+  states.set(id, st);
+  if (!st.loaded) await (st._loading ?? st.reload());
   return st;
 }
 
@@ -25,12 +32,34 @@ export class ShootState {
   constructor(id) {
     this.id = id;
     this.loaded = false;
+    this.detailsVersion = 0;
     this.photos = [];
     this.byPath = new Map();
+    this.byId = new Map();
     this.selection = new Set();
     this.focus = null;
     this.anchor = null;
-    this.history = new History();
+    this.history = new DecisionJournal({
+      read: (id) => this.byId.get(id)?.[0],
+      paint: (items) => {
+        this.mutationGeneration = (this.mutationGeneration ?? 0) + 1;
+        for (const { key, value } of items) {
+          for (const p of this.byId.get(key) ?? []) {
+            Object.assign(p, value);
+            p.flag = p.choice === 'reject' ? 'reject' : p.choice ? 'pick' : 'none';
+          }
+        }
+        this.invalidate();
+      },
+      write: async (items) => {
+        const r = await api.decide(this.id, items.map(({ key, ...patch }) => ({ photo_id: key, ...patch })));
+        // Ревизия записи не подтверждает остальные данные снимка: событие revision
+        // должно перечитать и изменения, совершённые другим клиентом до этой записи.
+        this.scheduleReload();
+        return r.items.map(({ photo_id, ...value }) => ({ key: photo_id, value }));
+      },
+      refresh: () => this.reload({ force: true }),
+    });
     this.filter = { flag: prefs.get('flag'), closedEyes: false, soft: false, best: false, rejected: false, unanalyzed: false };
     this.listeners = new Set();
     this._arranged = null;
@@ -51,20 +80,74 @@ export class ShootState {
     return this._details.get(path);
   }
 
-  async reload() {
-    const data = await api.photos(this.id);
-    this.shoot = data.shoot;
-    this.revision = Math.max(this.revision ?? 0, data.shoot.revision ?? 0);
-    this.thresholds = data.thresholds;
-    this.hasSeries = data.series !== null && data.series !== undefined;
-    this.ranking = data.ranking ?? null;
-    this.photos = data.photos;
-    this.byPath = new Map(this.photos.map((p) => [p.path, p]));
-    for (const path of [...this.selection]) if (!this.byPath.has(path)) this.selection.delete(path);
-    if (this.focus && !this.byPath.has(this.focus)) this.focus = null;
-    this.loaded = true;
-    this._details.clear();
-    this.invalidate();
+  async reload({ force = false } = {}) {
+    if (!force && this.history.pending) {
+      await this.history.idle;
+      return this.reload();
+    }
+    // Один запрос на состояние; событие во время запроса запускает ещё одну сверку.
+    if (this._loading) {
+      if (force) return this._loading.catch(() => {}).then(() => this.reload({ force: true }));
+      this._reloadAgain = true;
+      return this._loading;
+    }
+    const run = async () => {
+      do {
+        this._reloadAgain = false;
+        const generation = this.mutationGeneration;
+        const data = await api.photos(this.id, !this.loaded);
+        if (generation !== this.mutationGeneration) { this.scheduleReload(); return; }
+        if (!force && this.history.pending) { this.scheduleReload(); return; }
+        if (this.loaded && data.shoot.revision === this.revision && !force) continue;
+        this.shoot = data.shoot;
+        this.revision = data.shoot.revision ?? 0;
+        this.thresholds = data.thresholds;
+        this.hasSeries = data.series !== null && data.series !== undefined;
+        this.ranking = data.ranking ?? null;
+        this.photos = data.photos;
+        this.byPath = new Map(this.photos.map((p) => [p.path, p]));
+        this.byId = new Map();
+        for (const p of this.photos) {
+          if (!this.byId.has(p.id)) this.byId.set(p.id, []);
+          this.byId.get(p.id).push(p);
+        }
+        for (const path of this.selection) if (!this.byPath.has(path)) this.selection.delete(path);
+        if (this.focus && !this.byPath.has(this.focus)) this.focus = null;
+        this.loaded = true;
+        this._details.clear();
+        this.detailsVersion++;
+        this.invalidate();
+      } while (this._reloadAgain);
+    };
+    this._loading = run().finally(() => { this._loading = null; });
+    return this._loading;
+  }
+
+  scheduleReload() {
+    if (this._refreshTimer) return;
+    this._refreshTimer = setTimeout(() => {
+      this._refreshTimer = null;
+      this.reload().catch(reportError);
+    }, 300);
+  }
+
+  startSync() {
+    if (this._sync) return;
+    this._sync = [
+      events.on('revision', (d) => { if (d?.shoot_id === this.id && d.revision > (this.revision ?? 0)) this.scheduleReload(); }),
+      events.on('reset', () => this.scheduleReload()),
+      jobs.onFinished((j) => { if (j.shoot_id === this.id) this.scheduleReload(); }),
+    ];
+    this._poll = setInterval(() => this.scheduleReload(), 15000);
+    if (this.loaded) this.scheduleReload();
+  }
+
+  stopSync() {
+    for (const off of this._sync ?? []) off();
+    this._sync = null;
+    clearInterval(this._poll);
+    clearTimeout(this._refreshTimer);
+    this._refreshTimer = null;
   }
 
   /** Путь кадра по пути или по photo_id (ссылки манифеста ведут по id). */
@@ -75,12 +158,18 @@ export class ShootState {
 
   invalidate() {
     this._arranged = null;
-    for (const fn of this.listeners) fn();
+    for (const fn of this.listeners) {
+      try { fn(); } catch (e) { reportError(e); }
+    }
   }
 
   subscribe(fn) {
     this.listeners.add(fn);
-    return () => this.listeners.delete(fn);
+    this.startSync();
+    return () => {
+      this.listeners.delete(fn);
+      if (!this.listeners.size) this.stopSync();
+    };
   }
 
   /** Группировка: B включает и выключает, список выбирает — по сходству или по паузам. */
@@ -122,47 +211,21 @@ export class ShootState {
     return c;
   }
 
-  /** Решение для кадров: сразу видно, сервер подтверждает; не принял — откат. */
-  async decide(paths, action) {
-    const targets = paths.map((p) => this.byPath.get(p)).filter(Boolean);
-    const step = this.history.push(decide(targets, action));
-    if (step) await this._send(step.map((c) => ({ path: c.path, ...c.after })), step.map((c) => ({ path: c.path, ...c.before })));
-    return step;
+  decide(paths, action) {
+    return this.history.execute(paths.map((path) => this.byPath.get(path)?.id).filter(Boolean), (old) => action.type === 'rate'
+      ? { rating: action.rating } : { choice: choiceFor(action.flag, old.choice) }).finally(() => this.invalidate());
   }
 
   async undo() {
-    const items = this.history.undo();
-    if (!items) return toast('Отменять нечего', 'info', 1500);
-    await this._send(items, null);
+    try { if (!await this.history.undo()) toast('Отменять нечего', 'info', 1500); }
+    finally { this.invalidate(); }
   }
 
   async redo() {
-    const items = this.history.redo();
-    if (!items) return toast('Возвращать нечего', 'info', 1500);
-    await this._send(items, null);
+    try { if (!await this.history.redo()) toast('Возвращать нечего', 'info', 1500); }
+    finally { this.invalidate(); }
   }
 
-  async _send(items, revert) {
-    // Флаг страницы (P / X / U) → выбор API: P не понижает «лучший» до «оставить».
-    const choices = new Map(items.map((it) => [it.path, choiceFor(it.flag, this.byPath.get(it.path)?.choice)]));
-    const apply = (list, chosen) => {
-      for (const it of list) {
-        const p = this.byPath.get(it.path);
-        if (p) Object.assign(p, { flag: it.flag, rating: it.rating, choice: chosen ? chosen.get(it.path) : choiceFor(it.flag, p.choice) });
-      }
-      this.invalidate();
-    };
-    apply(items, choices);
-    try {
-      const r = await api.decide(this.id, items.filter((it) => this.byPath.has(it.path)).map((it) => ({
-        photo_id: this.byPath.get(it.path).id, choice: choices.get(it.path), rating: it.rating,
-      })));
-      this.revision = Math.max(this.revision ?? 0, r.revision ?? 0);
-    } catch (e) {
-      if (revert) apply(revert);
-      reportError(e);
-    }
-  }
 }
 
 /** Выбор API для флага страницы: pick — «оставить», но «лучший» остаётся лучшим. */
@@ -241,8 +304,8 @@ export function badgesHtml(p, grade) {
 
 // ---- сетка ----
 
-const GAP = 10;
-const HEADER = 34;
+const GAP = 14;
+const HEADER = 46;
 
 export class ShootView {
   constructor(root, state) {
@@ -259,7 +322,23 @@ export class ShootView {
     this.grid.setAttribute('aria-label', 'Кадры съёмки');
     this.scroll.append(this.grid);
     this.status = Object.assign(document.createElement('div'), { className: 'status-line' });
-    root.append(this.scroll, this.status);
+    this.selectionBar = Object.assign(document.createElement('div'), { className: 'selection-bar', hidden: true });
+    this.selectionBar.setAttribute('role', 'toolbar');
+    this.selectionBar.setAttribute('aria-label', 'Действия с выбранными кадрами');
+    this.selectionBar.innerHTML = `<span class="selection-count"></span><span class="selection-divider"></span>
+      <button type="button" class="btn quiet pick" data-action="pick">${icon('check')}<span>Оставить</span><kbd>P</kbd></button>
+      <button type="button" class="btn quiet reject" data-action="reject">${icon('close')}<span>Отклонить</span><kbd>X</kbd></button>
+      <button type="button" class="btn quiet" data-action="none" title="Снять решение (U)">${icon('undo')}<span>Снять</span></button>
+      <button type="button" class="btn" data-action="compare">${icon('compare')}<span>Сравнить</span><kbd>C</kbd></button>
+      <button type="button" class="icon-btn" data-action="clear" title="Снять выделение (Esc)" aria-label="Снять выделение">${icon('close')}</button>`;
+    this.selectionBar.onclick = (e) => {
+      const action = e.target.closest('[data-action]')?.dataset.action;
+      if (!action) return;
+      if (action === 'clear') { this.st.selection.clear(); this.repaint(); }
+      else if (action === 'compare') this.compare();
+      else this.st.decide(this.targets(), { type: 'flag', flag: action }).catch(reportError);
+    };
+    root.append(this.scroll, this.status, this.selectionBar);
     this.onScroll = () => this.renderVisible();
     this.scroll.addEventListener('scroll', this.onScroll, { passive: true });
     this.resizer = new ResizeObserver(() => this.relayout());
@@ -273,41 +352,20 @@ export class ShootView {
       this.syncGroupingSelect();
       this.relayout();
     });
-    this.unJobs = jobs.onFinished((j) => {
-      if (j.shoot_id === this.st.id && j.kind === 'analyze') this.st.reload().catch(reportError);
-    });
-    // кадры, решения и результаты с других устройств — по событию ревизии (не чаще раза в 2 с)
-    let pending = null;
-    this.unEvents = events.on('revision', (data) => {
-      if (data.shoot_id !== this.st.id || pending || data.revision <= (this.st.revision ?? 0)) return;
-      // идёт анализ этой съёмки — перечитывает редкий опрос ниже, а не каждая порция
-      if (jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && j.state === 'running')) return;
-      pending = setTimeout(() => {
-        pending = null;
-        this.st.reload().catch(() => {});
-      }, 2000);
-    });
-    this.poll = setInterval(() => {
-      if (jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && j.state === 'running')) {
-        this.st.reload().catch(() => {});
-      }
-    }, 8000);
     this.relayout();
     this.restoreScroll();
     root.focus({ preventScroll: true });
   }
 
   destroy() {
-    sessionStorage.setItem(`scroll:${this.st.id}`, String(this.scroll.scrollTop));
+    try { sessionStorage.setItem(`scroll:${this.st.id}`, String(this.scroll.scrollTop)); } catch {}
     this.unsubscribe();
-    this.unJobs();
-    this.unEvents();
-    clearInterval(this.poll);
     this.resizer.disconnect();
   }
 
   restoreScroll() {
-    const saved = Number(sessionStorage.getItem(`scroll:${this.st.id}`) ?? 0);
+    let saved = 0;
+    try { saved = Number(sessionStorage.getItem(`scroll:${this.st.id}`) ?? 0); } catch {}
     if (this.st.focus) this.revealFocus();
     else if (saved) this.scroll.scrollTop = saved;
   }
@@ -346,6 +404,7 @@ export class ShootView {
       rejected: chip('Брак', 'rejected', 'кадры с тяжёлыми находками: шевелёнка, фокус мимо, смаз, закрытые глаза'),
       closedEyes: chip('Глаза закрыты', 'closedEyes', 'у кого-то из группы закрыты глаза'),
       soft: chip('Нерезкие', 'soft', `фокус мимо, мягко, смаз; без оценок — σ главной цели больше лучшего в серии в ${formatNumber(GRADE_LIMITS.ok, 1)} раза`),
+      disputed: chip('Проверить выбор', 'disputed', 'близкие оценки лучших кадров или лучший из серии, где у всех найдены дефекты'),
     };
     const sort = document.createElement('select');
     sort.setAttribute('aria-label', 'Порядок');
@@ -382,13 +441,41 @@ export class ShootView {
     sizeLabel.append('Размер', size);
     this.analyzeBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Анализ' });
     this.analyzeBtn.onclick = () => this.analyze();
+    this.analyzeBtn.classList.add('mobile-icon-action');
     const exportBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Экспорт' });
-    exportBtn.onclick = () => exportDialog(this.st);
+    exportBtn.classList.add('primary'); exportBtn.innerHTML = `${icon('download')}Экспорт`;
+    exportBtn.onclick = () => exportDialog(this.st).catch(reportError);
     this.pickBestBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Отобрать лучшие' });
     this.pickBestBtn.onclick = () => this.pickBest();
-    this.analyzeBtn.classList.add('push');
-    tb.append(seg, this.chips.best, this.chips.rejected, this.chips.closedEyes, this.chips.soft, sort, bursts, sizeLabel,
-      this.analyzeBtn, this.pickBestBtn, exportBtn);
+    this.pickBestBtn.classList.add('mobile-icon-action');
+    this.pickBestBtn.innerHTML = `${icon('star')}<span>Отобрать лучшие</span>`;
+    this.pickBestBtn.setAttribute('aria-label', 'Отобрать лучшие');
+    const primary = Object.assign(document.createElement('div'), { className: 'shoot-primary' });
+    const actions = Object.assign(document.createElement('div'), { className: 'shoot-actions' });
+    this.undoBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', title: 'Отменить решение (Ctrl+Z)' });
+    this.redoBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', title: 'Вернуть решение (Ctrl+Shift+Z)' });
+    this.undoBtn.setAttribute('aria-label', 'Отменить решение'); this.redoBtn.setAttribute('aria-label', 'Вернуть решение');
+    this.undoBtn.innerHTML = icon('undo'); this.redoBtn.innerHTML = icon('redo');
+    this.undoBtn.onclick = () => this.st.undo().catch(reportError); this.redoBtn.onclick = () => this.st.redo().catch(reportError);
+    actions.append(this.undoBtn, this.redoBtn, this.analyzeBtn, this.pickBestBtn, exportBtn);
+    primary.append(seg, actions);
+    const secondary = Object.assign(document.createElement('div'), { className: 'shoot-secondary' });
+    secondary.id = 'shoot-filters';
+    secondary.classList.toggle('filters-open', Boolean(prefs.get('shootFiltersOpen')));
+    this.filtersToggle = Object.assign(document.createElement('button'), { type: 'button', className: 'btn filters-toggle' });
+    this.filtersToggle.setAttribute('aria-controls', secondary.id);
+    this.filtersToggle.setAttribute('aria-expanded', String(Boolean(prefs.get('shootFiltersOpen'))));
+    this.filtersToggle.onclick = () => {
+      const on = secondary.classList.toggle('filters-open'); prefs.set('shootFiltersOpen', on);
+      this.filtersToggle.setAttribute('aria-expanded', String(on));
+    };
+    const recommendations = Object.assign(document.createElement('span'), { className: 'filter-label', textContent: 'Рекомендации' });
+    recommendations.title = 'Предварительная оценка системы; ваши решения показаны отдельно';
+    const geometry = Object.assign(document.createElement('details'), { className: 'view-options' });
+    geometry.innerHTML = `<summary>${icon('sliders')}<span>Вид сетки</span></summary><div class="view-options-body"></div>`;
+    geometry.querySelector('div').append(bursts, sizeLabel);
+    secondary.append(recommendations, this.chips.best, this.chips.disputed, this.chips.rejected, this.chips.closedEyes, this.chips.soft, sort, geometry);
+    tb.append(primary, this.filtersToggle, secondary);
   }
 
   syncToolbar() {
@@ -401,11 +488,17 @@ export class ShootView {
     for (const [key, b] of Object.entries(this.chips)) b.setAttribute('aria-pressed', String(Boolean(this.st.filter[key])));
     const running = jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && (j.state === 'running' || j.state === 'queued'));
     const missing = this.st.photos.filter((p) => p.analysis !== 'done').length;
-    this.analyzeBtn.textContent = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : 'Анализ';
+    const analysisText = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : 'Анализ';
+    this.analyzeBtn.innerHTML = `${icon('spark')}<span>${analysisText}</span>`;
+    this.analyzeBtn.setAttribute('aria-label', analysisText);
     this.analyzeBtn.disabled = running;
     this.analyzeBtn.title = missing ? `не проанализировано: ${missing}` : 'всё посчитано; запуск проверит новые файлы';
     this.pickBestBtn.disabled = !this.st.ranking;
     this.pickBestBtn.title = this.st.ranking ? 'лучший кадр каждой серии и одиночные кадры без брака — «оставить»' : 'нужен анализ с оценками';
+    this.undoBtn.disabled = !this.st.history.done.length;
+    this.redoBtn.disabled = !this.st.history.undone.length;
+    const activeFilters = Object.keys(this.chips).filter((k) => this.st.filter[k]).length;
+    this.filtersToggle.innerHTML = `${icon('sliders')}Фильтры и вид${activeFilters ? ` · ${activeFilters}` : ''}`;
   }
 
   /** «Оставить» — лучшему кадру каждой серии и одиночным кадрам без брака; лучшему из брака
@@ -450,7 +543,7 @@ export class ShootView {
 
   relayout() {
     const { groups } = this.st.arranged();
-    const width = this.scroll.clientWidth - 24;
+    const width = this.scroll.clientWidth - 48;
     if (width <= 0) return;
     this.layout = gridLayout(groups, { width, cell: prefs.get('cell'), gap: GAP, header: HEADER, showHeaders: this.st.arranged().kind !== 'none' });
     this.cellW = (width - (this.layout.columns - 1) * GAP) / this.layout.columns;
@@ -504,6 +597,9 @@ export class ShootView {
           this.grid.append(el);
           this.cells.set(key, el);
         }
+        const img = el.querySelector('img');
+        const src = api.previewUrl(p.id, thumb);
+        if (img.getAttribute('src') !== src) img.src = src;
         el.style.cssText = `left:${i * (this.cellW + GAP)}px;top:${row.y}px;width:${this.cellW}px;height:${row.h}px`;
         this.paintCell(el, p);
       });
@@ -577,10 +673,13 @@ export class ShootView {
     const sel = this.st.selection.size;
     const flat = this.layout?.flat ?? [];
     const focused = this.st.focus ? this.st.byPath.get(this.st.focus) : null;
-    const parts = [`показано ${flat.length} из ${this.st.photos.length}`];
-    if (sel) parts.push(`выделено ${sel}`);
-    if (focused) parts.push(escapeHtml(photoTitle(focused, this.st.grade(focused.path))));
-    parts.push('<span class="faint"><kbd>P</kbd> оставить · <kbd>X</kbd> отклонить · <kbd>1</kbd>–<kbd>5</kbd> звёзды · <kbd>Enter</kbd> открыть · <kbd>C</kbd> сравнить · <kbd>?</kbd> все клавиши</span>');
+    this.selectionBar.hidden = !sel;
+    this.selectionBar.querySelector('.selection-count').textContent = `${sel} выбрано`;
+    this.selectionBar.querySelector('[data-action=compare]').disabled = !this.targets().length;
+    const parts = [`${flat.length.toLocaleString('ru')} / ${this.st.photos.length.toLocaleString('ru')} кадров`];
+    if (sel > 1) parts.push(`<span class="status-selected">выделено ${sel}</span>`);
+    if (focused) parts.push(`<span class="status-filename">${escapeHtml(focused.path)}</span>`);
+    parts.push('<span class="status-keys"><kbd>Enter</kbd> просмотр <kbd>P</kbd> оставить <kbd>X</kbd> отклонить <kbd>?</kbd> клавиши</span>');
     this.status.innerHTML = parts.map((x) => `<span>${x}</span>`).join('');
   }
 
@@ -705,11 +804,19 @@ export function pickForCompare(st, group, path) {
 
 // ---- экспорт ----
 
-export function exportDialog(st) {
+export async function exportDialog(st) {
+  await st.history.idle;
+  const env = await api.env();
+  const canCopy = env.capabilities.copy_export;
   const c = st.counts();
+  const saved = prefs.get('exportProfile') ?? {};
+  const selected = () => st.photos.filter((p) => form.elements.which.value === 'picks' ? p.flag === 'pick'
+    : form.elements.which.value === 'not_rejected' ? p.flag !== 'reject' : p.rating >= Number(form.elements.minRating.value));
+  const save = () => prefs.set('exportProfile', { which: form.elements.which.value, minRating: Number(form.elements.minRating.value), folder: canCopy ? form.elements.folder.value.trim() : saved.folder ?? '' });
   const form = openDialog(`
-    <h2>Экспорт «${escapeHtml(st.shoot.name)}»</h2>
-    <label class="field"><span>Что</span>
+    <div class="dialog-eyebrow">ФИНАЛЬНЫЙ ОТБОР</div><h2>Экспорт фотографий</h2>
+    <p class="muted export-shoot">${escapeHtml(st.shoot.name)}</p>
+    <label class="field"><span>Состав экспорта</span>
       <select name="which">
         <option value="picks">Оставленные (${c.picks})</option>
         <option value="not_rejected">Все, кроме отклонённых (${c.kept})</option>
@@ -717,20 +824,25 @@ export function exportDialog(st) {
       </select></label>
     <label class="field" data-rating hidden><span>Звёзд не меньше</span>
       <select name="minRating">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select></label>
-    <label class="field"><span>Скопировать в папку (полный путь; подпапки съёмки сохранятся, ничего не перезаписывается)</span>
+    <div class="export-preview" aria-live="polite"></div>
+    <label class="field" ${canCopy ? '' : 'hidden'}><span>Папка для копий · полный путь</span>
       <input name="folder" type="text" autocomplete="off" spellcheck="false" placeholder="/home/…/Отобранное"></label>
+    <p class="note">${canCopy ? 'Будут скопированы исходные файлы с сохранением подпапок. Существующие файлы с другим содержимым останутся без изменений.' : 'На этом устройстве доступен список путей. Копирование в папку можно запустить на компьютере сервера.'}</p>
+    <div class="export-destination" ${canCopy ? '' : 'hidden'}></div>
     <div class="buttons">
       <button class="btn" value="cancel" formnovalidate>Отмена</button>
       <button class="btn" value="list" formnovalidate>Скачать список путей</button>
-      <button class="btn primary" value="copy">Копировать</button>
+      <button class="btn primary" value="copy" ${canCopy ? '' : 'hidden'}>Копировать</button>
     </div>`, async (data, how) => {
     const which = String(data.get('which'));
     const minRating = Number(data.get('minRating') ?? 1);
+    if (!selected().length) { toast('По этим условиям нет кадров для экспорта', 'info'); return false; }
     if (how === 'list') {
       const a = Object.assign(document.createElement('a'), { href: api.exportListUrl(st.id, which, minRating) });
       document.body.append(a);
       a.click();
       a.remove();
+      save();
       return true;
     }
     const folder = String(data.get('folder') ?? '').trim();
@@ -740,9 +852,28 @@ export function exportDialog(st) {
     }
     const { job } = await api.exportCopy(st.id, folder, which, minRating);
     await jobs.track(job);
+    save();
     toast('Копирование запущено', 'info', 2500);
     return true;
   });
   const whichSel = form.querySelector('[name=which]');
-  whichSel.onchange = () => { form.querySelector('[data-rating]').hidden = whichSel.value !== 'rated'; };
+  whichSel.value = ['picks', 'not_rejected', 'rated'].includes(saved.which) ? saved.which : 'picks';
+  form.elements.minRating.value = String(Math.max(1, Math.min(5, Number(saved.minRating) || 1)));
+  form.elements.folder.value = canCopy ? saved.folder ?? '' : '';
+  const draw = () => {
+    form.querySelector('[data-rating]').hidden = whichSel.value !== 'rated';
+    const photos = selected(), preview = form.querySelector('.export-preview');
+    preview.innerHTML = `<div class="export-summary"><strong>${photos.length}</strong><span>${plural(photos.length, 'кадр', 'кадра', 'кадров').replace(/^\d+\s*/, '')} в экспорте</span><span class="muted">из ${st.photos.length}</span></div>
+      ${photos.length ? `<div class="export-thumbs">${photos.slice(0, 6).map((p) => `<img alt="${escapeHtml(p.path)}" title="${escapeHtml(p.path)}" src="${api.previewUrl(p.id, 320)}">`).join('')}${photos.length > 6 ? `<span>+${photos.length - 6}</span>` : ''}</div>
+      <details class="export-files"><summary>Показать имена файлов</summary><ul>${photos.slice(0, 100).map((p) => `<li>${escapeHtml(p.path)}</li>`).join('')}</ul>${photos.length > 100 ? '<p class="note">Первые 100 имён. Полный перечень — в скачиваемом списке.</p>' : ''}</details>` : '<p class="muted">Пока ни одного кадра. Измените условия или вернитесь к отбору.</p>'}`;
+    form.querySelectorAll('[value=list], [value=copy]').forEach((b) => { b.disabled = !photos.length; });
+    const folder = form.elements.folder.value.trim().replace(/[\\/]+$/, '');
+    form.querySelector('.export-destination').textContent = folder && photos.length ? `Пример: ${folder}/${photos[0].path}` : '';
+  };
+  whichSel.onchange = draw; form.elements.minRating.onchange = draw;
+  form.elements.folder.oninput = () => {
+    const folder = form.elements.folder.value.trim().replace(/[\\/]+$/, ''), p = selected()[0];
+    form.querySelector('.export-destination').textContent = folder && p ? `Пример: ${folder}/${p.path}` : '';
+  };
+  draw();
 }

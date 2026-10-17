@@ -9,6 +9,7 @@ await new Promise((ok) => ws.addEventListener('open', ok));
 let nextId = 1;
 const pending = new Map();
 const errors = [];
+const networkErrors = [], requests = new Map();
 ws.addEventListener('message', (event) => {
   const msg = JSON.parse(event.data);
   if (msg.id && pending.has(msg.id)) {
@@ -19,6 +20,8 @@ ws.addEventListener('message', (event) => {
   }
   if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
   if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') errors.push(msg.params.args.map((a) => a.value ?? a.description).join(' '));
+  if (msg.method === 'Network.requestWillBeSent') requests.set(msg.params.requestId, new URL(msg.params.request.url).pathname);
+  if (msg.method === 'Network.loadingFailed') networkErrors.push({path:requests.get(msg.params.requestId),error:msg.params.errorText,canceled:msg.params.canceled});
 });
 const send = (method, params = {}, sessionId) => new Promise((ok, fail) => {
   const id = nextId++;
@@ -29,9 +32,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
 const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
 const page = (method, params) => send(method, params, sessionId);
+// Указатель проходит через compositor: физическое окно вмещает viewport CDP.
+const { windowId } = await send('Browser.getWindowForTarget', { targetId });
+await send('Browser.setWindowBounds', { windowId, bounds: { width: 1440, height: 1000 } });
+await page('Page.bringToFront');
 await page('Runtime.enable');
+await page('Network.enable');
 await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-const evaluate = async (expression) => (await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+const evaluate = async (expression) => {
+  const r = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
+  return r.result.value;
+};
 const waitFor = async (expression, timeoutMs = 20000) => {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
@@ -60,6 +72,19 @@ try {
   await waitFor(`window.__atlas && window.__atlas.mode() === '${mode}'`, 30000);
   out.n = await evaluate('window.__atlas.model.n');
 
+  // Вход в группу одновременно с обновлением фильтров не теряет ожидающий Promise.
+  if (mode === 'graph') {
+    const completed = await evaluate(`(async () => {
+      const a = window.__atlas;
+      const g = a.model.groups.find(g => g.name === ${JSON.stringify(eventName)});
+      const entering = a.enter(g.index);
+      a.model.refilter();
+      return Promise.race([entering.then(() => true), new Promise(r => setTimeout(() => r(false), 3000))]);
+    })()`);
+    if (!completed) throw new Error('вход в группу завис после обновления фильтров');
+    await key('Backspace', 'Backspace');
+  }
+
   // поиск: имя события → Enter → перелёт и фокус, крошки
   await evaluate(`document.querySelector('.atlas-search').focus()`);
   await page('Input.insertText', { text: eventName });
@@ -79,12 +104,14 @@ try {
   out.flyDistance = dist(await evaluate('window.__atlas.target()'), centre[0]);
   out.groupRadius = centre[1];
   out.visibleInFocus = await evaluate('window.__atlas.model.visible.reduce((a, b) => a + b, 0)');
+  if (!(await evaluate('document.querySelector(".atlas-results").hidden'))) throw new Error('результаты поиска перекрыли карту после входа в группу');
 
   // выделение рамкой по всей сцене и решение P
   const [l, t, w, h] = await stageBox();
+  out.selectionStart = await evaluate(`document.elementFromPoint(${l + 20}, ${t + 20})?.outerHTML.slice(0, 250)`);
   await mouse('mousePressed', l + 20, t + 20, { shift: true });
   await mouse('mouseMoved', l + w / 2, t + h / 2, { shift: true });
-  await mouse('mouseMoved', l + w - 20, t + h - 20, { shift: true });
+  // Последний pointermove может быть объединён браузером: решает точка отпускания.
   await mouse('mouseReleased', l + w - 20, t + h - 20, { shift: true }, 0);
   await sleep(300);
   out.selected = await evaluate('window.__atlas.model.selectedCount');
@@ -93,7 +120,7 @@ try {
   out.selectedIds = await evaluate('window.__atlas.model.selectedIndices().map((i) => window.__atlas.model.ids[i])');
   // рейтинг: Shift + цифра (цифры без Shift — раскладки); раскладка при этом не меняется
   await key('Digit4', '$', { shift: true });
-  await sleep(800);
+  await waitFor('window.__atlas.model.selectedCount === 9 && window.__atlas.model.selectedIndices().every(i => window.__atlas.model.rating[i] === 4)');
   out.layoutAfterRating = await evaluate('window.__atlas.model.layout');
   out.ratingsInModel = await evaluate('window.__atlas.model.selectedIndices().map((i) => window.__atlas.model.rating[i])');
 
@@ -168,6 +195,7 @@ try {
   out.views = await evaluate(`fetch('/api/v1/atlas/views').then((r) => r.json()).then((d) => d.views.map((v) => v.name))`);
 } catch (e) {
   out.failure = String(e.stack ?? e);
+  out.networkErrors = networkErrors;
   // что делала страница: статус, метки загрузки, ответы сервера (долгие — видно)
   out.page = await evaluate(`({
     status: document.querySelector('.atlas-status')?.textContent ?? null,

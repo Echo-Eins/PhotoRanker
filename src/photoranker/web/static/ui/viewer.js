@@ -7,6 +7,8 @@ import {
 import { atlasReturn, escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { RestoreTool } from './restore-ui.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
+import { icon } from './icons.js';
+import { rememberView, resizePanel } from './workbench.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const PREVIEWS = [1280, 1920, 2560, 3840];
@@ -33,21 +35,44 @@ export class Stage {
     this.svg.setAttribute('preserveAspectRatio', 'none');
     this.canvas.append(this.lo, this.hi, this.svg);
     this.badge = Object.assign(document.createElement('span'), { className: 'zoom-badge' });
-    this.loading = Object.assign(document.createElement('span'), { className: 'loading', textContent: 'загрузка оригинала…', hidden: true });
+    this.loading = Object.assign(document.createElement('button'), { type: 'button', className: 'loading', textContent: 'загрузка оригинала…', hidden: true });
     this.el.append(this.canvas, this.badge, this.loading);
     this.photo = null;
+    this.lo.onload = () => {
+      this.previewCanvas?.remove(); this.previewCanvas = null;
+      performance.mark('photo:preview-ready');
+    };
     this.view = null;
     this.hi.onload = () => {
       this.hi.classList.add('ready');
       this.loading.hidden = true;
+      this.originalFailed = false;
+      if (this.view) this.badge.textContent = `${Math.round(this.view.s * dpr() * 100)} %`;
     };
-    this.hi.onerror = () => { this.loading.hidden = true; };
+    this.hi.onerror = () => {
+      this.originalFailed = true;
+      this.loading.hidden = false;
+      this.loading.disabled = false;
+      this.loading.textContent = 'Оригинал не загрузился — повторить';
+      this.badge.textContent = `${Math.round((this.view?.s ?? 1) * dpr() * 100)} % · превью`;
+    };
+    this.loading.onpointerdown = (e) => e.stopPropagation();
+    this.loading.onclick = (e) => { e.stopPropagation(); this.loadOriginal(); };
+    this.lo.onerror = () => {
+      if (this.hi.classList.contains('ready')) return;
+      this.loading.hidden = false;
+      this.loading.disabled = false;
+      this.loading.textContent = 'Превью не загрузилось — открыть оригинал';
+    };
     this.bindPointer();
     this.resizer = new ResizeObserver(() => this.onResize());
     this.resizer.observe(this.el);
   }
 
   destroy() {
+    this.lo.onload = this.lo.onerror = this.hi.onload = this.hi.onerror = null;
+    this.lo.removeAttribute('src');
+    this.hi.removeAttribute('src');
     this.resizer.disconnect();
   }
 
@@ -67,6 +92,7 @@ export class Stage {
 
   /** Показать кадр; keepView — сохранить масштаб и место (по долям кадра), если приближен. */
   setPhoto(photo, { keepView = false } = {}) {
+    this.previewCanvas?.remove(); this.previewCanvas = null;
     const prev = this.photo && this.view ? { view: this.view, dims: this.dims, zoomed: this.zoomed } : null;
     this.photo = photo;
     const d = this.dims;
@@ -74,9 +100,17 @@ export class Stage {
     const size = PREVIEWS.find((s) => s >= need) ?? PREVIEWS.at(-1);
     this.loRes = Math.min(size, Math.max(photo.w, photo.h));
     this.lo.src = api.previewUrl(photo.id, size);
+    this.lo.fetchPriority = 'high';
+    if (photo.canvas) {
+      this.previewCanvas = photo.canvas;
+      photo.canvas.classList.add('instant-photo');
+      this.canvas.prepend(photo.canvas);
+      performance.mark('photo:placeholder-ready');
+    }
     this.hi.classList.remove('ready');
     this.hi.removeAttribute('src');
     this.hiWanted = false;
+    this.originalFailed = false;
     this.loading.hidden = true;
     this.svg.setAttribute('viewBox', `0 0 ${photo.w} ${photo.h}`);
     this.svg.replaceChildren();
@@ -103,19 +137,28 @@ export class Stage {
     const d = this.dims;
     const before = this.view;
     const fitS = this.fitS;
-    this.view = clampView({ s: Math.min(Math.max(v.s, fitS), this.s100 * 8), x: v.x, y: v.y }, d.w, d.h, d.W, d.H);
-    this.fitted = fitted || this.view.s <= fitS * 1.001;
+    this.view = clampView({ s: Math.min(Math.max(v.s, Math.min(fitS, this.s100)), Math.max(fitS, this.s100 * 8)), x: v.x, y: v.y }, d.w, d.h, d.W, d.H);
+    this.fitted = fitted || Math.abs(this.view.s - fitS) <= fitS * 0.001;
     const { s, x, y } = this.view;
     Object.assign(this.canvas.style, { left: `${x}px`, top: `${y}px`, width: `${d.w * s}px`, height: `${d.h * s}px` });
     this.svg.style.fontSize = `${12 / s}px`;
     this.el.classList.toggle('zoomed', this.zoomed);
-    this.badge.textContent = `${Math.round(s * dpr() * 100)} %`;
-    if (!this.hiWanted && d.w * s * dpr() > this.loRes * 1.05) {
-      this.hiWanted = true;
-      this.loading.hidden = false;
-      this.hi.src = api.originalUrl(this.photo.id);
+    this.badge.textContent = `${Math.round(s * dpr() * 100)} %${this.hiWanted && !this.hi.classList.contains('ready') ? ' · превью' : ''}`;
+    if (!this.hiWanted && Math.max(d.w, d.h) * s * dpr() > this.loRes * 1.05) {
+      this.loadOriginal();
     }
     if (user && before && this.onUserView) this.onUserView(before, this.view);
+  }
+
+  loadOriginal() {
+    if (!this.photo) return;
+    this.hiWanted = true;
+    this.originalFailed = false;
+    this.loading.textContent = 'загрузка оригинала…';
+    this.loading.hidden = false;
+    this.loading.disabled = true;
+    this.hi.src = api.originalUrl(this.photo.id);
+    this.badge.textContent = `${Math.round((this.view?.s ?? 1) * dpr() * 100)} % · превью`;
   }
 
   /** 100 % вокруг точки сцены или обратно к «вписать». */
@@ -355,9 +398,9 @@ export function verdictHtml(v) {
     : '';
   const disputed = v.leastBad ? '<div class="warn">в серии брак у всех кадров, у этого — наименьший; оставить ли его, решать вам</div>'
     : v.disputed ? '<div class="warn">два лучших кадра серии почти равны — выбор за вами</div>' : '';
-  return `<section><h3>Оценка в серии</h3>
+  return `<section class="recommendation"><div class="eyebrow">Рекомендация системы</div><h3>Оценка в серии</h3>
     <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}
-    ${findings}${why ? `<h4>Почему такая оценка</h4>${why}<div class="sub">балл ${formatNumber(v.score)}</div>` : ''}
+    ${findings}${why ? `<details class="panel-fold" data-fold="reasons"><summary>Почему такая оценка</summary>${why}<div class="sub">балл ${formatNumber(v.score)}</div></details>` : ''}
     <p class="note">Оценка предварительная: правила и веса ручные, до обучения на разметке.</p></section>`;
 }
 
@@ -367,7 +410,7 @@ function panelHtml(p, d, st) {
   const parts = [];
   parts.push(`<section><h2>${escapeHtml(p.path)}</h2>
     <div class="sub">${[p.time ? p.time.replace('T', ' ').slice(0, 19) : '', escapeHtml(p.camera), escapeHtml(p.exposure)].filter(Boolean).join(' · ')}</div></section>`);
-  parts.push(`<section><h3>Решение</h3><div class="decision">
+  parts.push(`<section class="personal-decision"><h3>Ваше решение</h3><div class="decision">
       <button type="button" class="btn flag-btn pick" data-flag="pick" aria-pressed="${p.flag === 'pick'}">✓ Оставить <kbd>P</kbd></button>
       <button type="button" class="btn flag-btn reject" data-flag="reject" aria-pressed="${p.flag === 'reject'}">✕ Отклонить <kbd>X</kbd></button>
       <span class="star-btns">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-rating="${n}" class="${n <= p.rating ? 'on' : ''}" aria-label="${n} звёзд">★</button>`).join('')}</span>
@@ -379,6 +422,7 @@ function panelHtml(p, d, st) {
   if (d.verdict) parts.push(verdictHtml(d.verdict));
   // исправление — сразу за находками: что не так и чем помочь (restore-ui.js)
   parts.push('<section class="restore-tool" data-restore></section>');
+  const advancedAt = parts.length;
   if (d.exposure) parts.push(exposureHtml(d.exposure, d.verdict?.mainSubject ?? null));
   if (d.main) {
     const m = d.main;
@@ -423,12 +467,12 @@ function panelHtml(p, d, st) {
   }
   parts.push(`<section>${kv([['файл', `${formatNumber(d.file.bytes / 2 ** 20, 1)} МБ · ${d.w}×${d.h}`], ['объектив', escapeHtml(d.file.lens ?? '')], ['вспышка', d.file.flash === null ? '' : d.file.flash ? 'да' : 'нет']])}
     ${d.file.exists ? '' : '<div class="warn">файл не найден на диске</div>'}</section>`);
-  return parts.join('');
+  return parts.slice(0, advancedAt).join('') + `<details class="panel-fold measurements" data-fold="measurements"><summary>Измерения и сведения о файле</summary><div class="measurement-sections">${parts.slice(advancedAt).join('')}</div></details>`;
 }
 
 function layerChips(onToggle) {
   const box = document.createElement('div');
-  box.className = 'seg';
+  box.className = 'seg layer-chips';
   box.setAttribute('role', 'group');
   box.setAttribute('aria-label', 'Слои');
   const buttons = {};
@@ -463,26 +507,44 @@ function prefetch(photo) {
 // ---- просмотр одного кадра ----
 
 export class LoupeView {
-  constructor(root, st, path) {
+  constructor(root, st, path, initialStage = null) {
     this.st = st;
     this.root = root;
     this.path = path;
     this.token = 0;
     const box = Object.assign(document.createElement('div'), { className: 'loupe' });
-    const stageEl = document.createElement('div');
-    this.stage = new Stage(stageEl);
+    const stageEl = initialStage?.el ?? document.createElement('div');
+    stageEl.classList.remove('photo-opening');
+    this.stage = initialStage ?? new Stage(stageEl);
     this.legend = Object.assign(document.createElement('div'), { className: 'legend', hidden: true });
     this.legend.innerHTML = '<span>резко</span><span class="scale"></span><span>мягко</span>';
     stageEl.append(this.legend);
     this.panel = Object.assign(document.createElement('aside'), { className: 'panel' });
-    this.panel.hidden = !prefs.get('panel');
+    this.panel.hidden = innerWidth <= 900 || !prefs.get('panel');
     this.film = Object.assign(document.createElement('div'), { className: 'filmstrip' });
     box.append(stageEl, this.panel, this.film);
     root.append(box);
+    this.removeResizer = resizePanel(this.panel);
+    this.panel.addEventListener('toggle', (e) => {
+      if (e.target.matches('details[data-fold]')) prefs.set(`fold.${e.target.dataset.fold}`, e.target.open);
+    }, true);
+    this.dock = Object.assign(document.createElement('div'), { className: 'photo-dock' });
+    this.dock.innerHTML = `<button type="button" class="btn" data-action="pick" title="Оставить (P)">${icon('check')}<span>Оставить</span></button>
+      <button type="button" class="btn" data-action="reject" title="Отклонить (X)">${icon('close')}<span>Отклонить</span></button>
+      <span class="dock-divider"></span><button type="button" class="icon-btn" data-action="fit" title="Вписать кадр" aria-label="Вписать кадр">${icon('focus')}</button>
+      <button type="button" class="btn" data-action="zoom" title="Главная цель в масштабе 100 % (Z)">100 %</button>`;
+    for (const type of ['pointerdown', 'pointerup', 'dblclick', 'wheel']) this.dock.addEventListener(type, (e) => e.stopPropagation());
+    this.dock.onclick = (e) => {
+      const action = e.target.closest('[data-action]')?.dataset.action;
+      if (action === 'fit') this.stage.fit();
+      else if (action === 'zoom') this.zoomToMain();
+      else if (action) this.decide({ type: 'flag', flag: this.st.byPath.get(this.path).flag === action ? 'none' : action }, false).catch(reportError);
+    };
+    stageEl.append(this.dock);
     this.restore = new RestoreTool(this);
     this.stage.onClick = (ix, iy) => this.restore.onStageClick(ix, iy);
     this.stage.onWheel = (e) => this.restore.onStageWheel(e);
-    this.panel.addEventListener('click', (e) => this.onPanelClick(e));
+    this.panel.addEventListener('click', (e) => this.onPanelClick(e).catch(reportError));
     this.panel.addEventListener('input', (e) => this.restore.onPanelInput(e));
     this.keyup = (e) => this.restore.onKeyUp(e);
     window.addEventListener('keyup', this.keyup);
@@ -496,9 +558,12 @@ export class LoupeView {
   }
 
   destroy() {
+    this.destroyed = true;
+    this.token++;
     this.unsubscribe();
     window.removeEventListener('keyup', this.keyup);
     this.restore.destroy();
+    this.removeResizer();
     this.stage.destroy();
   }
 
@@ -507,10 +572,13 @@ export class LoupeView {
     const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: '▦ Сетка' });
     back.title = 'К сетке (G)';
     back.style.textDecoration = 'none';
+    back.innerHTML = `${icon('grid')}Сетка`;
     const prev = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '‹', title: 'Предыдущий (←)' });
     const next = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '›', title: 'Следующий (→)' });
     prev.onclick = () => this.step(-1);
     next.onclick = () => this.step(1);
+    prev.innerHTML = icon('left'); next.innerHTML = icon('right');
+    prev.setAttribute('aria-label', prev.title); next.setAttribute('aria-label', next.title);
     this.position = Object.assign(document.createElement('span'), { className: 'muted' });
     this.layers = layerChips((key) => {
       toggleLayer(key);
@@ -519,6 +587,10 @@ export class LoupeView {
     });
     const info = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Сведения', title: 'Панель сведений (I)' });
     info.onclick = () => this.togglePanel();
+    info.innerHTML = `${icon('panel')}<span>Сведения</span>`;
+    info.classList.add('inspector-toggle'); info.setAttribute('aria-label', 'Панель сведений');
+    this.info = info;
+    info.setAttribute('aria-pressed', String(!this.panel.hidden));
     info.classList.add('push');
     tb.append(back, prev, this.position, next, this.layers.el, info);
   }
@@ -544,6 +616,7 @@ export class LoupeView {
     }
     const changed = path !== this.path || !this.stage.photo;
     this.path = path;
+    rememberView(this.st.shoot, path);
     this.st.focus = path;
     this.st.anchor = path;
     this.st.selection = new Set([path]);
@@ -552,25 +625,44 @@ export class LoupeView {
       this.stage.setPhoto(p, { keepView: true });
       this.restore?.setPhoto();
     }
+    this.stage.photo = p;
     this.lastIndex = this.index();
-    this.details = null;
     this.refresh();
-    const token = ++this.token;
-    this.st.details(path).then((d) => {
-      if (token !== this.token) return;
-      this.details = d;
-      this.refresh();
-      this.restore.setDetails(d);
-    }).catch(reportError);
     const order = this.st.order();
     const i = this.index();
     prefetch(order[i + 1]);
     prefetch(order[i - 1]);
   }
 
+  loadDetails() {
+    this.detailsVersion = this.st.detailsVersion;
+    this.detailsPath = this.path;
+    const token = ++this.token;
+    this.st.details(this.path).then((d) => {
+      if (this.destroyed || token !== this.token) return;
+      this.details = d;
+      this.refresh();
+      this.restore.setDetails(d);
+    }).catch((e) => { if (!this.destroyed && token === this.token) reportError(e); });
+  }
+
   refresh() {
+    if (this.destroyed) return;
+    if (this.st.byPath.has(this.path) && (this.detailsPath !== this.path || this.detailsVersion !== this.st.detailsVersion)) {
+      if (this.detailsPath !== this.path || this.stage.photo?.id !== this.st.byPath.get(this.path)?.id) this.details = null;
+      this.loadDetails();
+    }
+
     const p = this.st.byPath.get(this.path);
-    if (!p) return;
+    if (!p) {
+      toast('Кадр больше не входит в съёмку', 'info');
+      go(routes.shoot(this.st.id), true);
+      return;
+    }
+    if (this.stage.photo?.id !== p.id) {
+      this.stage.setPhoto(p, { keepView: true });
+      this.restore.setPhoto();
+    }
     setCrumbs([
       { text: 'Библиотека', href: routes.library() },
       { text: this.st.shoot.name, href: routes.shoot(this.st.id) },
@@ -580,6 +672,8 @@ export class LoupeView {
     const i = this.index();
     this.position.textContent = i >= 0 ? `${i + 1} из ${order.length}` : 'вне фильтра';
     this.panel.innerHTML = panelHtml(p, this.details ? { ...this.details, flag: p.flag, rating: p.rating } : null, this.st);
+    this.panel.querySelectorAll('details[data-fold]').forEach((d) => { d.open = Boolean(prefs.get(`fold.${d.dataset.fold}`)); });
+    this.dock.querySelectorAll('[data-action=pick], [data-action=reject]').forEach((b) => b.setAttribute('aria-pressed', String(p.flag === b.dataset.action)));
     this.restore?.mount(this.panel);
     this.drawLayers();
     this.renderFilm(p);
@@ -608,8 +702,13 @@ export class LoupeView {
   }
 
   togglePanel() {
-    this.panel.hidden = !this.panel.hidden;
+    if (document.body.classList.contains('focus-mode')) {
+      document.body.classList.remove('focus-mode');
+      document.querySelector('#focus-mode').setAttribute('aria-pressed', 'false');
+      this.panel.hidden = false;
+    } else this.panel.hidden = !this.panel.hidden;
     prefs.set('panel', !this.panel.hidden);
+    this.info.setAttribute('aria-pressed', String(!this.panel.hidden));
   }
 
   async onPanelClick(e) {
@@ -694,6 +793,7 @@ export class CompareView {
       return;
     }
     this.active = 0;
+    this.pinned = null;
     this.syncing = false;
     this.box = Object.assign(document.createElement('div'), { className: `compare n${this.paths.length}` });
     root.append(this.box);
@@ -709,6 +809,7 @@ export class CompareView {
   }
 
   destroy() {
+    this.destroyed = true;
     this.unsubscribe?.();
     for (const p of this.panes ?? []) p.stage.destroy();
   }
@@ -725,12 +826,19 @@ export class CompareView {
     const stage = new Stage(stageEl, { onUserView: (before, after) => this.sync(i, before, after) });
     stage.setPhoto(p);
     pane.addEventListener('pointerdown', () => this.activate(i));
-    pane.addEventListener('dblclick', () => go(routes.photo(this.st.id, path)));
     const entry = { path, pane, head, stage, details: null };
-    this.st.details(path).then((d) => {
-      entry.details = d;
-      this.refresh();
-    }).catch(reportError);
+    pane.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) go(routes.photo(this.st.id, entry.path)); });
+    head.addEventListener('click', (e) => {
+      const action = e.target.closest('[data-action]')?.dataset.action;
+      if (action === 'pin') {
+        this.pinned = this.pinned === i ? null : i;
+        if (this.pinned === this.active) this.activate((i + 1) % this.panes.length);
+        this.refresh();
+      } else if (action === 'pick' || action === 'reject') {
+        const p = this.st.byPath.get(entry.path);
+        this.st.decide([entry.path], { type: 'flag', flag: p.flag === action ? 'none' : action }).catch(reportError);
+      }
+    });
     return entry;
   }
 
@@ -747,7 +855,28 @@ export class CompareView {
       this.layers.sync();
       this.refresh();
     });
-    tb.append(back, eyes, fit, this.layers.el);
+    back.innerHTML = `${icon('grid')}Сетка`;
+    const candidates = Object.assign(document.createElement('div'), { className: 'candidate-controls' });
+    candidates.innerHTML = `<button class="icon-btn" type="button" data-step="-1" title="Предыдущий кандидат" aria-label="Предыдущий кандидат">${icon('left')}</button>
+      <span>Кандидат</span><button class="icon-btn" type="button" data-step="1" title="Следующий кандидат" aria-label="Следующий кандидат">${icon('right')}</button>`;
+    candidates.onclick = (e) => { const b = e.target.closest('[data-step]'); if (b) this.stepCandidate(Number(b.dataset.step)); };
+    tb.append(back, eyes, fit, this.layers.el, candidates);
+  }
+
+  stepCandidate(delta) {
+    const slot = this.active === this.pinned ? (this.active + 1) % this.panes.length : this.active;
+    const entry = this.panes[slot], order = this.st.order();
+    let i = order.findIndex((p) => p.path === entry.path);
+    for (i += delta; i >= 0 && i < order.length; i += delta) {
+      if (this.paths.includes(order[i].path)) continue;
+      entry.path = this.paths[slot] = order[i].path;
+      entry.details = null; entry.detailsVersion = undefined;
+      entry.stage.setPhoto(order[i], { keepView: true });
+      history.replaceState(null, '', routes.compare(this.st.id, this.paths));
+      this.activate(slot); this.refresh();
+      return;
+    }
+    toast(delta > 0 ? 'Это последний доступный кандидат' : 'Это первый доступный кандидат', 'info', 1800);
   }
 
   activate(i) {
@@ -779,16 +908,33 @@ export class CompareView {
   }
 
   refresh() {
+    if (this.destroyed) return;
     const layers = prefs.get('layers');
     for (const [k, entry] of this.panes.entries()) {
       const p = this.st.byPath.get(entry.path);
+      if (!p) { go(routes.shoot(this.st.id), true); return; }
+      if (entry.detailsVersion !== this.st.detailsVersion) {
+        const version = entry.detailsVersion = this.st.detailsVersion;
+        const path = entry.path;
+        this.st.details(path).then((d) => {
+          if (this.destroyed || entry.path !== path || entry.detailsVersion !== version) return;
+          entry.details = d;
+          this.refresh();
+        }).catch((e) => { if (!this.destroyed) reportError(e); });
+      }
+      if (entry.stage.photo.id !== p.id) entry.stage.setPhoto(p, { keepView: true });
+
       const grade = this.st.grade(p.path);
       const sigma = p.main ? `${levelName(p.main.level)} σ ${formatNumber(p.main.sigma)}` : '';
       const eyes = p.faces ? (p.closed ? `<span class="warn">глаза закрыты у ${p.closed}</span>` : '<span class="muted">глаза открыты</span>') : '';
       entry.head.innerHTML = `<span class="flag-mark ${p.flag}">${flagMark(p.flag) || '○'}</span><span class="name" title="${escapeHtml(p.path)}">${escapeHtml(p.path.split('/').at(-1))}</span>
-        ${starsHtml(p.rating)}<span class="spacer"></span>${eyes}<span>${sigma}</span>${grade ? `<span class="dot ${grade.grade}"></span>` : ''}`;
+        ${starsHtml(p.rating)}<span class="spacer"></span><span class="compare-metric">${eyes}<span>${sigma}</span>${grade ? `<span class="dot ${grade.grade}"></span>` : ''}</span>
+        <button type="button" class="icon-btn" data-action="pick" aria-label="Оставить кадр" aria-pressed="${p.flag === 'pick'}">${icon('check')}</button>
+        <button type="button" class="icon-btn" data-action="reject" aria-label="Отклонить кадр" aria-pressed="${p.flag === 'reject'}">${icon('close')}</button>
+        <button type="button" class="icon-btn pin-button" data-action="pin" aria-label="${k === this.pinned ? 'Открепить опорный кадр' : 'Закрепить опорный кадр'}" aria-pressed="${k === this.pinned}" title="${k === this.pinned ? 'Опорный кадр' : 'Закрепить для сравнения'}">${icon('pin')}</button>`;
       drawLayers(entry.stage.svg, entry.details, layers);
       entry.pane.classList.toggle('active', k === this.active);
+      entry.pane.classList.toggle('pinned', k === this.pinned);
     }
   }
 

@@ -90,7 +90,7 @@ export async function chooseScope(current, { first = false, ask = true } = {}) {
         <span class="muted">${escapeHtml([count, when].filter(Boolean).join(' · '))}</span></label></li>`;
     };
     dlg.innerHTML = `<form method="dialog" class="scope-form">
-      <h2>${first ? 'Атлас: что показывать' : 'Область Атласа'}</h2>
+      <h2 id="dialog-title">${first ? 'Атлас: что показывать' : 'Область Атласа'}</h2>
       <div class="scope-tools">
         <input type="search" class="scope-filter" placeholder="Найти съёмку или альбом" autocomplete="off">
         <button type="button" class="btn" data-all>Все</button><button type="button" class="btn" data-none>Ничего</button>
@@ -106,6 +106,7 @@ export async function chooseScope(current, { first = false, ask = true } = {}) {
       <div class="buttons"><button class="btn" value="cancel">${first ? 'В библиотеку' : 'Отмена'}</button><button class="btn primary" value="ok">Открыть Атлас</button></div>
     </form>`;
     const form = dlg.querySelector('form');
+    dlg.setAttribute('aria-labelledby', 'dialog-title');
     const boxes = () => [...form.querySelectorAll('input[type=checkbox]')];
     const summary = () => {
       const on = boxes().filter((b) => b.checked);

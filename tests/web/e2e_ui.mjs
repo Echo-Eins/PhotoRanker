@@ -9,6 +9,7 @@ await new Promise((ok) => ws.addEventListener('open', ok));
 let nextId = 1;
 const pending = new Map();
 const errors = [];
+const requests = new Map();
 ws.addEventListener('message', (event) => {
   const msg = JSON.parse(event.data);
   if (msg.id && pending.has(msg.id)) {
@@ -17,6 +18,8 @@ ws.addEventListener('message', (event) => {
     if (msg.error) fail(new Error(JSON.stringify(msg.error)));
     else ok(msg.result);
   }
+  if (msg.method === 'Network.requestWillBeSent') requests.set(msg.params.requestId, msg.params.request.url);
+  if (msg.method === 'Network.loadingFailed' && !msg.params.canceled) errors.push(`${msg.params.errorText}: ${requests.get(msg.params.requestId)}`);
   if (msg.method === 'Runtime.exceptionThrown') {
     errors.push(msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text);
   }
@@ -37,6 +40,7 @@ const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: t
 const page = (method, params) => send(method, params, sessionId);
 await page('Runtime.enable');
 await page('Log.enable');
+await page('Network.enable');
 await page('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 const evaluate = async (expression) =>
   (await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
@@ -127,6 +131,8 @@ try {
   await key('Enter', 'Enter');
   await waitFor(`document.querySelector('.panel .big-metric')`);
   out.verdictSection = await evaluate(`[...document.querySelectorAll('.panel section')].find(s => s.querySelector('h3')?.textContent === 'Оценка в серии')?.innerText ?? null`);
+  await click('.measurements > summary');
+  await waitFor(`document.querySelector('.measurements').open`);
   out.mainMetric = await evaluate(`[...document.querySelectorAll('.panel section')].find(s => s.querySelector('h3')?.textContent === 'Резкость главной цели')?.querySelector('.big-metric').innerText ?? null`);
   out.layersTargets = await evaluate(`document.querySelectorAll('svg .ov-target').length`);
   await key('KeyF', 'f');

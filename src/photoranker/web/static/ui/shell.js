@@ -1,12 +1,13 @@
 // Общее для экранов: настройки, уведомления, диалоги, фоновые задачи, справка, переходы.
 import { api } from './api.js';
+import { analysisNotice } from './job-status.js';
 
 const $ = (sel) => document.querySelector(sel);
 
 // ---- настройки (в браузере; недоступное хранилище — не беда) ----
 const PREFS_KEY = 'photoranker.ui.v1';
 const DEFAULT_PREFS = {
-  cell: 200, gap: 3, grouping: 'similar', sort: 'time', flag: 'all', bursts: true, advance: true,
+  cell: 260, gap: 3, grouping: 'similar', sort: 'time', flag: 'all', bursts: true, advance: true,
   layers: { heat: false, objects: false, faces: false, targets: true, pose: false }, panel: true,
 };
 export const prefs = (() => {
@@ -52,14 +53,28 @@ export function openDialog(html, onSubmit) {
   const dlg = $('#dialog');
   dlg.innerHTML = `<form method="dialog">${html}</form>`;
   const form = dlg.querySelector('form');
+  const title = form.querySelector('h2');
+  if (title) { title.id = 'dialog-title'; dlg.setAttribute('aria-labelledby', title.id); }
+  else dlg.removeAttribute('aria-labelledby');
+  let busy = false;
   form.addEventListener('submit', async (e) => {
     const submitter = e.submitter;
     if (submitter?.value === 'cancel') return;
     e.preventDefault();
+    if (busy) return;
+    busy = true;
+    const data = new FormData(form);
+    const buttons = [...form.querySelectorAll('button:not([type=button])')];
+    const disabled = buttons.map((b) => b.disabled);
+    buttons.forEach((b) => { if (b.value !== 'cancel') b.disabled = true; });
+    form.setAttribute('aria-busy', 'true');
     try {
-      if (await onSubmit(new FormData(form), submitter?.value)) dlg.close();
+      if (await onSubmit(data, submitter?.value) && form.isConnected) dlg.close();
     } catch (err) {
       reportError(err);
+    } finally {
+      busy = false; form.removeAttribute('aria-busy');
+      buttons.forEach((b, i) => { b.disabled = disabled[i]; });
     }
   });
   dlg.showModal();
@@ -105,7 +120,13 @@ export const jobs = (() => {
     if (active.length > 2) box.append(Object.assign(document.createElement('span'), { className: 'muted', textContent: `+${active.length - 2}` }));
   }
 
-  async function poll() {
+  let polling = null;
+  function poll() {
+    if (polling) return polling;
+    polling = pollOnce().finally(() => { polling = null; });
+    return polling;
+  }
+  async function pollOnce() {
     clearTimeout(timer);
     try {
       current = (await api.jobs()).jobs;
@@ -119,7 +140,9 @@ export const jobs = (() => {
       for (const fn of updates) {
         try { fn(current); } catch (e) { console.warn(e); }
       }
-      for (const j of finished) for (const fn of listeners) fn(j);
+      for (const j of finished) for (const fn of listeners) {
+        try { fn(j); } catch (e) { console.warn(e); }
+      }
     } catch {
       /* сервер перезапускают — попробуем позже */
     }
@@ -154,6 +177,7 @@ export const events = (() => {
     start() {
       if (source || typeof EventSource === 'undefined') return;
       source = new EventSource('/api/v1/events');
+      source.addEventListener('open', () => emit('reset', {}));
       for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset', 'atlas', 'restore']) {
         source.addEventListener(type, (e) => {
           let data = null;
@@ -182,17 +206,34 @@ events.on('device', (d) => {
   if (d?.revoked) location.href = '/pair';  // это устройство отозвали на сервере
 });
 
+const analysisToasts = new Map();
+function updateAnalysisToast(entry) {
+  const notice = analysisNotice(entry.job, jobs.list());
+  entry.el.className = `toast ${notice.kind}`;
+  entry.el.setAttribute('role', notice.kind === 'error' ? 'alert' : 'status');
+  entry.el.querySelector('.text').textContent = notice.text;
+  if (!notice.pending) {
+    analysisToasts.delete(entry.job.id);
+    setTimeout(() => entry.el.remove(), notice.kind === 'error' ? 15000 : 9000);
+  }
+}
+jobs.onUpdate(() => {
+  for (const [id, entry] of analysisToasts) {
+    if (!entry.el.isConnected) analysisToasts.delete(id);
+    else updateAnalysisToast(entry);
+  }
+});
+
 jobs.onFinished((j) => {
   if (j.state === 'failed') return toast(`${j.title}: ошибка\n${j.error ?? ''}`, 'error', 12000);
   if (j.state === 'cancelled') return toast(`${j.title}: остановлено${j.kind === 'analyze' ? ', посчитанное сохранено' : ''}`, 'warn');
   const r = j.result ?? {};
   if (j.kind === 'analyze') {
-    const lines = [`${j.title}: готово за ${r.seconds ?? '?'} с`, `посчитано ${r.computed}, из кэша ${r.cached}, ошибок ${r.failed}`];
-    if (r.device) lines.push(`модели на ${r.device}`);
-    for (const w of r.warnings ?? []) lines.push(`⚠ ${w}`);
-    toast(lines.join('\n'), r.failed || r.deferred ? 'warn' : 'ok', 9000);
+    const entry = { job: j, el: toast('', 'info', 0) };
+    analysisToasts.set(j.id, entry);
+    updateAnalysisToast(entry);
   } else if (j.kind === 'ingest') {
-    toast(`${j.title}: новых ${r.added}, без изменений ${r.unchanged}, убрано ${r.removed}${r.failedTotal ? `, не прочитано ${r.failedTotal}` : ''}`, r.failedTotal ? 'warn' : 'ok', 9000);
+    toast(`${j.title}: новых ${r.added}, без изменений ${r.unchanged}, убрано ${r.removed}${r.failed_total ? `, не прочитано ${r.failed_total}` : ''}`, r.failed_total ? 'warn' : 'ok', 9000);
   } else if (j.kind === 'export') {
     const extra = [];
     if (r.conflicts?.length) extra.push(`не перезаписаны (там другие файлы): ${r.conflicts.length}`);
@@ -225,7 +266,14 @@ export function showHelp() {
       <span>колесо, перетаскивание</span><span>масштаб, сдвиг</span>
       <span><kbd>T</kbd> <kbd>F</kbd> <kbd>O</kbd> <kbd>K</kbd> <kbd>H</kbd></span><span>слои: цели фокуса, лица и глаза, объекты, поза, карта резкости</span>
       <span><kbd>I</kbd></span><span>панель сведений</span>
+      <span>Булавка в сравнении</span><span>закрепить опорный кадр; кнопки «Кандидат» меняют соседний кадр</span>
+      <span>Разделитель панели</span><span>перетащить или сфокусировать Tab и изменить ширину стрелками</span>
       <span><kbd>G</kbd>, <kbd>Esc</kbd></span><span>к сетке</span>
+      <h4>Атлас</h4>
+      <span><kbd>Home</kbd>, <kbd>+</kbd>, <kbd>−</kbd></span><span>показать всю карту, приблизить, отдалить</span>
+      <span><kbd>Enter</kbd> на подписи группы</span><span>войти в группу; Backspace — на уровень выше</span>
+      <span>Перетаскивание подписи</span><span>переместить кластер вместе с кадрами; сброс — в «Виде карты»</span>
+      <span>Вид карты</span><span>обложки групп, превью при наведении и видимость связей</span>
     </div>
     <p class="note">Резкость сравнивается с лучшими кадрами той же серии, по цели одного уровня
       (глаз с глазом). «Глаза закрыты» и «смаз» — предварительно: пороги уточнятся по разметке.</p>

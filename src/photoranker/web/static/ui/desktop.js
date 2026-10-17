@@ -1,8 +1,10 @@
+import { ViewLifetime } from './lifetime.js';
 // Мост к приложению на ПК (docs/DESKTOP.md, разделы 2 и 9): в окне приложения страница
 // сервера получает команды диска — импорт карты и папки, раскладка, отмена. В браузере
 // моста нет, и этих экранов нет.
 import { api } from './api.js';
 import { events, escapeHtml, go, reportError, setCrumbs, toast } from './shell.js';
+import { icon } from './icons.js';
 
 const tauri = window.__TAURI__;
 export const inApp = Boolean(tauri?.core?.invoke);
@@ -24,10 +26,12 @@ const MODES = [
 /** Кнопки приложения в шапке и фоновые события: вставили карту, загрузка закончилась. */
 export function installDesktop() {
   if (!inApp) return;
-  const bar = document.querySelector('.appbar');
-  const link = Object.assign(document.createElement('a'), { className: 'icon-btn', href: '#/import', title: 'Импорт с карты или папки', textContent: '⇪' });
+  const bar = document.querySelector('.rail-main');
+  const link = Object.assign(document.createElement('a'), { className: 'rail-link', href: '#/import', title: 'Импорт с карты или папки' });
+  link.dataset.screen = 'import';
+  link.innerHTML = `${icon('upload')}<span class="rail-label">Импорт</span>`;
   link.setAttribute('aria-label', 'Импорт');
-  bar.insertBefore(link, document.querySelector('#server-link'));
+  bar.append(link);
   listen('card', (src) => {
     const el = toast(`Карта «${src.label}»: новых ${src.new} из ${src.files} (уже импортировано ${src.imported})`, 'info', 0);
     if (src.new > 0) {
@@ -47,18 +51,20 @@ export function installDesktop() {
 
 // ---- импорт ------------------------------------------------------------------------------
 
-export async function renderImport(view, params) {
+export async function renderImport(view, params, scope = new ViewLifetime()) {
   setCrumbs([{ text: 'Библиотека', href: '#/' }, { text: 'Импорт' }]);
   const toolbar = document.querySelector('#toolbar');
   const pick = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Выбрать папку…' });
   toolbar.append(Object.assign(document.createElement('span'), { className: 'push' }), pick);
   view.innerHTML = `<div class="scroll"><div class="desk">
+    <div class="screen-intro"><div class="eyebrow">НОВАЯ СЪЁМКА</div><h1>Импорт фотографий</h1><p>Выберите карту памяти или папку. Ход загрузки и доступные действия появятся здесь.</p></div>
     <section class="desk-progress" hidden></section>
     <h2>Источники</h2><div class="desk-sources"><p class="muted">Ищем карты и папки…</p></div></div></div>`;
   const box = view.querySelector('.desk-sources');
   const progressBox = view.querySelector('.desk-progress');
-  const unlisten = [];
+  const unlisten = { push: (off) => { scope.own(off); scope.check(); } };
   let destroyed = false;
+  scope.own(() => { destroyed = true; });
 
   function sourceCard(s) {
     const date = new Date().toISOString().slice(0, 10);
@@ -91,6 +97,7 @@ export async function renderImport(view, params) {
   }
 
   function renderProgress(state) {
+    if (destroyed) return;
     const p = state?.progress;
     progressBox.hidden = !state;
     if (!state) return;
@@ -123,22 +130,26 @@ export async function renderImport(view, params) {
   const preset = params?.get('path');
   await refreshSources(preset ? { ...(await invoke('scan_source', { path: preset })), kind: 'card' } : undefined);
   return {
-    destroy() { destroyed = true; unlisten.forEach((u) => u()); },
+    destroy: () => scope.dispose(),
     onKey() {},
   };
 }
 
 // ---- раскладка ---------------------------------------------------------------------------
 
-export async function renderLayout(view, shootId) {
+export async function renderLayout(view, shootId, scope = new ViewLifetime()) {
   const { shoots } = await api.shoots();
+  scope.check();
   const shoot = shoots.find((s) => s.id === shootId);
   if (!shoot) throw new Error('нет такой съёмки');
   setCrumbs([{ text: 'Библиотека', href: '#/' }, { text: shoot.name, href: `#/s/${encodeURIComponent(shootId)}` }, { text: 'Раскладка' }]);
   const settings = await invoke('settings');
+  scope.check();
   // откуда импортировали на этом ПК; съёмка «по пути» на сервере этого компьютера — её папка
   const source = (await invoke('shoot_source', { shootId }).catch(() => null)) ?? shoot.root ?? '';
+  scope.check();
   view.innerHTML = `<div class="scroll"><div class="desk">
+    <div class="screen-intro"><div class="eyebrow">ФИНАЛЬНЫЙ ОТБОР</div><h1>Разложить по папкам</h1><p>Выберите способ сохранения и проверьте план перед выполнением.</p></div>
     <form class="desk-form">
       <label>Где лежат файлы съёмки на этом компьютере
         <span class="row"><input name="source" value="${escapeHtml(source ?? '')}" required><button type="button" class="btn" data-pick="source">…</button></span></label>
@@ -155,7 +166,7 @@ export async function renderLayout(view, shootId) {
   const form = view.querySelector('form');
   const planBox = view.querySelector('.desk-plan');
   const historyBox = view.querySelector('.desk-history');
-  const unlisten = [];
+  const unlisten = { push: (off) => { scope.own(off); scope.check(); } };
   let lastPlan = null;
 
   form.querySelectorAll('[data-pick]').forEach((b) => (b.onclick = async () => {
@@ -231,5 +242,6 @@ export async function renderLayout(view, shootId) {
   });
   if (!form.querySelector('[name=mode]:checked')) form.querySelector('[name=mode][value=library]').checked = true;
   refreshHistory();
-  return { destroy() { unlisten.forEach((u) => u()); off(); }, onKey() {} };
+  scope.own(off);
+  return { destroy: () => scope.dispose(), onKey() {} };
 }

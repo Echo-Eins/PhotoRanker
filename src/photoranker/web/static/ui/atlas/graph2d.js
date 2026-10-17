@@ -6,8 +6,9 @@
 import * as THREE from 'three';
 import { EDGE_COLORS, EDGE_KINDS, fitCell } from './model.js';
 import { TileStore } from './tiles.js';
+import { translateHub, updateBounds } from './manual-layout.js';
 
-const BG = '#0b0d12';
+const BG = '#111519';
 const DOT_PX = 9; // клетка меньше — кадр точкой (миниатюра в 9 px не читается, а шумит)
 const TILE_FROM = 1.1; // превью — когда клетка на экране больше миниатюры атласа в столько раз
 const MAX_SCALE = 1600; // px на клетку: кадр во весь экран
@@ -54,6 +55,14 @@ const PHOTO_FRAGMENT = /* glsl */ `
     // точка: круг цвета признака (снимка — средний цвет миниатюры)
     float dDot = length(vLocal) - 0.4;
     vec4 dotCol = vec4(vColor, 1.0 - smoothstep(-aa, aa, dDot));
+    // На общем плане текстуры и геометрия рамок не нужны: сразу рисуем точку.
+    if (px <= uDot) {
+      if (dotCol.a < 0.01) discard;
+      float dim = (uHasHi > 0.5 ? mix(0.16, 1.0, vHi) : 1.0) * vDim;
+      gl_FragColor = vec4(dotCol.rgb * dim, dotCol.a * vAlpha);
+      #include <colorspace_fragment>
+      return;
+    }
     // снимок: прямоугольник по пропорциям кадра со скруглёнными углами и рамкой
     vec2 hs = 0.5 * vFit * 0.92;
     float rad = min(hs.x, hs.y) * 0.08;
@@ -76,6 +85,35 @@ const PHOTO_FRAGMENT = /* glsl */ `
     if (o.a < 0.01) discard;
     float dim = (uHasHi > 0.5 ? mix(0.16, 1.0, vHi) : 1.0) * vDim;
     gl_FragColor = vec4(o.rgb * dim, o.a * vAlpha);
+    #include <colorspace_fragment>
+  }`;
+
+// Общий план: одна вершина на фотографию вместо четырёх вершин прямоугольника.
+const DOT_VERTEX = /* glsl */ `
+  ${COMMON}
+  uniform float uDpr; uniform float uHasHi;
+  attribute vec2 aFrom; attribute vec2 aTo; attribute vec3 aColor; attribute vec4 aState; attribute float aDim;
+  varying vec3 vColor; varying float vAlpha; varying float vPx;
+  void main() {
+    float t = uMorph * uMorph * (3.0 - 2.0 * uMorph);
+    gl_Position = toClip(mix(aFrom, aTo, t));
+    vPx = max(uView.z * aState.w, 0.001);
+    // Минимальный gl_PointSize равен одному физическому пикселю; координаты фрагмента
+    // ниже переводятся обратно в размер клетки, поэтому мелкие точки не раздуваются.
+    gl_PointSize = max(vPx * uDpr, 1.0);
+    vColor = aColor * aDim * (uHasHi > 0.5 ? mix(0.16, 1.0, aState.y) : 1.0);
+    vAlpha = aState.x;
+    if (vAlpha < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+  }`;
+const DOT_FRAGMENT = /* glsl */ `
+  uniform float uDpr;
+  varying vec3 vColor; varying float vAlpha; varying float vPx;
+  void main() {
+    vec2 local = (gl_PointCoord - 0.5) * max(1.0, 1.0 / (vPx * uDpr));
+    float aa = 0.75 / vPx;
+    float alpha = 1.0 - smoothstep(-aa, aa, length(local) - 0.4);
+    if (alpha < 0.01) discard;
+    gl_FragColor = vec4(vColor, alpha * vAlpha);
     #include <colorspace_fragment>
   }`;
 
@@ -106,8 +144,8 @@ const HUB_FRAGMENT = /* glsl */ `
     } else {
       d = length(vLocal) - (vShape.x + 0.35);
     }
-    float fill = (1.0 - smoothstep(-px, px, d)) * 0.045;
-    float line = (1.0 - smoothstep(0.0, 1.5 * px, abs(d))) * 0.55;
+    float fill = (1.0 - smoothstep(-px, px, d)) * 0.055;
+    float line = (1.0 - smoothstep(0.0, 1.5 * px, abs(d))) * 0.32;
     float core = 0.0;
     if (vShape.y == 0.0 && vShape.z > 0.0 && vShape.z < vShape.x - 0.5) {
       // граница ядра сгустка: снаружи — соседи по смыслу
@@ -122,7 +160,7 @@ const HUB_FRAGMENT = /* glsl */ `
 
 const LINK_VERTEX = /* glsl */ `
   ${COMMON}
-  uniform float uWidth;
+  uniform float uWidth; uniform float uCurve;
   attribute vec2 aFromA; attribute vec2 aToA; attribute vec2 aFromB; attribute vec2 aToB;
   attribute vec3 aColor; attribute float aAlpha; attribute float aKind; attribute float aLen;
   varying vec3 vColor; varying float vAlpha; varying float vAcross; varying float vAlong; varying float vKind; varying float vLen;
@@ -135,7 +173,11 @@ const LINK_VERTEX = /* glsl */ `
     vec2 dir = sb - sa;
     dir = length(dir) > 1e-4 ? normalize(dir) : vec2(1.0, 0.0);
     vec2 nrm = vec2(-dir.y, dir.x);
-    vec2 s = mix(sa, sb, position.x) + nrm * position.y * uWidth * 0.5;
+    float bend = min(length(sb - sa) * 0.14, 65.0) * uCurve;
+    float along = position.x;
+    vec2 tangent = dir * max(length(sb - sa), 0.001) + nrm * (4.0 * bend * (1.0 - 2.0 * along));
+    vec2 normal = normalize(vec2(-tangent.y, tangent.x));
+    vec2 s = mix(sa, sb, along) + nrm * (4.0 * bend * along * (1.0 - along)) + normal * position.y * uWidth * 0.5;
     gl_Position = vec4(s.x / (uViewport.x * 0.5), -s.y / (uViewport.y * 0.5), 0.0, 1.0);
     vColor = aColor; vAlpha = aAlpha; vAcross = position.y; vAlong = position.x; vKind = aKind; vLen = aLen;
   }`;
@@ -171,6 +213,8 @@ export class Graph2D {
     this.renderer = new THREE.WebGLRenderer({ canvas: this.canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.renderer.setClearColor(BG);
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const gl = this.renderer.getContext();
+    this.maxPointSize = gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE)[1];
     this.renderer.setPixelRatio(this.dpr);
     this.scene = new THREE.Scene();
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1); // шейдеры считают сами
@@ -185,9 +229,13 @@ export class Graph2D {
     this.listeners = new Set();
     this.animations = new Set();
     this.cards = [];
+    this.dots = [];
     this.layout = null;
     this.dirty = true;
     this.hoverHub = -1;
+    this.draggingHub = -1;
+    this.layoutVersion = 0;
+    this.linkMode = 'all';
     this.override = null; // башня (tower.js): пока открыта — рисует и слушает указатель она
     this.tiles = new TileStore(this);
     this.resize();
@@ -195,6 +243,7 @@ export class Graph2D {
     this.resizeObserver.observe(container);
     this.bindPointer();
     this.loop = this.loop.bind(this);
+    this.frameReady = true;
     this.raf = requestAnimationFrame(this.loop);
   }
 
@@ -202,7 +251,9 @@ export class Graph2D {
 
   invalidate() {
     this.dirty = true;
-    for (const fn of this.listeners) fn();
+    // Подписи и миникарта получают одно уведомление после кадра, а не после каждого
+    // изменения атрибута перед тем же кадром.
+    if (this.frameReady && !this.raf && !this.destroyed) this.raf = requestAnimationFrame(this.loop);
   }
 
   resize() {
@@ -228,6 +279,10 @@ export class Graph2D {
   setLayout(L, animate = true) {
     const prev = this.layout ? this.currentFlat() : null;
     this.layout = L;
+    this.draggingHub = -1;
+    this.layoutVersion++;
+    this.adjacency = L.hubs.map((_, k) => new Set([k]));
+    for (const e of L.edges) { this.adjacency[e.a].add(e.b); this.adjacency[e.b].add(e.a); }
     this.rebuildMeshes(animate && !this.reduceMotion ? prev : null);
     this.buildPickIndex();
     this.invalidate();
@@ -247,13 +302,14 @@ export class Graph2D {
 
   /** Сетки: кадры по страницам атласа (и без миниатюры — отдельно), узлы, связи узлов. */
   rebuildMeshes(prevFlat = null) {
-    for (const obj of [...this.cards, this.hubMesh, this.linkMesh]) {
+    for (const obj of [...this.cards, ...this.dots, this.hubMesh, this.linkMesh]) {
       if (!obj) continue;
       this.scene.remove(obj);
       obj.geometry.dispose();
       obj.material.dispose();
     }
     this.cards = [];
+    this.dots = [];
     const m = this.model;
     const L = this.layout;
     const n = m.n;
@@ -288,9 +344,10 @@ export class Graph2D {
     this.refreshColors();
     this.refreshState();
     this.refreshEdges();
+    const morphRun = this.morphRun = (this.morphRun ?? 0) + 1;
     if (prevFlat) {
       this.morph.value = 0;
-      this.animate(600, (t) => { this.morph.value = t; });
+      this.animate(600, (t) => { if (this.morphRun === morphRun) { this.morph.value = t; if (t === 1) this.tiles.invalidate(); } });
     } else {
       this.morph.value = 1;
     }
@@ -342,7 +399,44 @@ export class Graph2D {
     mesh.renderOrder = 2;
     mesh.userData = { members, page };
     this.scene.add(mesh);
+    this.dots.push(this.dotMesh(mesh));
     return mesh;
+  }
+
+  dotMesh(card) {
+    const g = new THREE.BufferGeometry();
+    const versions = {};
+    for (const name of ['aFrom', 'aTo', 'aColor', 'aState', 'aDim']) {
+      const a = card.geometry.attributes[name];
+      g.setAttribute(name, new THREE.BufferAttribute(a.array, a.itemSize));
+      versions[name] = a.version;
+    }
+    // Three использует position для числа вершин. Шейдер читает aFrom/aTo.
+    g.setAttribute('position', g.attributes.aTo);
+    // Геометрию проецирует шейдер; CPU-граница нужна Three только для сортировки.
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { ...this.common, uDpr: { value: this.dpr }, uHasHi: card.material.uniforms.uHasHi },
+      vertexShader: DOT_VERTEX, fragmentShader: DOT_FRAGMENT,
+      transparent: true, depthTest: false, depthWrite: false,
+    });
+    const dots = new THREE.Points(g, mat);
+    dots.frustumCulled = false; dots.renderOrder = 2;
+    dots.userData = { card, versions }; this.scene.add(dots);
+    return dots;
+  }
+
+  updateLod() {
+    const points = this.view.scale <= DOT_PX && this.view.scale * this.dpr <= this.maxPointSize;
+    for (const dots of this.dots) {
+      const { card, versions } = dots.userData;
+      dots.visible = points; card.visible = !points;
+      if (!points) continue;
+      for (const name of Object.keys(versions)) {
+        const a = card.geometry.attributes[name];
+        if (a.version !== versions[name]) { dots.geometry.attributes[name].needsUpdate = true; versions[name] = a.version; }
+      }
+    }
   }
 
   photoMaterial(map, flip) {
@@ -410,8 +504,14 @@ export class Graph2D {
     if (!edges.length) { this.linkMesh = null; return; }
     const k = edges.length;
     const g = new THREE.InstancedBufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -1, 0, 1, -1, 0, 0, 1, 0, 1, 1, 0]), 3));
-    g.setIndex([0, 1, 2, 2, 1, 3]);
+    // Полоса из 16 сегментов: мягкая дуга, стабильная при перемещении камеры.
+    const points = [], indices = [];
+    for (let i = 0; i <= 16; i++) {
+      points.push(i / 16, -1, 0, i / 16, 1, 0);
+      if (i < 16) { const k = i * 2; indices.push(k, k + 2, k + 1, k + 1, k + 2, k + 3); }
+    }
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(points), 3));
+    g.setIndex(indices);
     g.instanceCount = k;
     const a = new Float32Array(k * 2);
     const b = new Float32Array(k * 2);
@@ -427,7 +527,7 @@ export class Graph2D {
       a.set([ha.x + (dx / d) * (ha.r + 0.6), ha.y + (dy / d) * (ha.r + 0.6)], j * 2);
       b.set([hb.x - (dx / d) * (hb.r + 0.6), hb.y - (dy / d) * (hb.r + 0.6)], j * 2);
       color.set(base, j * 3);
-      alpha[j] = 0.38 + 0.45 * Math.max(0, Math.min(1, e.w ?? 0.5));
+      alpha[j] = 0.16 + 0.32 * Math.max(0, Math.min(1, e.w ?? 0.5));
     });
     this.linkAlpha = alpha.slice();
     g.setAttribute('aFromA', new THREE.InstancedBufferAttribute(a, 2));
@@ -439,7 +539,7 @@ export class Graph2D {
     g.setAttribute('aKind', new THREE.InstancedBufferAttribute(new Float32Array(k), 1));
     g.setAttribute('aLen', new THREE.InstancedBufferAttribute(new Float32Array(k), 1));
     const mat = new THREE.ShaderMaterial({
-      uniforms: { ...this.common, uWidth: { value: 2.2 }, uTime: { value: 0 } },
+      uniforms: { ...this.common, uWidth: { value: 1.8 }, uCurve: { value: 1 }, uTime: { value: 0 } },
       vertexShader: LINK_VERTEX, fragmentShader: LINK_FRAGMENT,
       // полоса строится в экранных координатах (y вниз): обход треугольников зависит от
       // направления связи — без двусторонности половина связей отсекалась бы как изнанка
@@ -490,7 +590,7 @@ export class Graph2D {
     g.setAttribute('aKind', new THREE.InstancedBufferAttribute(kind, 1));
     g.setAttribute('aLen', new THREE.InstancedBufferAttribute(len, 1));
     const mat = new THREE.ShaderMaterial({
-      uniforms: { ...this.common, uWidth: { value: 2.5 }, uTime: { value: 0 } },
+      uniforms: { ...this.common, uWidth: { value: 2.5 }, uCurve: { value: 0 }, uTime: { value: 0 } },
       vertexShader: LINK_VERTEX, fragmentShader: LINK_FRAGMENT,
       // полоса строится в экранных координатах (y вниз): обход треугольников зависит от
       // направления связи — без двусторонности половина связей отсекалась бы как изнанка
@@ -555,10 +655,11 @@ export class Graph2D {
       this.hubMesh.geometry.attributes.aDim.needsUpdate = true;
     }
     if (this.linkMesh) {
+      this.linkMesh.visible = this.linkMode !== 'none';
       const al = this.linkMesh.geometry.attributes.aAlpha.array;
       this.layout.edges.forEach((e, j) => {
         const on = this.hoverHub < 0 || e.a === this.hoverHub || e.b === this.hoverHub;
-        al[j] = this.hoverHub < 0 ? this.linkAlpha[j] : on ? 0.9 : 0.05;
+        al[j] = this.hoverHub < 0 ? (this.linkMode === 'context' ? 0 : this.linkAlpha[j]) : on ? 0.85 : this.linkMode === 'context' ? 0 : 0.035;
       });
       this.linkMesh.geometry.attributes.aAlpha.needsUpdate = true;
     }
@@ -574,12 +675,63 @@ export class Graph2D {
   }
 
   neighbours(k) {
-    const out = new Set([k]);
-    for (const e of this.layout.edges) {
-      if (e.a === k) out.add(e.b);
-      if (e.b === k) out.add(e.a);
+    return this.adjacency?.[k] ?? new Set([k]);
+  }
+
+  beginHubDrag(k) {
+    this.draggingHub = k;
+    this.flight = (this.flight ?? 0) + 1;
+    this.goal = null;
+    this.morphRun++;
+    this.morph.value = 1;
+    this.setHoverHub(k);
+  }
+
+  /** Перемещаем только буферы выбранной группы; текстуры и сетки остаются прежними. */
+  translateHub(k, dx, dy) {
+    if (!dx && !dy) return;
+    const h = this.layout.hubs[k];
+    translateHub(this.layout, k, dx, dy);
+    const touched = new Map();
+    for (const i of h.members) {
+      const mesh = this.cards[this.meshOf[i]], j = this.slotOf[i];
+      if (!mesh) continue;
+      this.from[i * 2] = this.to[i * 2] = this.layout.pos[i * 2];
+      this.from[i * 2 + 1] = this.to[i * 2 + 1] = this.layout.pos[i * 2 + 1];
+      for (const name of ['aFrom', 'aTo']) mesh.geometry.attributes[name].array.set(this.to.subarray(i * 2, i * 2 + 2), j * 2);
+      const range = touched.get(mesh) ?? [j * 2, j * 2 + 2];
+      range[0] = Math.min(range[0], j * 2); range[1] = Math.max(range[1], j * 2 + 2); touched.set(mesh, range);
     }
-    return out;
+    for (const [mesh, [start, end]] of touched) for (const name of ['aFrom', 'aTo']) {
+      const a = mesh.geometry.attributes[name]; a.addUpdateRange(start, end - start); a.needsUpdate = true;
+    }
+    for (const name of ['aFrom', 'aTo']) {
+      const a = this.hubMesh.geometry.attributes[name]; a.array.set([h.x, h.y], k * 2); a.addUpdateRange(k * 2, 2); a.needsUpdate = true;
+    }
+    this.prevHubs.set(h.key, [h.x, h.y]);
+    if (this.linkMesh) this.layout.edges.forEach((e, j) => {
+      if (e.a !== k && e.b !== k) return;
+      const a = this.layout.hubs[e.a], b = this.layout.hubs[e.b];
+      const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+      for (const [side, point] of [['A', [a.x + dx / d * (a.r + .6), a.y + dy / d * (a.r + .6)]], ['B', [b.x - dx / d * (b.r + .6), b.y - dy / d * (b.r + .6)]]]) {
+        for (const prefix of ['aFrom', 'aTo']) {
+          const attr = this.linkMesh.geometry.attributes[prefix + side]; attr.array.set(point, j * 2); attr.addUpdateRange(j * 2, 2); attr.needsUpdate = true;
+        }
+      }
+    });
+    if (this.edgeMesh) this.edgeMesh.visible = false;
+    for (const mesh of this.tiles.pool) if (mesh.visible && this.layout.hubOf[mesh.userData.photo] === k) this.tiles.fill(mesh, mesh.userData.photo);
+    this.layoutVersion++;
+    this.invalidate();
+  }
+
+  endHubDrag() {
+    this.draggingHub = -1;
+    updateBounds(this.layout);
+    this.buildPickIndex();
+    this.refreshEdges();
+    this.tiles.viewChanged();
+    this.invalidate();
   }
 
   dimOf() {
@@ -701,7 +853,17 @@ export class Graph2D {
   }
 
   /** Перелёт: центр — в середину экрана, круг радиуса radius — во весь экран. */
+  frameAll(ms = 600) {
+    const b = this.layout?.bounds;
+    if (!b) return Promise.resolve();
+    // Вписываем прямоугольник всей карты с местом для подписей и управления.
+    const scale = Math.min(Math.max(100, this.width - 120) / Math.max(1, b.x1 - b.x0),
+      Math.max(100, this.height - 180) / Math.max(1, b.y1 - b.y0));
+    return this.flyTo([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, 0], Math.min(this.width, this.height) / (2 * scale * 1.08), ms);
+  }
+
   flyTo(centre, radius, ms = 600) {
+    const flight = this.flight = (this.flight ?? 0) + 1;
     const scale = clamp(Math.min(this.width, this.height) / (2 * radius * 1.08), this.minScale(), MAX_SCALE);
     const target = { x: centre[0], y: centre[1], scale };
     if (this.reduceMotion || ms <= 0) {
@@ -713,6 +875,7 @@ export class Graph2D {
     const start = { ...this.view };
     this.goal = null;
     return this.animate(ms, (t) => {
+      if (flight !== this.flight) return;
       const e = easeSmooth(t);
       // масштаб — по логарифму (перелёт без рывка при большой разнице масштабов)
       const ls = Math.log(start.scale) + (Math.log(target.scale) - Math.log(start.scale)) * e;
@@ -736,6 +899,7 @@ export class Graph2D {
 
   setCameraState(s) {
     if (!s || s.length < 3 || !(s[2] > 0)) return;
+    this.flight = (this.flight ?? 0) + 1;
     this.view.x = s[0];
     this.view.y = s[1];
     this.view.scale = clamp(s[2], 0.01, MAX_SCALE);
@@ -745,6 +909,7 @@ export class Graph2D {
 
   /** Клавиши полёта: A/D, W/S — сдвиг, Q/E — масштаб. */
   move(dx, dy, dz) {
+    this.flight = (this.flight ?? 0) + 1;
     const step = 9 / this.view.scale;
     this.view.x += dx * step;
     this.view.y -= dz * step;
@@ -753,6 +918,7 @@ export class Graph2D {
   }
 
   zoomAt(px, py, factor) {
+    this.flight = (this.flight ?? 0) + 1;
     const g = this.goal ?? { ...this.view };
     const [wx, wy] = [g.x + (px - this.width / 2) / g.scale, g.y + (py - this.height / 2) / g.scale];
     const scale = clamp(g.scale * factor, this.minScale(), MAX_SCALE);
@@ -768,11 +934,13 @@ export class Graph2D {
   }
 
   bindPointer() {
+    this.pointerEvents = new AbortController();
     const pointers = new Map();
     let drag = null;
     let pinch = null;
     this.canvas.addEventListener('pointerdown', (e) => {
       if (e.shiftKey || this.override) return; // Shift — выделение рамкой и лассо (select.js)
+      this.flight = (this.flight ?? 0) + 1;
       pointers.set(e.pointerId, [e.clientX, e.clientY]);
       this.canvas.setPointerCapture(e.pointerId);
       if (pointers.size === 1) drag = { x: e.clientX, y: e.clientY, vx: this.view.x, vy: this.view.y };
@@ -807,15 +975,16 @@ export class Graph2D {
     };
     this.canvas.addEventListener('pointerup', up);
     this.canvas.addEventListener('pointercancel', up);
-    this.canvas.addEventListener('wheel', (e) => {
+    this.container.addEventListener('wheel', (e) => {
       if (this.override) return; // колесо — башне
+      if (e.target !== this.canvas && !e.target.closest('.atlas-label')) return;
       e.preventDefault();
       const r = this.canvas.getBoundingClientRect();
       // строки (Firefox) и страницы — к пикселям; шаг колеса — одинаковое умножение масштаба
       const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? this.height : 1;
       const delta = clamp(e.deltaY * unit, -300, 300);
       this.zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-delta * 0.0022));
-    }, { passive: false });
+    }, { passive: false, signal: this.pointerEvents.signal });
   }
 
   // ---- кадр ----
@@ -823,7 +992,7 @@ export class Graph2D {
     return new Promise((resolve) => {
       const start = performance.now();
       const anim = (now) => {
-        const k = Math.min(1, (now - start) / ms);
+        const k = this.reduceMotion ? 1 : Math.min(1, (now - start) / ms);
         step(k);
         if (k >= 1) { this.animations.delete(anim); resolve(); }
       };
@@ -833,13 +1002,15 @@ export class Graph2D {
   }
 
   loop(now) {
-    this.raf = requestAnimationFrame(this.loop);
+    this.raf = null;
     if (this.override) {
       // башня: своя сцена тем же WebGL (страницы и превью графа — те же текстуры)
       this.dirty = false;
       this.override.frame(now);
+      if (!this.raf) this.raf = requestAnimationFrame(this.loop);
       return;
     }
+    const animated = this.animations.size > 0;
     for (const a of [...this.animations]) a(now);
     if (this.goal) {
       // плавное приближение: за кадр — треть пути (по логарифму масштаба), без замедления у цели
@@ -855,27 +1026,32 @@ export class Graph2D {
       }
       this.viewChanged();
     }
-    if (!this.dirty && !this.animations.size) return;
+    if (!this.dirty && !animated) return;
     this.dirty = false;
     this.common.uView.value.set(this.view.x, this.view.y, this.view.scale);
     this.tiles.frame();
+    this.updateLod();
     const t0 = performance.now();
     this.renderer.render(this.scene, this.camera);
     this.onFrame?.(t0);
     for (const fn of this.listeners) fn();
+    if ((this.animations.size || this.goal || this.dirty) && !this.raf) this.raf = requestAnimationFrame(this.loop);
   }
 
   /** Немедленная отрисовка (замер). */
   renderNow() {
     this.common.uView.value.set(this.view.x, this.view.y, this.view.scale);
+    this.updateLod();
     this.renderer.render(this.scene, this.camera);
   }
 
   destroy() {
+    this.destroyed = true;
+    this.pointerEvents.abort();
     cancelAnimationFrame(this.raf);
     this.resizeObserver.disconnect();
     this.tiles.dispose();
-    for (const obj of [...this.cards, this.hubMesh, this.linkMesh, this.edgeMesh]) {
+    for (const obj of [...this.cards, ...this.dots, this.hubMesh, this.linkMesh, this.edgeMesh]) {
       if (!obj) continue;
       obj.geometry.dispose();
       obj.material.dispose();

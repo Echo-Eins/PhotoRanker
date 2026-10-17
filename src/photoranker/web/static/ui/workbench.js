@@ -1,0 +1,94 @@
+import { icon } from './icons.js';
+import { openDialog, prefs } from './shell.js';
+
+export const motionReduced = () => prefs.get('motion') === 'reduce'
+  || (prefs.get('motion') !== 'full' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+function applyPreferences() {
+  document.body.dataset.density = prefs.get('density') ?? 'comfortable';
+  document.body.dataset.motion = motionReduced() ? 'reduce' : 'full';
+  document.body.classList.toggle('rail-expanded', Boolean(prefs.get('railExpanded')));
+  const b = document.querySelector('#rail-toggle');
+  b?.setAttribute('aria-expanded', String(Boolean(prefs.get('railExpanded'))));
+}
+
+export function setScreen(name) {
+  document.body.dataset.screen = name;
+  document.querySelectorAll('.rail-link').forEach((a) => {
+    const on = a.dataset.screen === name || (a.dataset.screen === 'library' && ['shoot', 'photo', 'compare'].includes(name));
+    if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+}
+
+export function rememberView(shoot, path = null) {
+  const previous = prefs.get('recentViews') ?? [];
+  const recent = previous.filter((x) => x.id !== shoot.id);
+  recent.unshift({ id: shoot.id, name: shoot.name, path: path ?? previous.find((x) => x.id === shoot.id)?.path ?? null, time: Date.now() });
+  prefs.set('recentViews', recent.slice(0, 20));
+}
+
+export function installWorkbench() {
+  document.querySelector('.skip-link').onclick = (e) => { e.preventDefault(); document.querySelector('#view').focus(); };
+  document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
+  applyPreferences();
+  matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => {
+    applyPreferences(); window.dispatchEvent(new CustomEvent('appearancechange'));
+  });
+  document.querySelector('#rail-toggle').onclick = () => {
+    prefs.set('railExpanded', !prefs.get('railExpanded')); applyPreferences();
+  };
+  document.querySelector('#focus-mode').onclick = () => {
+    const on = document.body.classList.toggle('focus-mode');
+    document.querySelector('#focus-mode').setAttribute('aria-pressed', String(on));
+  };
+  document.querySelector('#appearance-button').onclick = () => {
+    const form = openDialog(`<div class="dialog-eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h2>Настроить под себя</h2>
+      <p class="muted">Параметры сохраняются на этом устройстве.</p>
+      <label class="field"><span>Плотность интерфейса</span><select name="density"><option value="comfortable">Комфортная</option><option value="compact">Компактная</option></select></label>
+      <label class="field"><span>Движение</span><select name="motion"><option value="system">Как в системе</option><option value="full">Плавные переходы</option><option value="reduce">Минимум анимации</option></select></label>
+      <label class="radio"><input type="checkbox" name="advance">После решения переходить к следующему кадру</label>
+      <div class="buttons"><button class="btn" value="cancel">Отмена</button><button class="btn primary" value="save">Сохранить</button></div>`, (data) => {
+      prefs.set('density', data.get('density')); prefs.set('motion', data.get('motion'));
+      prefs.set('advance', Boolean(data.get('advance'))); applyPreferences();
+      window.dispatchEvent(new CustomEvent('appearancechange')); return true;
+    });
+    form.elements.density.value = prefs.get('density') ?? 'comfortable';
+    form.elements.motion.value = prefs.get('motion') ?? 'system';
+    form.elements.advance.checked = prefs.get('advance');
+  };
+}
+
+/** Изменение ширины инспектора мышью и клавиатурой; подписки принадлежат экрану. */
+export function resizePanel(panel, { key = 'panelWidth', min = 290, max = 520 } = {}) {
+  const handle = document.createElement('div');
+  handle.className = 'panel-resizer'; handle.tabIndex = 0;
+  handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical');
+  handle.setAttribute('aria-label', 'Ширина панели сведений');
+  const controller = new AbortController(), { signal } = controller;
+  const set = (width) => {
+    const n = Math.max(min, Math.min(max, width));
+    panel.style.setProperty('--inspector-width', `${n}px`);
+    handle.setAttribute('aria-valuenow', String(n));
+    handle.setAttribute('aria-valuemin', String(min)); handle.setAttribute('aria-valuemax', String(max));
+    prefs.set(key, n);
+  };
+  set(Number(prefs.get(key)) || 344);
+  panel.before(handle);
+  let drag = null;
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    drag = { x: e.clientX, width: panel.getBoundingClientRect().width };
+    handle.setPointerCapture(e.pointerId); e.preventDefault();
+    handle.classList.add('dragging');
+  }, { signal });
+  handle.addEventListener('pointermove', (e) => { if (drag) set(drag.width + drag.x - e.clientX); }, { signal });
+  const stop = () => { drag = null; handle.classList.remove('dragging'); };
+  handle.addEventListener('pointerup', stop, { signal });
+  handle.addEventListener('pointercancel', stop, { signal });
+  handle.addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    set(e.key === 'Home' ? min : e.key === 'End' ? max : Number(prefs.get(key)) + (e.key === 'ArrowLeft' ? 20 : -20));
+  }, { signal });
+  return () => { controller.abort(); handle.remove(); };
+}

@@ -1,11 +1,13 @@
 // Маршрутизатор интерфейса отбора: какой экран показать по адресу.
 import { renderAtlas } from './atlas/atlas.js';
 import { inApp, installDesktop, renderImport, renderLayout } from './desktop.js';
+import { ViewLifetime } from './lifetime.js';
+import { installWorkbench, rememberView, setScreen } from './workbench.js';
 import { renderLibrary } from './library.js';
 import { renderServer } from './server.js';
-import { atlasReturn, escapeHtml, events, jobs, showHelp } from './shell.js';
+import { atlasReturn, escapeHtml, events, jobs, reportError, showHelp } from './shell.js';
 import { ShootView, loadShoot } from './shoot.js';
-import { CompareView, LoupeView } from './viewer.js';
+import { CompareView, LoupeView, Stage } from './viewer.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -32,60 +34,92 @@ export function parseRoute(hash) {
 }
 let active = null; // текущий экран: {destroy(), onKey(e)}
 let routing = 0;
+let lifetime = null;
 
 async function route() {
   const token = ++routing;
-  const r = parseRoute(location.hash);
-  active?.destroy?.();
+  lifetime?.dispose();
+  const scope = lifetime = new ViewLifetime();
   active = null;
   $('#toolbar').replaceChildren();
   $('#crumbs').replaceChildren();
-  const view = $('#view');
-  view.replaceChildren();
+  // Старый незавершённый render держит только свой отсоединённый узел.
+  const previous = $('#view');
+  const view = previous.cloneNode(false);
+  previous.replaceWith(view);
   try {
+    const r = parseRoute(location.hash);
+    setScreen(r.name);
+    view.dataset.screen = r.name;
+    let rendered;
     if (r.name === 'library') {
-      active = await renderLibrary(view);
+      rendered = await renderLibrary(view, scope);
     } else if (r.name === 'server') {
-      active = await renderServer(view);
+      rendered = await renderServer(view, scope);
     } else if (r.name === 'atlas') {
-      active = await renderAtlas(view, location.hash);
+      rendered = await renderAtlas(view, location.hash, scope);
     } else if (r.name === 'import' || r.name === 'layout') {
       if (!inApp) throw new Error('импорт с карты и раскладка на диск — в приложении PhotoRanker на ПК');
-      active = r.name === 'import' ? await renderImport(view, r.params) : await renderLayout(view, r.shoot);
+      rendered = r.name === 'import' ? await renderImport(view, r.params, scope) : await renderLayout(view, r.shoot, scope);
     } else {
+      let opening = null;
+      const preview = atlasReturn.preview;
+      atlasReturn.preview = null;
+      if (r.name === 'photo' && preview?.shoot === r.shoot && preview.id === r.path) {
+        const el = Object.assign(document.createElement('div'), { className: 'photo-opening' });
+        view.append(el);
+        opening = new Stage(el); opening.setPhoto(preview);
+        const back = Object.assign(document.createElement('a'), { className: 'btn', href: atlasReturn.hash ?? '#/atlas', textContent: '← Атлас' });
+        const status = Object.assign(document.createElement('span'), { className: 'muted', textContent: 'Загружаю сведения…' });
+        status.setAttribute('role', 'status'); $('#toolbar').append(back, status);
+        const temporary = opening;
+        scope.own(() => { if (opening) temporary.destroy(); });
+      }
       const state = await loadShoot(r.shoot);
       if (token !== routing) return;
+      rememberView(state.shoot, r.name === 'photo' ? state.resolve(r.path) : null);
       // кадр — по пути или по photo_id (ссылки ui_path манифеста)
       if (r.name !== 'photo') atlasReturn.hash = null; // вернуться в Атлас — только из кадра
       if (r.name === 'shoot') {
-        active = new ShootView(view, state);
+        rendered = new ShootView(view, state);
         if (inApp) {
           const b = Object.assign(document.createElement('a'), { className: 'btn', href: `#/layout/${encodeURIComponent(r.shoot)}`, textContent: 'Разложить на диск' });
           $('#toolbar').append(b);
         }
       }
-      else if (r.name === 'photo') active = new LoupeView(view, state, state.resolve(r.path));
-      else active = new CompareView(view, state, r.paths.map((p) => state.resolve(p)));
+      else if (r.name === 'photo') {
+        if (opening) $('#toolbar').replaceChildren();
+        rendered = new LoupeView(view, state, state.resolve(r.path), opening);
+        opening = null; // сценой теперь владеет LoupeView
+        performance.mark('photo:controls-ready');
+      }
+      else rendered = new CompareView(view, state, r.paths.map((p) => state.resolve(p)));
     }
+    scope.own(() => rendered?.destroy?.());
+    if (token === routing) active = rendered;
   } catch (e) {
     if (token !== routing) return;
+    scope.dispose();
     view.innerHTML = `<div class="empty"><h2>Не открылось</h2><p>${escapeHtml(e.message)}</p><p><a href="#/">К библиотеке</a></p></div>`;
   }
 }
 
 window.addEventListener('hashchange', route);
 window.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented) return;
   if (e.target.closest?.('input, select, textarea, dialog[open]')) return;
+  if (['Enter', ' '].includes(e.key) && e.target.closest?.('button, a, summary')) return;
   if ((e.key === '?' || (e.code === 'Slash' && e.shiftKey)) && !e.ctrlKey) {
     e.preventDefault();
     showHelp();
     return;
   }
-  active?.onKey?.(e);
+  try { Promise.resolve(active?.onKey?.(e)).catch(reportError); } catch (error) { reportError(error); }
 });
 
 $('#help-button').addEventListener('click', showHelp);
 installDesktop();
+installWorkbench();
 jobs.start();
 events.start();
 route();

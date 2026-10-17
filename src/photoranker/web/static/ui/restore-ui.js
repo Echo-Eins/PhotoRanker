@@ -8,10 +8,17 @@
 import { escapeHtml, events, toast } from './shell.js';
 
 let statusCache = null;
+let statusFetched = 0;
 const SNAP_MIN = 192; // меньше область — сети мало контекста
 
 function fetchStatus() {
-  if (!statusCache) statusCache = fetch('/api/v1/restore').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!statusCache || Date.now() - statusFetched > 60000) {
+    statusFetched = Date.now();
+    statusCache = fetch('/api/v1/restore').then((r) => (r.ok ? r.json() : null)).catch(() => null).then((data) => {
+      if (!data) statusCache = null;
+      return data;
+    });
+  }
   return statusCache;
 }
 
@@ -52,7 +59,11 @@ export class RestoreTool {
     this.peek = false; // \ — исходник, пока держат
     this.overlay = this.buildOverlay();
     this.off = events.on('restore', (t) => this.onTask(t));
-    fetchStatus().then((s) => { this.status = s; this.render(); });
+    const refreshStatus = () => fetchStatus().then((s) => {
+      if (!this.destroyed) { this.status = s; this.render(); }
+    });
+    this.offReset = events.on('reset', () => { statusCache = null; refreshStatus(); });
+    refreshStatus();
   }
 
   get photo() { return this.loupe.stage.photo; }
@@ -60,6 +71,7 @@ export class RestoreTool {
   // ---- кадр сменился ----
 
   setPhoto() {
+    this.requestGeneration = (this.requestGeneration ?? 0) + 1;
     if (this.task && this.task.photo !== this.photo?.id && ['queued', 'running'].includes(this.task.state)) {
       fetch(`/api/v1/restore/${this.task.id}`, { method: 'DELETE', headers: { 'X-PhotoRanker': '1' } }).catch(() => {});
     }
@@ -127,13 +139,14 @@ export class RestoreTool {
   }
 
   render() {
+    if (this.destroyed) return;
     const host = this.panel?.querySelector('[data-restore]');
     if (!host) return;
     const st = this.status;
     if (!st) { host.innerHTML = '<h3>Исправить резкость</h3><div class="muted">загрузка…</div>'; return; }
     const modes = st.modes.filter((m) => m.available);
     if (!modes.length) {
-      host.innerHTML = '<h3>Исправить резкость <span class="faint">· нейросеть</span></h3><div class="muted">модели восстановления не установлены: <code>photoranker fetch-models --from КАТАЛОГ</code> (сборка — tools/export_onnx.py --only restormer)</div>';
+      host.innerHTML = '<h3>Восстановление деталей</h3><p class="muted">Модели восстановления пока не установлены.</p><details class="restore-setup"><summary>Как подключить</summary><p class="note">Установите подготовленные модели на компьютере с сервером: <code>photoranker fetch-models --from КАТАЛОГ</code>. Инструкция по подготовке — в документации проекта.</p></details>';
       return;
     }
     if (!modes.some((m) => m.key === this.mode)) this.mode = modes[0].key;
@@ -294,6 +307,7 @@ export class RestoreTool {
     const p = this.photo;
     if (!p || !this.box || !this.mode) return;
     this.clearResult();
+    const generation = this.requestGeneration = (this.requestGeneration ?? 0) + 1;
     try {
       const r = await fetch(`/api/v1/photos/${encodeURIComponent(p.id)}/restore`, {
         method: 'POST',
@@ -306,6 +320,7 @@ export class RestoreTool {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error ?? data.detail ?? `ошибка ${r.status}`);
+      if (this.destroyed || generation !== this.requestGeneration || this.photo?.id !== p.id) return;
       this.task = data;
       this.picking = false;
       this.render();
@@ -319,6 +334,7 @@ export class RestoreTool {
   /** Страховка к событиям: опрос, пока задача идёт (поток событий мог оборваться). */
   poll() {
     clearTimeout(this.pollTimer);
+    if (this.destroyed) return;
     const t = this.task;
     if (!t || !['queued', 'running'].includes(t.state)) return;
     this.pollTimer = setTimeout(async () => {
@@ -331,7 +347,7 @@ export class RestoreTool {
   }
 
   onTask(t) {
-    if (!t || !this.task || t.id !== this.task.id) return;
+    if (this.destroyed || !t || !this.task || t.id !== this.task.id) return;
     const was = this.task.state;
     this.task = t;
     if (t.state !== was || t.state === 'done') {
@@ -528,7 +544,10 @@ export class RestoreTool {
   }
 
   destroy() {
+    this.destroyed = true;
+    this.requestGeneration = (this.requestGeneration ?? 0) + 1;
     this.off?.();
+    this.offReset?.();
     clearTimeout(this.pollTimer);
     this.overlay.remove();
   }

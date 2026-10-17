@@ -32,7 +32,11 @@ const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: t
 const page = (method, params) => send(method, params, sessionId);
 await page('Runtime.enable');
 await page('Emulation.setDeviceMetricsOverride', { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
-const evaluate = async (expression) => (await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })).result.value;
+const evaluate = async (expression) => {
+  const reply = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (reply.exceptionDetails) throw new Error(reply.exceptionDetails.exception?.description ?? reply.exceptionDetails.text);
+  return reply.result.value;
+};
 const waitFor = async (expression, timeoutMs = 20000) => {
   const until = Date.now() + timeoutMs;
   while (Date.now() < until) {
@@ -83,7 +87,7 @@ try {
   out.done = await evaluate(`(() => {
     const box = document.querySelector('.rx-box').getBoundingClientRect(); const img = document.querySelector('.rx-after');
     const r = img.getBoundingClientRect();
-    return { same: Math.abs(r.width - box.width) < 2 && Math.abs(r.left - box.left) < 2, clip: img.style.clipPath, natural: [img.naturalWidth, img.naturalHeight] };
+    return { zoom: document.querySelector('.zoom-badge').textContent, same: Math.abs(r.width - box.width) < 2 && Math.abs(r.left - box.left) < 2, clip: img.style.clipPath, natural: [img.naturalWidth, img.naturalHeight] };
   })()`);
   // ползунок «до / после»: тащить вправо — итог шире
   const handle = await evaluate(`(() => { const r = document.querySelector('.rx-split').getBoundingClientRect(); const b = document.querySelector('.rx-box').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, b.right - 4]; })()`);

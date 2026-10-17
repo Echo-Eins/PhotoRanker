@@ -1,6 +1,7 @@
 // Сервер: состояние (задания, модели, видеокарта, место, загрузки), устройства и сопряжение
 // (docs/SERVER.md, разделы 9–10). Устройства и коды сопряжения — только на компьютере
 // сервера; устройству в сети страница показывает состояние и «выйти».
+import { ViewLifetime } from './lifetime.js';
 import { api } from './api.js';
 import { escapeHtml, jobs, openDialog, reportError, setCrumbs, toast } from './shell.js';
 
@@ -29,7 +30,7 @@ const when = (iso) => {
     : d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
-export async function renderServer(view) {
+export async function renderServer(view, scope = new ViewLifetime()) {
   setCrumbs([{ text: 'Библиотека', href: '#/' }, { text: 'Сервер' }]);
   const scroll = document.createElement('div');
   scroll.className = 'scroll';
@@ -39,8 +40,10 @@ export async function renderServer(view) {
   view.append(scroll);
 
   const [info, me] = await Promise.all([api.server(), api.me()]);
+  scope.check();
   const local = Boolean(me.local);
   page.innerHTML = `
+    <div class="screen-intro"><div class="eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h1>Сервер и устройства</h1><p>Состояние обработки, подключённые устройства и доступ к библиотеке.</p></div>
     <section class="srv-card" id="srv-status"><h2>Состояние</h2><div class="body">…</div></section>
     ${local ? `
     <section class="srv-card" id="srv-pair">
@@ -60,7 +63,7 @@ export async function renderServer(view) {
       if (destroyed) return;
       const box = page.querySelector('#srv-status .body');
       const gpu = st.gpu.length
-        ? st.gpu.map((g) => `${escapeHtml(g.name)}: ${bytes(g.memory_used_mb * 2 ** 20)} из ${bytes(g.memory_total_mb * 2 ** 20)}, загрузка ${g.utilization} %`).join('<br>')
+        ? st.gpu.map((g) => `${escapeHtml(g.name)}: ${bytes(g.memory_used_mb == null ? null : g.memory_used_mb * 2 ** 20)} из ${bytes(g.memory_total_mb == null ? null : g.memory_total_mb * 2 ** 20)}, загрузка ${g.utilization == null ? '—' : `${g.utilization} %`}`).join('<br>')
         : 'нет NVIDIA или nvidia-smi';
       const failed = st.jobs.failed.slice(0, 5).map((j) => `<li><b>${escapeHtml(j.title)}</b> — ${escapeHtml(j.error ?? '')}</li>`).join('');
       const free = st.disk.free_bytes;
@@ -216,12 +219,13 @@ export async function renderServer(view) {
   const timer = setInterval(() => {
     if (document.visibilityState === 'visible') refreshStatus();
   }, 5000);
-  return {
-    destroy() {
+  scope.own(() => {
       destroyed = true;
       clearInterval(timer);
       clearInterval(pairingTimer);
-    },
+  });
+  return {
+    destroy: () => scope.dispose(),
     onKey() {},
   };
 }

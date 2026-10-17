@@ -257,8 +257,80 @@ def test_ingest_and_analyze_jobs(env: Env, photo_factory: Callable[..., Path]) -
     analyze = f"/api/v1/shoots/{second['id']}/analyze"
     run = env.wait(env.client.post(analyze, json={}, headers=H).json()["job"])
     assert run["state"] == "done" and run["result"]["computed"] == 1
+    groups = env.wait({"id": run["result"]["followup_job_id"]})
+    assert groups["kind"] == "groups" and groups["state"] == "done", groups
+    atlas = env.wait({"id": groups["result"]["followup_job_id"]})
+    assert atlas["kind"] == "atlas" and atlas["state"] == "done", atlas
     again = env.wait(env.client.post(analyze, json={}, headers=H).json()["job"])
     assert again["result"]["cached"] == 1 and again["result"]["computed"] == 0
+
+
+def test_analysis_exposes_failed_followup_and_can_retry(tmp_path: Path) -> None:
+    from tests.test_places import geonames_dump
+
+    folder = tmp_path / "shoot"
+    write_jpeg(folder / "photo.jpg", real_rgb("camera"))
+    geo_dir = tmp_path / "Фото %20 #1" / "runtime" / "geo"
+    geo_dir.mkdir(parents=True)
+    db = geo_dir / "places.sqlite"
+    db.write_bytes(b"broken database")
+    # Без моделей: проверяем реальную цепочку заданий и открытие справочника.
+    with server(tmp_path, lambda: SHARPNESS_ONLY, geo_dir=geo_dir) as (s, c):
+        env = Env(tmp_path, "", c, s)
+        imported = env.wait(
+            c.post("/api/v1/shoots", json={"path": str(folder)}, headers=H).json()["job"]
+        )
+        sid = imported["result"]["shoot_id"]
+        url = f"/api/v1/shoots/{sid}/analyze"
+        result = env.wait(c.post(url, json={}, headers=H).json()["job"])
+        assert result["state"] == "done" and result["result"]["failed"] == 0
+        failed = env.wait({"id": result["result"]["followup_job_id"]})
+        assert failed["state"] == "failed" and failed["kind"] == "groups"
+        assert "справочник мест" in failed["error"] and str(db) in failed["error"]
+        assert "followup_job_id" not in (failed["result"] or {})
+
+        # Исправленный справочник: повторный запуск чинит группы без сброса библиотеки.
+        from photoranker import geo
+
+        db.unlink()
+        geo.fetch(geo_dir, source=str(geonames_dump(tmp_path / "dump")), say=lambda _: None)
+        retry = env.wait(c.post(url, json={}, headers=H).json()["job"])
+        assert retry["result"]["computed"] == 0 and retry["result"]["cached"] == 1
+        groups = env.wait({"id": retry["result"]["followup_job_id"]})
+        assert groups["id"] != failed["id"] and groups["state"] == "done", groups
+        atlas = env.wait({"id": groups["result"]["followup_job_id"]})
+        assert atlas["state"] == "done", atlas
+
+
+def test_explicit_analysis_retries_errors_and_keeps_successful_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photoranker.imaging import decode as images
+
+    folder = tmp_path / "Для проекта"
+    write_jpeg(folder / "good.jpg", real_rgb("camera"))
+    write_jpeg(folder / "Татьяна.jpg", real_rgb("astronaut"))
+    read = images.read_image
+
+    def narrow_reader(path: Path, flags: int) -> np.ndarray:
+        if path.name == "Татьяна.jpg":
+            raise OSError(f"{path}: не удалось декодировать изображение")
+        return read(path, flags)
+
+    with server(tmp_path, lambda: SHARPNESS_ONLY) as (services, client):
+        env = Env(tmp_path, "", client, services)
+        imported = env.wait(
+            client.post("/api/v1/shoots", json={"path": str(folder)}, headers=H).json()["job"]
+        )
+        url = f"/api/v1/shoots/{imported['result']['shoot_id']}/analyze"
+        monkeypatch.setattr(images, "read_image", narrow_reader)
+        failed = env.wait(client.post(url, json={}, headers=H).json()["job"])["result"]
+        assert (failed["computed"], failed["failed"]) == (1, 1)
+        monkeypatch.setattr(images, "read_image", read)
+        retried = env.wait(client.post(url, json={}, headers=H).json()["job"])["result"]
+        assert (retried["computed"], retried["cached"], retried["failed"]) == (1, 1, 0)
+        cached = env.wait(client.post(url, json={}, headers=H).json()["job"])["result"]
+        assert (cached["computed"], cached["cached"], cached["failed"]) == (0, 2, 0)
 
 
 # ---- правила сводки ----
@@ -448,3 +520,55 @@ def test_best_and_least_bad_places() -> None:
     assert placed(1, 3).best and not placed(2, 3).best
     assert placed(1, 3, rejected=True).least_bad and not placed(2, 3, rejected=True).least_bad
     assert not placed(1, 1, analyzed=False).best
+
+
+def test_decision_compare_and_set_is_atomic_and_preserves_other_fields(env: Env) -> None:
+    first, second = env.pid("a/1.jpg"), env.pid("a/2.jpg")
+    url = f"/api/v1/shoots/{env.shoot_id}/decisions"
+
+    def put(items: list[dict[str, Any]]) -> Any:
+        return env.client.put(url, json={"items": items}, headers=H)
+
+    assert put([{"photo_id": first, "choice": "best", "rating": 5}]).status_code == 200
+    r = put([{"photo_id": first, "choice": "reject", "expected": {"choice": "best"}}])
+    assert r.status_code == 200
+    assert r.json()["items"][0]["rating"] == 5
+    revision = r.json()["revision"]
+    # A stale undo and another valid change form one transaction: neither is written.
+    r = put(
+        [
+            {"photo_id": second, "rating": 4},
+            {"photo_id": first, "choice": None, "expected": {"choice": "best"}},
+        ]
+    )
+    assert r.status_code == 409
+    assert next(p for p in env.photos() if p["id"] == second)["rating"] == 0
+    assert env.services.db.catalog().revision(ShootId(env.shoot_id)) == revision
+    # No-op writes neither issue revisions nor rewrite decision timestamps.
+    assert put([{"photo_id": first, "choice": "reject"}]).json()["revision"] == revision
+
+
+def test_cross_shoot_decisions_are_one_transaction(env: Env, tmp_path: Path) -> None:
+    first = env.pid("a/1.jpg")
+    second = env.services.db.catalog().create_shoot("other", tmp_path / "other")
+    r = env.client.put(
+        "/api/v1/decisions",
+        headers=H,
+        json={
+            "items": [
+                {"shoot_id": env.shoot_id, "photo_id": first, "choice": "keep"},
+                {"shoot_id": str(second.id), "photo_id": "0" * 32, "choice": "reject"},
+            ]
+        },
+    )
+    assert r.status_code == 404
+    assert next(p for p in env.photos() if p["id"] == first)["choice"] is None
+
+
+def test_changed_source_is_not_served_under_the_old_content_id(env: Env) -> None:
+    pid = env.pid("a/1.jpg")
+    source = env.library.item(env.shoot_id, pid).path
+    source.write_bytes(source.read_bytes() + b"changed")
+    response = env.client.get(f"/api/v1/photos/{pid}/original")
+    assert response.status_code == 404
+    assert "изменился" in response.json()["error"]

@@ -29,6 +29,7 @@ from photoranker.domain.animals import AnimalPose, AnimalPoses
 from photoranker.domain.geometry import Size
 from photoranker.domain.subjects import Detection, Keypoints, SubjectCategory
 from photoranker.imaging.decode import RGB8
+from photoranker.imaging.opencv_io import read_buffer
 from photoranker.pipeline.models import default_models_dir
 from photoranker.pipeline.roles import ANIMALS, DETECTIONS, Role
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
@@ -46,7 +47,7 @@ class AnimalPoseModel:
     def __init__(self, models_dir: Path) -> None:
         verify(RTMPOSE_AP10K, models_dir)
         onnx = RTMPOSE_AP10K.member(models_dir, RTMPOSE_AP10K.members[0])
-        self._net = cv2.dnn.readNetFromONNX(str(onnx))
+        self._net = cv2.dnn.readNetFromONNX(read_buffer(onnx))
         self.model_id = f"rtmpose-m-ap10k@{RTMPOSE_AP10K.sha256[:16]}"
 
     def keypoints(self, rgb: RGB8, det: Detection, frame: Size) -> Keypoints:

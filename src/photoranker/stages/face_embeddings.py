@@ -24,6 +24,7 @@ from photoranker.domain.geometry import Box, Size
 from photoranker.domain.people import FaceEmbeddings, FaceVector
 from photoranker.domain.subjects import Face
 from photoranker.imaging.decode import RGB8, resize_area
+from photoranker.imaging.opencv_io import read_buffer
 from photoranker.pipeline.models import default_models_dir
 from photoranker.pipeline.roles import FACE_EMBEDDINGS, FACES, Role
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
@@ -39,7 +40,9 @@ def recognizer(models_dir: Path) -> Any:
         # «Targets are not supported by the new graph engine» — SFace всё равно на CPU
         cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
         try:
-            _RECOGNIZERS[key] = cv2.FaceRecognizerSF.create(str(SFACE.path(models_dir)), "")
+            _RECOGNIZERS[key] = cv2.FaceRecognizerSF.create(
+                "onnx", read_buffer(SFACE.path(models_dir)), np.empty(0, np.uint8)
+            )
         finally:
             cv2.utils.logging.setLogLevel(level)
     return _RECOGNIZERS[key]

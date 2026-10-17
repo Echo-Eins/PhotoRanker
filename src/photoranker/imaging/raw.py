@@ -19,6 +19,7 @@ LibRaw разбирают чужие байты в C++ — вызывать эт
 """
 
 import io
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -176,12 +177,37 @@ def _lens(exif: Any) -> str | None:
     return None
 
 
-def read_raw_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
-    import exiv2
+def narrow_path_ok(path: Path) -> bool:
+    """Можно ли отдать путь файловому API LibRaw и Exiv2. В Windows эти библиотеки открывают
+    файл по «узкому» пути в кодировке ANSI: кириллица, иероглифы и прочее вне её теряются
+    («D:\\Для проекта\\…» у пользователя «Татьяна»). Тогда файл читает Python, а библиотеки
+    получают байты."""
+    return sys.platform != "win32" or str(path).isascii()
+
+
+def open_rawpy(path: Path) -> Any:
     import rawpy
 
+    if narrow_path_ok(path):
+        return rawpy.imread(str(path))
+    with path.open("rb") as f:  # LibRaw читает файл целиком в память (open_buffer)
+        return rawpy.imread(f)
+
+
+def open_exiv2(path: Path) -> Any:
+    import exiv2
+
+    if narrow_path_ok(path):
+        return exiv2.ImageFactory.open(str(path))
+    # python-exiv2 держит ссылку на буфер, пока жив объект изображения
+    return exiv2.ImageFactory.open(path.read_bytes())
+
+
+def read_raw_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
+    import exiv2
+
     exiv2.LogMsg.setLevel(exiv2.LogMsg.Level.mute)  # предупреждения о странных IFD — не ошибки
-    image = exiv2.ImageFactory.open(str(path))
+    image = open_exiv2(path)
     image.readMetadata()
     exif = image.exifData()
     ifd0, sub = _tags(exif, _IFD0), _tags(exif, _SUB)
@@ -189,7 +215,7 @@ def read_raw_header(path: Path, *, mtime: float | None = None) -> ImageHeader:
         lens = _lens(exif)
         if lens is not None:
             sub[0xA434] = lens
-    with rawpy.imread(str(path)) as raw:
+    with open_rawpy(path) as raw:
         plan, _ = layout(raw)
         flip = int(raw.sizes.flip)
     orientation = ifd0.get(0x0112)
@@ -207,7 +233,7 @@ def load_raw(path: Path) -> np.ndarray:
     """Кадр RAW в ориентации сенсора, RGB uint8, размер — layout(raw).size."""
     import rawpy
 
-    with rawpy.imread(str(path)) as raw:
+    with open_rawpy(path) as raw:
         plan, thumb = layout(raw)
         if plan.source == "preview":
             if thumb.format == rawpy.ThumbFormat.JPEG:

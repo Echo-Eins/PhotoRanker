@@ -66,6 +66,7 @@ from photoranker.assets import FACE_ASSETS, FACE_LANDMARKER, YUNET, AssetError, 
 from photoranker.domain.geometry import Box, Point, Rescale, Size
 from photoranker.domain.subjects import FACE5, EyeObservation, Face, Faces, Keypoints
 from photoranker.imaging.decode import RGB8, resize_area
+from photoranker.imaging.opencv_io import read_buffer, read_tflite
 from photoranker.pipeline.models import default_models_dir
 from photoranker.pipeline.roles import FACES, Role
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
@@ -104,17 +105,19 @@ class FaceModels:
         cv2.utils.logging.setLogLevel(cv2.utils.logging.LOG_LEVEL_ERROR)
         try:
             self._yunet = cv2.FaceDetectorYN.create(
-                str(YUNET.path(models_dir)), "", (320, 320), 0.6, 0.3, 5000
+                "onnx",
+                read_buffer(YUNET.path(models_dir)),
+                np.empty(0, np.uint8),
+                (320, 320),
+                0.6,
+                0.3,
+                5000,
             )
             # Новый движок OpenCV 5 отдаёт у этих моделей только один выход из трёх.
-            self._mesh = cv2.dnn.readNetFromTFLite(
-                str(FACE_LANDMARKER.member(models_dir, "face_landmarks_detector.tflite")),
-                engine=cv2.dnn.ENGINE_CLASSIC,
+            self._mesh = read_tflite(
+                FACE_LANDMARKER.member(models_dir, "face_landmarks_detector.tflite")
             )
-            self._blend = cv2.dnn.readNetFromTFLite(
-                str(FACE_LANDMARKER.member(models_dir, "face_blendshapes.tflite")),
-                engine=cv2.dnn.ENGINE_CLASSIC,
-            )
+            self._blend = read_tflite(FACE_LANDMARKER.member(models_dir, "face_blendshapes.tflite"))
         finally:
             cv2.utils.logging.setLogLevel(level)
         outputs = set(self._mesh.getUnconnectedOutLayersNames())

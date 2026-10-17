@@ -126,6 +126,65 @@ EXPECTED = {
 
 
 @needs_raw
+@pytest.mark.parametrize("camera", ["Canon__Canon_EOS_R10", "Apple__iPhone_12_Pro"])
+def test_raw_in_a_non_ascii_folder_on_windows_is_read_from_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, camera: str
+) -> None:
+    """В Windows LibRaw и Exiv2 открывают файл по «узкому» пути (кодировка ANSI): папка
+    «D:\\Для проекта» у пользователя «Татьяна» не открывалась. Тогда файл читает Python, а
+    библиотеки получают байты — заголовок и кадр те же, что по пути."""
+    import shutil
+    from types import SimpleNamespace
+
+    import exiv2
+    import rawpy
+
+    from photoranker.imaging import raw
+
+    plain = next(RAW_DIR.glob(camera + "*"))
+    unicode = tmp_path / "Для проекта #1" / f"Татьяна 猫{plain.suffix}"
+    unicode.parent.mkdir()
+    shutil.copyfile(plain, unicode)
+    expected_header, expected_rgb = read_header(plain), load_raw_rgb(plain)
+
+    opened: list[str] = []
+    real_imread, real_factory = rawpy.imread, exiv2.ImageFactory
+
+    def imread(source: object) -> object:
+        assert not isinstance(source, str), "LibRaw не должен открывать путь"
+        opened.append("rawpy")
+        return real_imread(source)
+
+    class Factory:
+        @staticmethod
+        def open(source: object) -> object:
+            assert not isinstance(source, str), "Exiv2 не должен открывать путь"
+            opened.append("exiv2")
+            return real_factory.open(source)
+
+    monkeypatch.setattr(raw, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(rawpy, "imread", imread)
+    monkeypatch.setattr(exiv2, "ImageFactory", Factory)
+    header = read_header(unicode)
+    assert {"rawpy", "exiv2"} <= set(opened)
+    assert (header.stored_size, header.orientation) == (
+        expected_header.stored_size,
+        expected_header.orientation,
+    )
+    assert header.capture.captured_at == expected_header.capture.captured_at
+    assert np.array_equal(load_raw_rgb(unicode), expected_rgb)
+    # ASCII-путь в Windows и любой путь вне Windows — как прежде, по пути
+    assert raw.narrow_path_ok(Path("D:/photos/IMG_1.CR3"))
+    assert not raw.narrow_path_ok(unicode)
+
+
+def load_raw_rgb(path: Path) -> np.ndarray:
+    from photoranker.imaging.raw import load_raw
+
+    return load_raw(path)
+
+
+@needs_raw
 @pytest.mark.parametrize("camera", sorted(EXPECTED))
 def test_raw_header_and_decode_agree(camera: str) -> None:
     import rawpy
@@ -188,3 +247,26 @@ def test_heic_upload_and_original_rendition(tmp_path: Path) -> None:
         assert Image.open(io.BytesIO(original.content)).size == (512, 512)
         preview = client.get(f"/api/v1/photos/{h(data)}/preview", params={"max": 320})
         assert preview.status_code == 200
+
+
+def test_local_export_includes_raw_companion(tmp_path: Path) -> None:
+    from photoranker.pipeline.defaults import default_pipeline
+    from photoranker.web.library import Library, copy_selection
+    from tests.conftest import write_jpeg
+
+    root = tmp_path / "shoot"
+    jpg = write_jpeg(root / "IMG.JPG", real_rgb("astronaut"))
+    raw = root / "IMG.CR2"
+    raw.write_bytes(b"II*\x00" + os.urandom(4000))
+    db = tmp_path / "catalog.db"
+    with Catalog(db) as catalog:
+        shoot, _ = ingest_directory(catalog, root)
+    library = Library(db, default_pipeline())
+    try:
+        files = library.export_files(shoot, library.items(shoot))
+        report = copy_selection(files, root, tmp_path / "export")
+        assert report.copied == 2
+        assert (tmp_path / "export/IMG.JPG").read_bytes() == jpg.read_bytes()
+        assert (tmp_path / "export/IMG.CR2").read_bytes() == raw.read_bytes()
+    finally:
+        library.close()

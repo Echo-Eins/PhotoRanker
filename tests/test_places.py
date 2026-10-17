@@ -2,6 +2,7 @@
 формата, русские имена, ближайший населённый пункт и район; сгустки GPS 200 м, имена,
 стабильные id, правки пользователя."""
 
+import os
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -118,6 +119,30 @@ def test_gazetteer_names(gazetteer: geo.Gazetteer) -> None:
     assert geo.haversine_m(0, 0, 0, 1) == pytest.approx(111_195, rel=1e-3)
     lat, lon = geo.centroid([(10.0, 179.9), (10.0, -179.9)])  # через линию перемены дат
     assert lat == pytest.approx(10, abs=0.01) and abs(lon) == pytest.approx(180, abs=0.01)
+
+
+@pytest.mark.parametrize("folder", ["Program Files", "Фото #1", "Фото %20 test"])
+def test_gazetteer_installation_path(tmp_path: Path, gazetteer: geo.Gazetteer, folder: str) -> None:
+    installed = tmp_path / folder / "runtime" / "geo"
+    installed.mkdir(parents=True)
+    db = installed / "places.sqlite"
+    original = gazetteer.db.read_bytes()
+    db.write_bytes(original)
+    paths = [db]
+    if os.name == "nt":
+        paths.append(Path("\\\\?\\" + str(db.resolve())))
+    for path in paths:
+        assert geo.Gazetteer(path).name(55.7988, 49.1052).city == "Казань"
+    assert db.read_bytes() == original
+    assert list(installed.iterdir()) == [db]  # ни журнала, ни ложной базы из части URI
+
+
+def test_gazetteer_error_identifies_file_without_creating_it(tmp_path: Path) -> None:
+    db = tmp_path / "missing.sqlite"
+    with pytest.raises(RuntimeError, match="справочник мест") as error:
+        geo.Gazetteer(db)
+    assert str(db) in str(error.value) and "unable to open database file" in str(error.value)
+    assert not db.exists()
 
 
 def test_places_cluster_name_and_keep_ids(tmp_path: Path, gazetteer: geo.Gazetteer) -> None:

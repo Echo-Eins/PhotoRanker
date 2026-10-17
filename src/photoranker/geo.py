@@ -16,6 +16,7 @@ import sqlite3
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
@@ -115,17 +116,21 @@ class Gazetteer:
 
     def __init__(self, db: Path) -> None:
         self.db = db
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
-            rows = conn.execute(
-                "SELECT p.lat, p.lon, coalesce(p.ru, p.name), p.code, p.country,"
-                " coalesce(a.ru, a.name), coalesce(c.ru, c.name), p.population"
-                " FROM places AS p LEFT JOIN admin1 AS a ON a.code = p.country || '.' || p.admin1"
-                " LEFT JOIN countries AS c ON c.code = p.country"
-            ).fetchall()
-            meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
-        finally:
-            conn.close()
+            # Windows может передать путь с префиксом \\?\; # и % в имени тоже
+            # нельзя подставлять в URI без экранирования. resolve снимает префикс,
+            # as_uri кодирует имя, сохраняя настоящее read-only открытие.
+            with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+                rows = conn.execute(
+                    "SELECT p.lat, p.lon, coalesce(p.ru, p.name), p.code, p.country,"
+                    " coalesce(a.ru, a.name), coalesce(c.ru, c.name), p.population"
+                    " FROM places AS p LEFT JOIN admin1 AS a"
+                    " ON a.code = p.country || '.' || p.admin1"
+                    " LEFT JOIN countries AS c ON c.code = p.country"
+                ).fetchall()
+                meta = dict(conn.execute("SELECT key, value FROM meta").fetchall())
+        except (sqlite3.Error, OSError) as exc:
+            raise RuntimeError(f"Не удалось прочитать справочник мест «{db}»: {exc}") from exc
         self.version = f"{meta.get('source_date', '?')}/{meta.get('built_at', '?')}"
         self._rows = rows
         self._coords = np.radians(np.array([(r[0], r[1]) for r in rows], dtype=np.float64))

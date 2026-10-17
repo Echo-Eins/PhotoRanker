@@ -11,6 +11,7 @@ from PIL import Image, ImageCms
 
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import Orientation
+from photoranker.imaging.opencv_io import read_image
 from photoranker.imaging.sniff import RAW_KINDS, Kind, kind_of
 
 _SRGB = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
@@ -72,9 +73,7 @@ def load_rgb(path: Path, orientation: Orientation, *, to_srgb: bool = True) -> R
     pillow_only = kind in (Kind.HEIF, Kind.AVIF)  # OpenCV их не читает
     if pillow_only or needs_color_management or mode == "CMYK" or mode.startswith("I"):
         return apply_orientation(_load_with_pillow(path, to_srgb=to_srgb), orientation)
-    rgb = cv2.imread(str(path), cv2.IMREAD_COLOR_RGB | cv2.IMREAD_IGNORE_ORIENTATION)
-    if rgb is None:
-        raise OSError(f"{path}: не удалось декодировать изображение")
+    rgb = read_image(path, cv2.IMREAD_COLOR_RGB | cv2.IMREAD_IGNORE_ORIENTATION)
     return apply_orientation(np.asarray(rgb, dtype=np.uint8), orientation)
 
 
@@ -162,9 +161,7 @@ def load_working(path: Path, orientation: Orientation, stored: Size, max_side: i
         if stored.long_side / k >= target.long_side:
             factor = k
             break
-    bgr = cv2.imread(str(path), _REDUCED_FLAGS[factor] | cv2.IMREAD_IGNORE_ORIENTATION)
-    if bgr is None:
-        raise OSError(f"{path}: не удалось декодировать изображение")
+    bgr = read_image(path, _REDUCED_FLAGS[factor] | cv2.IMREAD_IGNORE_ORIENTATION)
     rgb = np.asarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB, dst=bgr), dtype=np.uint8)
     return resize_area(apply_orientation(rgb, orientation), target)
 

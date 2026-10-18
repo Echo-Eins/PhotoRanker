@@ -137,15 +137,40 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .warn { color: var(--warn); }
 
 /* ---- задачи ---- */
+/* одна строка заголовка и одна — хода; ничего не переносится и не вылезает из шапки */
+.jobs { min-width: 0; flex: 0 1 auto; }
 .job {
-  display: flex; align-items: center; gap: 8px;
-  padding: 4px 6px 4px 10px;
+  display: flex; align-items: center; gap: 4px;
+  padding: 3px 4px 3px 0;
   background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: 999px;
-  max-width: 420px;
+  border-radius: 8px;
+  flex: 0 1 280px; min-width: 150px; max-width: 280px;
 }
-.job .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.job-open {
+  flex: 1; min-width: 0; display: grid; gap: 5px; padding: 3px 6px 3px 10px;
+  background: none; border: 0; border-radius: 6px; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.job-open:hover .job-title { color: var(--text); }
+.job-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #d9dee6; }
+.job-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.job-line .progress { flex: 1; width: auto; min-width: 32px; height: 3px; }
+.job-status { flex: none; max-width: 65%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.job-stop { flex: none; width: 28px; height: 28px; }
+.job-more { flex: none; font-size: 12px; padding: 4px 9px; }
+.jobs-pop {
+  position: fixed; z-index: 40; top: calc(var(--appbar, 64px) + 6px); right: 16px;
+  width: min(440px, calc(100vw - 32px)); max-height: min(70vh, 640px); overflow: auto;
+  display: grid; gap: 10px; padding: 14px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 18px 60px rgba(0, 0, 0, .55);
+}
+.jobs-pop-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13px; }
+.jobs-pop-head a { color: var(--muted); font-size: 12px; }
+.jobs-pop-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; align-items: center; padding: 10px 12px; border-radius: 8px; background: var(--surface-2); }
+.jobs-pop-title { grid-column: 1; font-size: 13px; overflow-wrap: anywhere; }
+.jobs-pop-detail { grid-column: 1; color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.jobs-pop-item .job-line { grid-column: 1; }
+.jobs-pop-item .job-stop { grid-column: 2; grid-row: 1 / span 3; }
 .progress { width: 120px; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; flex: none; }
 .progress > i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .3s; }
 .progress.indeterminate > i { width: 30%; animation: slide 1.2s ease-in-out infinite; }
@@ -371,13 +396,16 @@ table.targets td.num, table.targets th.num { text-align: right; }
 .toast {
   background: var(--surface-2); border: 1px solid var(--border); border-left: 4px solid var(--accent);
   border-radius: 8px; padding: 10px 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4);
-  display: flex; gap: 10px; align-items: flex-start;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 10px; align-items: start;
 }
 .toast.error { border-left-color: var(--reject); }
 .toast.warn { border-left-color: var(--warn); }
 .toast.ok { border-left-color: var(--pick); }
-.toast .text { flex: 1; white-space: pre-wrap; }
-.toast button { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 16px; line-height: 1; }
+.toast .text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; user-select: text; }
+.toast .toast-close { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 16px; line-height: 1; }
+.toast .toast-close:hover { color: var(--text); }
+.toast .toast-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+.toast .toast-actions .btn { font-size: 12px; padding: 3px 10px; }
 
 .dialog {
   border: 1px solid var(--border); border-radius: 12px; padding: 0;

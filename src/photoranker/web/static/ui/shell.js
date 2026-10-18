@@ -1,6 +1,6 @@
 // Общее для экранов: настройки, уведомления, диалоги, фоновые задачи, справка, переходы.
 import { api } from './api.js';
-import { analysisNotice } from './job-status.js';
+import { analysisNotice, jobProgress } from './job-status.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -24,27 +24,89 @@ export const prefs = (() => {
 })();
 
 // ---- уведомления ----
-export function toast(text, kind = 'info', ms = 5000) {
-  const el = document.createElement('div');
-  el.className = `toast ${kind}`;
-  el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
-  const span = document.createElement('div');
-  span.className = 'text';
-  span.textContent = text;
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.textContent = '×';
-  close.setAttribute('aria-label', 'Закрыть');
-  close.onclick = () => el.remove();
-  el.append(span, close);
-  $('#toasts').append(el);
-  if (ms) setTimeout(() => el.remove(), ms);
+// Ошибка висит, пока её не закроют крестиком: её надо успеть прочитать и переписать в отчёт.
+// Остальное уходит само через ms (0 — тоже висит). Такое же уведомление, уже на экране, не
+// повторяется — оно встаёт последним и отсчитывает время заново. Больше TOASTS_MAX — первыми
+// уходят старые не-ошибки.
+const TOASTS_MAX = 6;
+
+export function toast(text, kind = 'info', ms = 5000, { actions = [] } = {}) {
+  const box = $('#toasts');
+  const same = [...box.children].find((t) => t.dataset.kind === kind && t.querySelector('.text')?.textContent === text);
+  const el = same ?? document.createElement('div');
+  clearTimeout(el.closeTimer);
+  if (!same) {
+    el.className = `toast ${kind}`;
+    el.dataset.kind = kind;
+    el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    const span = document.createElement('div');
+    span.className = 'text';
+    span.textContent = text;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'toast-close';
+    close.textContent = '×';
+    close.title = 'Закрыть';
+    close.setAttribute('aria-label', 'Закрыть');
+    close.onclick = () => el.remove();
+    el.append(span, close);
+    for (const a of actions) addToastAction(el, a);
+    if (kind === 'error') addCopyAction(el);
+  }
+  box.append(el);
+  const toasts = [...box.children];
+  for (const old of toasts.filter((t) => t.dataset.kind !== 'error').slice(0, Math.max(0, toasts.length - TOASTS_MAX))) old.remove();
+  if (ms && kind !== 'error') el.closeTimer = setTimeout(() => el.remove(), ms);
   return el;
+}
+
+/** Кнопка под текстом уведомления; keep — уведомление после нажатия остаётся; run может
+ *  вернуть новую подпись кнопки (итог действия). */
+function addToastAction(el, { label, run, keep = false }) {
+  let row = el.querySelector('.toast-actions');
+  if (!row) el.append(row = Object.assign(document.createElement('div'), { className: 'toast-actions' }));
+  const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: label });
+  b.onclick = async () => {
+    if (!keep) el.remove();
+    const result = await run();
+    if (typeof result === 'string') b.textContent = result;
+  };
+  row.append(b);
+  return b;
+}
+
+/** Текст ошибки — в отчёт тестировщика: скопировать одним нажатием. */
+function addCopyAction(el) {
+  if (el.querySelector('[data-copy]')) return;
+  const text = el.querySelector('.text');
+  const b = addToastAction(el, {
+    label: 'Скопировать текст',
+    keep: true,
+    run: async () => ((await copyText(text.textContent, text)) ? 'Скопировано' : 'Текст выделен — Ctrl+C'),
+  });
+  b.dataset.copy = '';
+}
+
+/** Текст — в буфер обмена; true — получилось. Нет доступа к буферу — текст в node
+ *  выделяется, чтобы скопировать его клавишами. */
+async function copyText(text, node = null) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    if (node) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }
+    return false;
+  }
 }
 
 export function reportError(e) {
   console.warn(e);
-  toast(e?.message ?? String(e), 'error', 9000);
+  toast(e?.message ?? String(e), 'error');
 }
 
 // ---- диалоги ----
@@ -93,31 +155,100 @@ export const jobs = (() => {
   let timer = null;
   let current = [];
 
+  // Полоска сверху: до двух заданий, у каждого — заголовок и строка хода («этап 1 из 2 · 31 %»).
+  // Всё остальное (перечень моделей этапа, кадры, остальные задания) — в подсказке и в списке
+  // по нажатию: в шапке оно не помещается и раньше налезало на соседей.
+  let popover = null;
+  const activeJobs = () => current.filter((j) => j.state === 'running' || j.state === 'queued');
+
+  function stopButton(j) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'icon-btn job-stop';
+    b.title = j.cancel_requested ? 'Останавливается…' : `Остановить: ${j.title}`;
+    b.setAttribute('aria-label', b.title);
+    b.textContent = '■';
+    b.disabled = j.cancel_requested;
+    b.onclick = () => api.cancelJob(j.id).then(poll).catch(reportError);
+    return b;
+  }
+
+  function progressLine(j, p) {
+    const bar = j.state === 'running' && p.pct === null ? 'indeterminate' : '';
+    return `<span class="job-line"><span class="progress ${bar}"><i style="width:${p.pct ?? 0}%"></i></span><span class="job-status">${escapeHtml(p.short)}</span></span>`;
+  }
+
   function render() {
     const box = $('#jobs');
-    const active = current.filter((j) => j.state === 'running' || j.state === 'queued');
+    const active = activeJobs();
     box.replaceChildren();
     for (const j of active.slice(0, 2)) {
+      const p = jobProgress(j);
       const el = document.createElement('div');
       el.className = 'job';
-      const pct = j.total ? Math.round((100 * j.done) / j.total) : null;
-      el.innerHTML = `
-        <span class="title" title="${escapeHtml(j.title)}">${escapeHtml(j.title)}</span>
-        <span class="progress ${pct === null ? 'indeterminate' : ''}"><i style="width:${pct ?? 0}%"></i></span>
-        <span class="muted">${j.state === 'queued' ? 'в очереди' : pct === null ? escapeHtml(j.message || '…') : `${pct}%`}</span>`;
-      if (j.cancellable) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'icon-btn';
-        b.title = j.cancel_requested ? 'Останавливается…' : 'Остановить';
-        b.textContent = '■';
-        b.disabled = j.cancel_requested;
-        b.onclick = () => api.cancelJob(j.id).then(poll).catch(reportError);
-        el.append(b);
-      }
+      el.dataset.state = j.state;
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'job-open';
+      open.title = `${j.title}\n${p.detail}`;
+      open.setAttribute('aria-haspopup', 'dialog');
+      open.setAttribute('aria-expanded', String(Boolean(popover)));
+      open.innerHTML = `<span class="job-title">${escapeHtml(j.title)}</span>${progressLine(j, p)}`;
+      open.onclick = togglePopover;
+      el.append(open);
+      if (j.cancellable) el.append(stopButton(j));
       box.append(el);
     }
-    if (active.length > 2) box.append(Object.assign(document.createElement('span'), { className: 'muted', textContent: `+${active.length - 2}` }));
+    if (active.length > 2) {
+      const more = Object.assign(document.createElement('button'), { type: 'button', className: 'btn job-more', textContent: `+${active.length - 2}` });
+      more.title = 'Все задания';
+      more.setAttribute('aria-haspopup', 'dialog');
+      more.onclick = togglePopover;
+      box.append(more);
+    }
+    if (!active.length) closePopover();
+    else if (popover) fillPopover(active);
+  }
+
+  function fillPopover(active) {
+    popover.innerHTML = `<div class="jobs-pop-head"><b>Задания</b><a href="#/server">история и ошибки — «Сервер»</a></div>`;
+    for (const j of active) {
+      const p = jobProgress(j);
+      const item = Object.assign(document.createElement('div'), { className: 'jobs-pop-item' });
+      item.innerHTML = `<div class="jobs-pop-title">${escapeHtml(j.title)}</div><div class="jobs-pop-detail">${escapeHtml(p.detail)}</div>${progressLine(j, p)}`;
+      if (j.cancellable) item.append(stopButton(j));
+      popover.append(item);
+    }
+  }
+
+  function onOutside(e) {
+    if (!popover?.contains(e.target) && !$('#jobs').contains(e.target)) closePopover();
+  }
+  function onKey(e) {
+    if (e.key === 'Escape' && popover) { e.stopPropagation(); closePopover(); }
+  }
+  function openPopover() {
+    popover = Object.assign(document.createElement('div'), { className: 'jobs-pop', id: 'jobs-pop' });
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'Задания');
+    document.body.append(popover);
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('hashchange', closePopover);
+    render();
+  }
+  function closePopover() {
+    if (!popover) return;
+    popover.remove();
+    popover = null;
+    document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('hashchange', closePopover);
+    for (const b of document.querySelectorAll('#jobs [aria-expanded]')) b.setAttribute('aria-expanded', 'false');
+  }
+  function togglePopover() {
+    if (popover) closePopover();
+    else openPopover();
   }
 
   let polling = null;
@@ -210,11 +341,13 @@ const analysisToasts = new Map();
 function updateAnalysisToast(entry) {
   const notice = analysisNotice(entry.job, jobs.list());
   entry.el.className = `toast ${notice.kind}`;
+  entry.el.dataset.kind = notice.kind;
   entry.el.setAttribute('role', notice.kind === 'error' ? 'alert' : 'status');
   entry.el.querySelector('.text').textContent = notice.text;
   if (!notice.pending) {
     analysisToasts.delete(entry.job.id);
-    setTimeout(() => entry.el.remove(), notice.kind === 'error' ? 15000 : 9000);
+    if (notice.kind === 'error') addCopyAction(entry.el);
+    else entry.el.closeTimer = setTimeout(() => entry.el.remove(), 9000);
   }
 }
 jobs.onUpdate(() => {
@@ -225,7 +358,7 @@ jobs.onUpdate(() => {
 });
 
 jobs.onFinished((j) => {
-  if (j.state === 'failed') return toast(`${j.title}: ошибка\n${j.error ?? ''}`, 'error', 12000);
+  if (j.state === 'failed') return toast(`${j.title}: ошибка\n${j.error ?? ''}`, 'error');
   if (j.state === 'cancelled') return toast(`${j.title}: остановлено${j.kind === 'analyze' ? ', посчитанное сохранено' : ''}`, 'warn');
   const r = j.result ?? {};
   if (j.kind === 'analyze') {

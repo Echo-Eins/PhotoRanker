@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analysisNotice } from '../../src/photoranker/web/static/ui/job-status.js';
+import { analysisNotice, jobProgress } from '../../src/photoranker/web/static/ui/job-status.js';
 
 const analysis = { id: 10, kind: 'analyze', state: 'done', title: 'Анализ «Съёмка»',
   result: { computed: 12, cached: 3, failed: 0, warnings: [], followup_job_id: 11 } };
@@ -43,4 +43,20 @@ test('старый сервер, чужие задания и цикл связ�
   assert.equal(analysisNotice(analysis, [{ ...groups, state: 'done' }]).kind, 'info');
   assert.equal(analysisNotice(analysis, [{ ...groups, id: 99, state: 'done' }]).kind, 'info');
   assert.equal(analysisNotice(analysis, [{ ...groups, state: 'done', result: { followup_job_id: 11 } }]).kind, 'warn');
+});
+
+test('строка задания короткая: этап и проценты, перечень моделей — только в подробностях', () => {
+  const analyze = { title: 'анализ «Фото для проекта»', state: 'running', done: 31, total: 100,
+    message: 'этап 1 из 2: карта резкости, лица, глаза, люди и объекты, позы, сходство кадров, смысл кадров' };
+  const p = jobProgress(analyze);
+  assert.equal(p.short, 'этап 1 из 2 · 31 %');
+  assert.equal(p.pct, 31);
+  assert.match(p.detail, /карта резкости, лица, глаза/);
+  assert.match(p.detail, /31 из 100/);
+  // без числа кадров — этап без процентов; повтор заголовка («анализ») не нужен
+  assert.equal(jobProgress({ ...analyze, total: 0, done: 0 }).short, 'этап 1 из 2');
+  assert.equal(jobProgress({ ...analyze, message: 'анализ' }).short, '31 %');
+  assert.equal(jobProgress({ ...analyze, message: '', total: 0 }).short, 'выполняется');
+  const queued = jobProgress({ title: 'Атлас: раскладка и миниатюры', state: 'queued', done: 0, total: 0, message: '' });
+  assert.deepEqual([queued.short, queued.pct], ['в очереди', null]);
 });

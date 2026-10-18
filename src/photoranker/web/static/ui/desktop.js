@@ -41,7 +41,7 @@ export function installDesktop() {
     }
   });
   listen('import-done', (r) => {
-    if (r.error) toast(`Загрузка остановилась: ${r.error}`, 'error', 12000);
+    if (r.error) toast(`Загрузка остановилась: ${r.error}`, 'error');
     else if (r.report) {
       const errs = r.report.errors?.length ?? 0;
       toast(`Загружено: кадров ${r.report.frames}, ${MB(r.report.uploaded_bytes)}${errs ? `, не принято файлов: ${errs}` : ''}`, errs ? 'warn' : 'ok', 9000);

@@ -26,3 +26,19 @@ export function analysisNotice(job, jobs) {
   if (id) return finish('warn', false, 'Не удалось определить состояние обработки. Проверьте задания в разделе «Сервер».');
   return finish(warnings ? 'warn' : 'ok', false, warnings ? 'Группы и Атлас готовы; в расчёте кадров есть предупреждения.' : 'Обработка завершена: кадры, группы и Атлас готовы.');
 }
+
+// Ход задания для полоски сверху: short — одна строка («этап 1 из 2 · 31 %»), detail — всё,
+// что известно (сообщение сервера целиком, кадры), для подсказки и списка заданий.
+export function jobProgress(job) {
+  const pct = job.total ? Math.round((100 * job.done) / job.total) : null;
+  const message = String(job.message ?? '').trim();
+  if (job.state === 'queued') {
+    return { pct: null, short: 'в очереди', detail: message || 'начнётся, когда закончатся задания перед ним' };
+  }
+  // «этап 1 из 2: карта резкости, лица…» — в строку только «этап 1 из 2»
+  let stage = message.split(': ')[0];
+  if (stage && String(job.title ?? '').toLowerCase().startsWith(stage.toLowerCase())) stage = '';
+  const short = [stage, pct === null ? null : `${pct} %`].filter(Boolean).join(' · ') || 'выполняется';
+  const counts = job.total ? `${job.done} из ${job.total}` : null;
+  return { pct, short, detail: [message, counts].filter(Boolean).join('\n') || 'выполняется' };
+}

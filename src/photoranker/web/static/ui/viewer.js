@@ -20,6 +20,9 @@ const LAYERS = [
   ['heat', 'Карта резкости', 'H'],
 ];
 const dpr = () => window.devicePixelRatio || 1;
+const ZOOM_OUT = 0.25; // отдалить можно до четверти «вписать»: кадр целиком и поля вокруг
+const NO_INSETS = Object.freeze({ top: 0, right: 0, bottom: 0, left: 0 });
+const DOCK_GAP = 12; // между вписанным кадром и панелью снизу, px
 
 // ---- сцена: снимок с масштабом и слоями ----
 
@@ -38,6 +41,8 @@ export class Stage {
     this.loading = Object.assign(document.createElement('button'), { type: 'button', className: 'loading', textContent: 'загрузка оригинала…', hidden: true });
     this.el.append(this.canvas, this.badge, this.loading);
     this.photo = null;
+    this.insets = NO_INSETS;
+    this.viewListeners = new Set();
     this.lo.onload = () => {
       this.previewCanvas?.remove(); this.previewCanvas = null;
       performance.mark('photo:preview-ready');
@@ -80,13 +85,41 @@ export class Stage {
     return { w: this.photo.w, h: this.photo.h, W: this.el.clientWidth, H: this.el.clientHeight };
   }
 
-  get fitS() {
+  /** Часть сцены, не закрытая плавающими панелями: «вписать» и края кадра — по ней. */
+  get inner() {
+    const { W, H } = this.dims;
+    const i = this.insets;
+    return { x: i.left, y: i.top, W: Math.max(1, W - i.left - i.right), H: Math.max(1, H - i.top - i.bottom) };
+  }
+
+  /** Вид «вписать»: кадр целиком в свободной части сцены. */
+  get fitTarget() {
     const d = this.dims;
-    return fitView(d.w, d.h, d.W, d.H).s;
+    const a = this.inner;
+    const v = fitView(d.w, d.h, a.W, a.H);
+    return { s: v.s, x: v.x + a.x, y: v.y + a.y };
+  }
+
+  get fitS() { return this.fitTarget.s; }
+
+  /** Поля сцены под плавающими панелями (px); вписанный кадр на них не заходит. */
+  setInsets(insets) {
+    const next = { ...NO_INSETS, ...insets };
+    if (['top', 'right', 'bottom', 'left'].every((k) => Math.abs(next[k] - this.insets[k]) < 0.5)) return;
+    this.insets = next;
+    if (!this.photo || !this.view) return;
+    if (this.fitted) this.fit();
+    else this.setView(this.view);
+  }
+
+  /** Подписка на каждое изменение вида (масштаб, сдвиг, размер сцены); возвращает отписку. */
+  onViewChange(fn) {
+    this.viewListeners.add(fn);
+    return () => this.viewListeners.delete(fn);
   }
 
   get s100() { return 1 / dpr(); }
-  /** Приближен ли кадр. Вписанность хранится явно: после изменения размера сцены (панели
+  /** Приближен или отдалён ли кадр (не «вписать»). Вписанность хранится явно: после изменения размера сцены (панели
    *  сравнения появляются по одной) масштаб «вписать» другой, и по масштабу её не понять. */
   get zoomed() { return Boolean(this.view) && !this.fitted; }
 
@@ -122,8 +155,7 @@ export class Stage {
   }
 
   fit() {
-    const d = this.dims;
-    this.setView(fitView(d.w, d.h, d.W, d.H), false, true);
+    this.setView(this.fitTarget, false, true);
   }
 
   onResize() {
@@ -137,17 +169,25 @@ export class Stage {
     const d = this.dims;
     const before = this.view;
     const fitS = this.fitS;
-    this.view = clampView({ s: Math.min(Math.max(v.s, Math.min(fitS, this.s100)), Math.max(fitS, this.s100 * 8)), x: v.x, y: v.y }, d.w, d.h, d.W, d.H);
+    const a = this.inner;
+    const scale = Math.min(Math.max(v.s, Math.min(fitS, this.s100) * ZOOM_OUT), Math.max(fitS, this.s100 * 8));
+    // края кадра — по свободной части сцены: вписанный кадр не уходит под панель снизу
+    const c = clampView({ s: scale, x: v.x - a.x, y: v.y - a.y }, d.w, d.h, a.W, a.H);
+    this.view = { s: c.s, x: c.x + a.x, y: c.y + a.y };
     this.fitted = fitted || Math.abs(this.view.s - fitS) <= fitS * 0.001;
     const { s, x, y } = this.view;
     Object.assign(this.canvas.style, { left: `${x}px`, top: `${y}px`, width: `${d.w * s}px`, height: `${d.h * s}px` });
     this.svg.style.fontSize = `${12 / s}px`;
-    this.el.classList.toggle('zoomed', this.zoomed);
+    this.el.classList.toggle('zoomed', this.zoomed && s > fitS);
+    this.el.classList.toggle('zoomed-out', this.zoomed && s < fitS);
     this.badge.textContent = `${Math.round(s * dpr() * 100)} %${this.hiWanted && !this.hi.classList.contains('ready') ? ' · превью' : ''}`;
     if (!this.hiWanted && Math.max(d.w, d.h) * s * dpr() > this.loRes * 1.05) {
       this.loadOriginal();
     }
     if (user && before && this.onUserView) this.onUserView(before, this.view);
+    for (const fn of this.viewListeners) {
+      try { fn(this.view); } catch (e) { console.warn(e); }
+    }
   }
 
   loadOriginal() {
@@ -163,14 +203,15 @@ export class Stage {
 
   /** 100 % вокруг точки сцены или обратно к «вписать». */
   toggleZoom(px, py, user = true) {
-    if (this.zoomed) this.setView(fitView(this.dims.w, this.dims.h, this.dims.W, this.dims.H), user, true);
+    if (this.zoomed) this.setView(this.fitTarget, user, true);
     else this.setView(zoomAround(this.view, this.s100, px, py), user);
   }
 
-  /** 100 % с точкой кадра в центре. */
+  /** 100 % с точкой кадра в центре свободной части сцены. */
   zoomToPoint(ix, iy, user = true) {
-    const d = this.dims;
-    this.setView(centerOn(ix, iy, this.s100, d.W, d.H), user);
+    const a = this.inner;
+    const v = centerOn(ix, iy, this.s100, a.W, a.H);
+    this.setView({ s: v.s, x: v.x + a.x, y: v.y + a.y }, user);
   }
 
   bindPointer() {
@@ -214,7 +255,12 @@ export class Stage {
       if (this.onWheel?.(e)) return; // колесо с Alt — размер области исправления
       const r = this.el.getBoundingClientRect();
       const k = Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0015));
-      this.setView(zoomAround(this.view, this.view.s * k, e.clientX - r.left, e.clientY - r.top), true);
+      const fitS = this.fitS;
+      let s = this.view.s * k;
+      // «вписать» — с остановкой: колесо, проходящее через него, сначала встаёт на него
+      if ((this.view.s > fitS * 1.001 && s < fitS) || (this.view.s < fitS * 0.999 && s > fitS)) s = fitS;
+      if (s === fitS) return this.setView(this.fitTarget, true, true);
+      this.setView(zoomAround(this.view, s, e.clientX - r.left, e.clientY - r.top), true);
     }, { passive: false });
   }
 }
@@ -541,6 +587,15 @@ export class LoupeView {
       else if (action) this.decide({ type: 'flag', flag: this.st.byPath.get(this.path).flag === action ? 'none' : action }, false).catch(reportError);
     };
     stageEl.append(this.dock);
+    // «вписать» — над панелью снизу: она не закрывает край кадра
+    const dockInset = () => {
+      const sr = stageEl.getBoundingClientRect();
+      const dr = this.dock.getBoundingClientRect();
+      this.stage.setInsets({ bottom: dr.height ? Math.max(0, sr.bottom - dr.top + DOCK_GAP) : 0 });
+    };
+    this.dockObserver = new ResizeObserver(dockInset);
+    this.dockObserver.observe(this.dock);
+    dockInset();
     this.restore = new RestoreTool(this);
     this.stage.onClick = (ix, iy) => this.restore.onStageClick(ix, iy);
     this.stage.onWheel = (e) => this.restore.onStageWheel(e);
@@ -564,6 +619,7 @@ export class LoupeView {
     window.removeEventListener('keyup', this.keyup);
     this.restore.destroy();
     this.removeResizer();
+    this.dockObserver.disconnect();
     this.stage.destroy();
   }
 

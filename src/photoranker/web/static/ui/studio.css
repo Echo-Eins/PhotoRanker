@@ -126,9 +126,8 @@ input[type=range] { accent-color: var(--accent); }
 .toast { border-radius: 12px; box-shadow: var(--shadow); padding: 14px 16px; background: #252b34; animation: toast-in 220ms var(--ease); max-width: 100%; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 .toasts { bottom: 24px; right: 24px; max-width: min(440px,calc(100vw - 32px)); }
-.job { background: var(--surface); border-radius: 8px; border-color: var(--border); font-size: 11px; max-width: 310px; }
-.job .progress { width: 70px; height: 3px; }
-.job .title { max-width: 125px; }
+.job { background: var(--surface); border-color: var(--border); }
+.appbar:has(.jobs:not(:empty)) .workspace-label { display: none; } /* место — заданиям */
 [data-density=compact] { --appbar: 52px; font-size: 12px; }
 [data-density=compact] .toolbar { padding-block: 7px; }
 [data-density=compact] .btn { min-height: 30px; padding-block: 6px; }
@@ -144,7 +143,7 @@ input[type=range] { accent-color: var(--accent); }
   .rail-expanded .rail-label, .rail-expanded .rail-wordmark { visibility: hidden; }
   #rail-toggle { display: none; } .rail-main { margin-top: 12px; }
   .appbar { padding-inline: 13px; gap: 8px; } .crumbs { font-size: 12px; gap: 3px; } .crumbs .sep { margin: 0 2px; }
-  .crumbs a { max-width: 140px; overflow: hidden; text-overflow: ellipsis; } .jobs .title { max-width: 85px; } .job .progress { display: none; }
+  .crumbs a { max-width: 140px; overflow: hidden; text-overflow: ellipsis; } .job { min-width: 120px; flex-basis: 200px; }
   .toolbar { padding: 10px 13px; gap: 8px; } .toolbar .env { display: none; }
   .library-scroll { padding: 26px 18px; } .library-intro { display: block; margin-bottom: 22px; }
   .library-intro h1 { font-size: 29px; } .library-summary { margin-top: 24px; gap: 28px; }
@@ -160,7 +159,7 @@ input[type=range] { accent-color: var(--accent); }
   .library-scroll { padding: 22px 12px; } .library-summary { gap: 20px; }
   .library-resume { align-items: flex-start; flex-wrap: wrap; } .library-resume .btn { width: 100%; }
   .library-controls .seg { width: 100%; } .library-controls .sort-select { width: 100%; max-width: none; }
-  #jobs .job { max-width: 115px; padding: 4px 6px; } #jobs .job .title { display: none; }
+  #jobs .job { min-width: 96px; flex-basis: 130px; } #jobs .job-title { display: none; }
   .workspace-label { display: none; }
 }
 @media(prefers-reduced-motion:reduce) { :root { --fast: 0ms; --move: 0ms; } body:not([data-motion=full]) *, body:not([data-motion=full]) *::before, body:not([data-motion=full]) *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; } }

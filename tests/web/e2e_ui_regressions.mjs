@@ -17,6 +17,9 @@ const send = (method, params = {}, sessionId) => new Promise((resolve, reject) =
 });
 const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
 const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+// окно — не меньше страницы: колесо за краем настоящего окна браузер без окна теряет
+const { windowId } = await send('Browser.getWindowForTarget', { targetId });
+await send('Browser.setWindowBounds', { windowId, bounds: { width: 1440, height: 1000 } });
 const page = (m, p) => send(m, p, sessionId);
 const ev = async (expression) => {
   const r = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -156,8 +159,82 @@ try {
   assert.equal(await ev("document.querySelectorAll('.toast.ok').length"), 0);
   await ev("testJobs.find(j=>j.id===9005).state='done'; jobUI.poll()");
   assert.match(await ev("document.querySelector('.toast.ok').textContent"), /кадры, группы и Атлас готовы/);
+
+  // Задания в шапке: длинный перечень этапа не переносится и не вылезает из шапки — строка хода
+  // короткая, всё остальное — в подсказке и в списке по нажатию.
+  await ev(`(() => {
+    window.testJobs = [
+      {id:9101, kind:'analyze', title:'анализ «Фото для проекта с очень длинным названием съёмки»', state:'running', done:31, total:100, cancellable:true,
+       message:'этап 1 из 2: карта резкости, лица, глаза, люди и объекты, позы, сходство кадров, смысл кадров'},
+      {id:9102, kind:'atlas', title:'Атлас: раскладка и миниатюры', state:'queued', done:0, total:0, message:''},
+      {id:9103, kind:'groups', title:'пересчёт групп', state:'queued', done:0, total:0, message:''}];
+    return jobUI.poll();
+  })()`);
+  const chips = await ev(`(() => {
+    const bar = document.querySelector('.appbar').getBoundingClientRect();
+    return [...document.querySelectorAll('#jobs .job')].map((j) => {
+      const r = j.getBoundingClientRect(); const t = j.querySelector('.job-title'); const st = j.querySelector('.job-status');
+      return { inside: r.top >= bar.top && r.bottom <= bar.bottom && r.right <= bar.right, status: st.textContent,
+        oneLine: t.getClientRects().length === 1 && st.getClientRects().length === 1 && st.scrollHeight <= st.clientHeight + 1,
+        titleWidth: Math.round(t.getBoundingClientRect().width), tip: j.querySelector('.job-open').title };
+    });
+  })()`);
+  assert.equal(chips.length, 2);
+  assert.deepEqual(chips.map((c) => [c.inside, c.oneLine, c.status]), [[true, true, 'этап 1 из 2 · 31 %'], [true, true, 'в очереди']]);
+  assert.ok(chips.every((c) => c.titleWidth >= 150), JSON.stringify(chips));
+  assert.match(chips[0].tip, /карта резкости, лица, глаза, люди и объекты, позы, сходство кадров, смысл кадров/);
+  assert.equal(await ev("document.querySelector('#jobs .job-more')?.textContent"), '+1');
+  await ev("document.querySelector('#jobs .job-open').click()");
+  assert.equal(await ev("document.querySelectorAll('.jobs-pop .jobs-pop-item').length"), 3);
+  assert.match(await ev("document.querySelector('.jobs-pop').textContent"), /сходство кадров, смысл кадров[\s\S]*31 из 100/);
+  await key('Escape', 'Escape');
+  assert.equal(await ev("Boolean(document.querySelector('.jobs-pop'))"), false);
+  await ev("testJobs = []; jobUI.poll()");
+
+  // Ошибка висит, пока её не закроют, с кнопкой «Скопировать текст»; повтор не плодит копий;
+  // остальное уходит само.
+  const notices = await ev(`(async () => {
+    const shell = await import('/static/ui/shell.js');
+    document.querySelector('#toasts').replaceChildren();
+    const a = shell.toast('Анализ: ошибка\\nмодели: нет памяти', 'error', 3000);
+    const b = shell.toast('Анализ: ошибка\\nмодели: нет памяти', 'error');
+    const info = shell.toast('готово', 'info', 50);
+    await new Promise((r) => setTimeout(r, 300));
+    return { same: a === b, errors: document.querySelectorAll('#toasts .toast.error').length, timer: a.closeTimer ?? null,
+      actions: [...a.querySelectorAll('.toast-actions button')].map((x) => x.textContent), infoGone: !info.isConnected };
+  })()`);
+  assert.deepEqual(notices, { same: true, errors: 1, timer: null, actions: ['Скопировать текст'], infoGone: true });
+  // «Скопировать текст»: в буфер, а без доступа к нему — выделить текст для Ctrl+C
+  const copied = await ev(`(async () => {
+    const t = document.querySelector('#toasts .toast.error');
+    t.querySelector('[data-copy]').click();
+    await new Promise((r) => setTimeout(r, 200));
+    return { label: t.querySelector('[data-copy]').textContent, selected: getSelection().toString(), text: t.querySelector('.text').textContent };
+  })()`);
+  assert.ok(copied.label === 'Скопировано' || (copied.label === 'Текст выделен — Ctrl+C' && copied.selected === copied.text), JSON.stringify(copied));
+  await ev("document.querySelector('#toasts .toast.error .toast-close').click()");
+  assert.equal(await ev("document.querySelectorAll('#toasts .toast.error').length"), 0);
+
+  // Вписанный кадр — над панелью снизу; колесо отдаляет дальше «вписать», проходя его с остановкой.
+  await ev("document.querySelector('.photo-dock [data-action=fit]').click()");
+  const stageInfo = `(() => { const c = document.querySelector('.loupe .canvas').getBoundingClientRect(); const d = document.querySelector('.photo-dock').getBoundingClientRect();
+    const s = document.querySelector('.loupe .stage'); const r = s.getBoundingClientRect();
+    return { above: c.bottom <= d.top, badge: document.querySelector('.zoom-badge').textContent, out: s.classList.contains('zoomed-out'), x: r.left + r.width / 2, y: r.top + r.height / 3 }; })()`;
+  const fit = await ev(stageInfo);
+  assert.ok(fit.above, JSON.stringify(fit));
+  const pct = (b) => Number(b.split(' ')[0]);
+  const wheel = async (deltaY) => { await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x: fit.x, y: fit.y, deltaX: 0, deltaY }); await new Promise((r) => setTimeout(r, 150)); };
+  await wheel(400);
+  const out = await ev(stageInfo);
+  assert.ok(out.out && pct(out.badge) < pct(fit.badge), JSON.stringify([fit, out]));
+  await wheel(-3000);
+  const back = await ev(stageInfo);
+  assert.deepEqual([back.badge, back.out, back.above], [fit.badge, false, true]);
+  await wheel(-400);
+  assert.ok(pct((await ev(stageInfo)).badge) > pct(fit.badge));
+
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ ok: true, scenarios: 10, errors }));
+  console.log(JSON.stringify({ ok: true, scenarios: 13, errors }));
 } finally {
   await send('Target.closeTarget', { targetId }); ws.close();
 }

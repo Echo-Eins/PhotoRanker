@@ -3,13 +3,57 @@
 // весь кадр или «указать на снимке» (щелчок ставит область, колесо с Alt и [ ] — её размер;
 // область можно перетащить). Вид исправления — по находкам анализа (смаз → «Смаз», промах
 // фокуса → «Промах фокуса»), можно сменить. Итог — поверх снимка на месте области:
-// ползунок «до / после» (тащить), \ — показать исходник, пока держите; сила — смешивание с
-// исходником; «Сохранить копию» — полный кадр новым файлом (исходник не меняется).
+// ползунок «до / после» (тащить; слева — до, справа — после), \ — показать исходник, пока
+// держите; сила — смешивание с исходником; «Сохранить копию» — полный кадр новым файлом
+// (исходник не меняется). Переход к другому кадру задачу не отменяет: она досчитывается, итог
+// ждёт возвращения к кадру, а о готовности сообщает уведомление со ссылкой на кадр.
 import { escapeHtml, events, toast } from './shell.js';
 
 let statusCache = null;
 let statusFetched = 0;
 const SNAP_MIN = 192; // меньше область — сети мало контекста
+const TAG_PAD = 8; // отступ подписей «до / после» от края области и видимой части сцены, px
+const ACTIVE = ['queued', 'running'];
+const live = new Set(); // открытые инструменты: их задачу показывают они сами
+
+/** Задачи, запущенные на этой странице и ещё не законченные: закончилась та, которой сейчас не
+ * видно (перешли к другому кадру или вышли из просмотра), — уведомление со ссылкой на кадр. */
+const started = new Map(); // id задачи → { name, href }
+let watchTimer = null;
+
+function shownByTool(id) {
+  for (const tool of live) if (tool.task?.id === id) return true;
+  return false;
+}
+
+function finished(t) {
+  const known = started.get(t.id);
+  if (!known || ACTIVE.includes(t.state)) return;
+  started.delete(t.id);
+  if (t.state === 'cancelled' || shownByTool(t.id)) return;
+  const open = { label: 'Открыть кадр', run: () => { location.hash = known.href; } };
+  if (t.state === 'done') toast(`Исправление готово: ${known.name}`, 'ok', 15000, { actions: [open] });
+  else toast(`Исправление не удалось: ${known.name}\n${t.error ?? 'ошибка'}`, 'error', 0, { actions: [open] });
+}
+
+/** Страховка к событиям для невидимых задач: поток событий мог оборваться. */
+function watch() {
+  clearTimeout(watchTimer);
+  if (!started.size) return;
+  watchTimer = setTimeout(async () => {
+    for (const id of [...started.keys()]) {
+      if (shownByTool(id)) continue;
+      try {
+        const r = await fetch(`/api/v1/restore/${id}`);
+        if (r.ok) finished(await r.json());
+        else if (r.status === 404) started.delete(id); // сервер перезапущен — задачи нет
+      } catch { /* сервер перезапускают */ }
+    }
+    watch();
+  }, 3000);
+}
+
+events.on('restore', (t) => { if (t) finished(t); });
 
 function fetchStatus() {
   if (!statusCache || Date.now() - statusFetched > 60000) {
@@ -58,6 +102,8 @@ export class RestoreTool {
     this.strength = 1;
     this.peek = false; // \ — исходник, пока держат
     this.overlay = this.buildOverlay();
+    this.offView = loupe.stage.onViewChange(() => this.placeTags());
+    live.add(this);
     this.off = events.on('restore', (t) => this.onTask(t));
     const refreshStatus = () => fetchStatus().then((s) => {
       if (!this.destroyed) { this.status = s; this.render(); }
@@ -72,15 +118,40 @@ export class RestoreTool {
 
   setPhoto() {
     this.requestGeneration = (this.requestGeneration ?? 0) + 1;
-    if (this.task && this.task.photo !== this.photo?.id && ['queued', 'running'].includes(this.task.state)) {
-      fetch(`/api/v1/restore/${this.task.id}`, { method: 'DELETE', headers: { 'X-PhotoRanker': '1' } }).catch(() => {});
-    }
+    clearTimeout(this.pollTimer);
+    // задача прежнего кадра идёт дальше; о готовности скажет уведомление
     this.task = null;
     this.box = null;
     this.picking = false;
     this.userMode = false;
     this.mode = null;
     this.drawOverlay();
+    this.resume(this.photo, this.requestGeneration);
+  }
+
+  /** Вернулись к кадру: его последняя задача (идёт, готова или с ошибкой) — снова на снимке. */
+  async resume(photo, generation) {
+    if (!photo) return;
+    let tasks = [];
+    try {
+      const r = await fetch(`/api/v1/photos/${encodeURIComponent(photo.id)}/restore`);
+      if (!r.ok) return;
+      ({ tasks } = await r.json());
+    } catch { return; }
+    // пока ждали ответа, кадр сменили или уже выбрали новую область — не перебивать
+    if (this.destroyed || generation !== this.requestGeneration || this.photo?.id !== photo.id || this.task || this.box) return;
+    const t = tasks.find((x) => x.state !== 'cancelled');
+    if (!t) return;
+    this.task = t;
+    this.box = t.box;
+    this.mode = t.mode;
+    this.userMode = true;
+    this.scale = t.scale ?? 1;
+    this.chain = t.chain ?? null;
+    this.userChain = true;
+    this.render();
+    this.drawOverlay();
+    this.poll();
   }
 
   /** Сведения пришли: вид — по находкам. Область сама не ставится: рамка на каждом кадре
@@ -320,6 +391,8 @@ export class RestoreTool {
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error ?? data.detail ?? `ошибка ${r.status}`);
+      started.set(data.id, { name: String(this.loupe.path ?? p.id).split('/').pop(), href: location.hash });
+      watch();
       if (this.destroyed || generation !== this.requestGeneration || this.photo?.id !== p.id) return;
       this.task = data;
       this.picking = false;
@@ -396,7 +469,10 @@ export class RestoreTool {
 
   buildOverlay() {
     const box = Object.assign(document.createElement('div'), { className: 'rx-box', hidden: true });
-    box.innerHTML = '<img class="rx-after" alt="" draggable="false"><span class="rx-split" title="Тащить — до / после"><i></i></span><span class="rx-label"></span>';
+    box.innerHTML = `<img class="rx-after" alt="" draggable="false">
+      <span class="rx-split" title="Тащить: слева — до, справа — после"><i></i></span>
+      <span class="rx-tag rx-tag-before">До</span><span class="rx-tag rx-tag-after">После</span>
+      <span class="rx-tag rx-hint"></span>`;
     this.loupe.stage.canvas.append(box);
     // перетаскивание: рамка — двигает область (пока результата нет), ручка — ползунок
     let drag = null;
@@ -455,7 +531,7 @@ export class RestoreTool {
       if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
       img.hidden = this.peek;
       img.style.opacity = String(this.strength);
-      img.style.clipPath = `inset(0 ${100 - this.split * 100}% 0 0)`;
+      img.style.clipPath = `inset(0 0 0 ${this.split * 100}%)`; // слева — до, справа — после
       el.querySelector('.rx-split').style.left = `${this.split * 100}%`;
     } else {
       img.hidden = true;
@@ -463,7 +539,51 @@ export class RestoreTool {
       delete img.dataset.src;
     }
     el.querySelector('.rx-split').hidden = !done;
-    el.querySelector('.rx-label').textContent = done ? 'после ← | → до' : this.picking ? 'щёлкните, где должно быть резко' : '';
+    el.querySelector('.rx-hint').textContent = done ? '' : this.picking ? 'щёлкните, где должно быть резко' : '';
+    this.placeTags();
+  }
+
+  /** Подписи «До» и «После» — внутри своих половин и в видимой части сцены: область у края
+   * кадра или приближенная не уносит их за край. Половина уже подписи — подпись скрыта; пока
+   * держат \, вся область — «До». */
+  placeTags() {
+    const el = this.overlay;
+    const st = this.loupe.stage;
+    if (el.hidden || !st.view || !this.box || !this.photo) return;
+    const done = this.task?.state === 'done';
+    const { s, x, y } = st.view;
+    const [x0, y0, x1, y1] = this.box;
+    const left = x + x0 * s;
+    const top = y + y0 * s;
+    const width = (x1 - x0) * s;
+    // видимая часть области (её координаты, px): сцена без полосы под панелью снизу
+    const vis = {
+      l: Math.max(0, -left), r: Math.min(width, st.el.clientWidth - left),
+      t: Math.max(0, -top), b: Math.min((y1 - y0) * s, st.el.clientHeight - st.insets.bottom - top),
+    };
+    // значок масштаба в углу сцены — не под подписью: её правый край левее его
+    const badge = st.badge.getBoundingClientRect();
+    const scene = st.el.getBoundingClientRect();
+    const tagTopOnStage = top + vis.t + TAG_PAD;
+    if (badge.width && tagTopOnStage < badge.bottom - scene.top + TAG_PAD) vis.r = Math.min(vis.r, badge.left - scene.left - left - TAG_PAD);
+    const cut = this.peek ? vis.r : Math.min(vis.r, Math.max(vis.l, width * this.split));
+    const spans = {
+      'rx-tag-before': done ? [vis.l, cut] : null,
+      'rx-tag-after': done && !this.peek ? [cut, vis.r] : null,
+      'rx-hint': el.querySelector('.rx-hint').textContent ? [vis.l, vis.r] : null,
+    };
+    for (const [cls, span] of Object.entries(spans)) {
+      const tag = el.querySelector(`.${cls}`);
+      tag.hidden = !span;
+      if (!span) continue;
+      const w = tag.offsetWidth;
+      const h = tag.offsetHeight;
+      if (span[1] - span[0] < w + 2 * TAG_PAD || vis.b - vis.t < h + 2 * TAG_PAD) { tag.hidden = true; continue; }
+      tag.style.left = `${cls === 'rx-tag-after' ? span[1] - TAG_PAD - w : span[0] + TAG_PAD}px`;
+      tag.style.top = `${vis.t + TAG_PAD}px`;
+    }
+    // ручка ползунка — посередине видимой части по высоте
+    el.querySelector('.rx-split').style.setProperty('--rx-knob', `${(vis.t + vis.b) / 2}px`);
   }
 
   /** Приблизить к области (после итога — к 100 %, если область помещается). */
@@ -545,7 +665,9 @@ export class RestoreTool {
 
   destroy() {
     this.destroyed = true;
+    live.delete(this);
     this.requestGeneration = (this.requestGeneration ?? 0) + 1;
+    this.offView?.();
     this.off?.();
     this.offReset?.();
     clearTimeout(this.pollTimer);

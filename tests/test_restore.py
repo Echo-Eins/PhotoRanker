@@ -226,8 +226,9 @@ def make_service(tmp_path: Path, delay: float = 0.0, events: list | None = None)
     )
 
 
-def make_enhance_service(tmp_path: Path) -> Any:
-    """Служба с поддельными процессами обоих движков и «собранной» OSEDiff."""
+def make_enhance_service(tmp_path: Path, delay: float = 0.0) -> Any:
+    """Служба с поддельными процессами обоих движков и «собранной» OSEDiff; delay — пауза
+    Restormer на плитку (задача успевает идти, пока страница уходит к другому кадру)."""
     from photoranker.pipeline.models import ModelRuntime
     from photoranker.server.restore import RestoreService
 
@@ -239,7 +240,7 @@ def make_enhance_service(tmp_path: Path) -> Any:
     workers: list[FakeTorchWorker] = []
 
     def factory(rt: Any) -> FakeTorchWorker:
-        w = FakeTorchWorker(rt)
+        w = FakeTorchWorker(rt, delay)
         workers.append(w)
         return w
 
@@ -388,6 +389,16 @@ def test_restore_api(tmp_path: Path, photo_factory: Any) -> None:
         got = client.get(saved["url"])
         assert got.status_code == 200 and saved["file"] in got.headers["content-disposition"]
         assert client.get("/api/v1/restore/files/nope.jpg").status_code == 404
+        # задачи кадра — новые первыми: вернувшись к кадру, страница находит идущую или готовую
+        again = client.post(
+            f"/api/v1/photos/{pid}/restore",
+            json={"mode": "motion", "box": [0, 0, 64, 64]},
+            headers=H,
+        ).json()["id"]
+        wait(s.restore, again)
+        listed = client.get(f"/api/v1/photos/{pid}/restore").json()["tasks"]
+        assert [t["id"] for t in listed] == [again, tid] and listed[0]["state"] == "done"
+        assert client.get("/api/v1/photos/other/restore").json() == {"tasks": []}
         bad = client.post(
             f"/api/v1/photos/{pid}/restore", json={"mode": "x", "box": [0, 0, 9, 9]}, headers=H
         )
@@ -463,7 +474,7 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
         pytest.skip("нужны Chrome и Node.js")
     with served(tmp_path) as it:
         it.services.restore.close()
-        it.services.restore = make_enhance_service(tmp_path)
+        it.services.restore = make_enhance_service(tmp_path, delay=0.15)
         loc = it.services.db.catalog().locations(it.shoot.id)[0]
         route = f"#/s/{quote(str(it.shoot.id))}/p/{quote(loc.rel_path, safe='')}"
         url = f"http://127.0.0.1:{it.port}/{route}"
@@ -495,7 +506,16 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
     # кадры стенда — 128×96: область уже во всю высоту, [ уменьшать некуда (не меньше 128)
     assert r["smaller"] == p["size"] == "96×96 px", (r["smaller"], p["size"])
     d = r["done"]
-    assert d["same"] and d["clip"] == "inset(0px 50% 0px 0px)" and d["natural"][0] > 0, d
+    # слева от ползунка — до, справа — после; подписи — в своих половинах, внутри области
+    assert d["same"] and d["clip"] == "inset(0px 0px 0px 50%)" and d["natural"][0] > 0, d
+    tags = r["tags"]
+    assert tags["before"]["text"] == "До" and tags["after"]["text"] == "После", tags
+    assert all(t["inBox"] and t["inStage"] for t in tags.values()), tags
+    assert tags["before"]["x"] < tags["after"]["x"], tags
+    # область приближена так, что её верх за краем сцены: подписи — в видимой части
+    edge = r["edgeTags"]
+    assert edge["boxTop"] < edge["stageTop"], json.dumps(edge)  # верх области — за краем сцены
+    assert edge["before"] is not None and edge["before"] >= edge["stageTop"], edge
     # Готовый результат переключает на настоящие 100%, даже если маленький кадр
     # был вписан с увеличением. Перетаскивание ползунка сохраняет именно этот масштаб.
     assert d["zoom"] == "100 %"
@@ -514,6 +534,12 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
     w, h = (int(v) for v in e["box"].split(" ")[0].split("×"))
     assert e["natural"] == [4 * w, 4 * h], e  # ×4
     assert "cat, dog" in e["prompt"] and e["save"] == "Сохранить область ×4", e
+    # переход к другому кадру задачу не отменяет: идёт дальше, готовность — уведомлением со
+    # ссылкой, по ней — снова тот кадр с итогом на месте области
+    bg = r["background"]
+    assert bg["switched"] and bg["stateAfterSwitch"] in ("queued", "running"), bg
+    assert bg["final"] == "done" and "Исправление готово" in bg["toast"], bg
+    assert bg["back"] and bg["shown"], bg
 
 
 def test_upscale_adain_and_dape_input() -> None:

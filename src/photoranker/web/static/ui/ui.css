@@ -108,6 +108,8 @@ kbd {
 .btn:hover, .icon-btn:hover, .seg button:hover, .chip:hover { background: var(--surface-3); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn.primary:hover { filter: brightness(1.08); }
+/* клавиша на основной кнопке — тёмная на светлом, а не тёмная на тёмном («Исправить Enter») */
+.btn.primary kbd { background: rgba(0, 0, 0, .12); border-color: rgba(0, 0, 0, .28); color: inherit; }
 .btn.danger { border-color: rgba(242, 84, 91, .6); color: #ffb1b4; }
 .btn:disabled { opacity: .5; cursor: default; }
 .icon-btn { width: 32px; height: 32px; display: inline-grid; place-items: center; padding: 0; }
@@ -708,7 +710,10 @@ table.devices tr.revoked td { color: var(--faint); }
 .canvas .rx-split { position: absolute; top: 0; bottom: 0; width: 24px; margin-left: -12px; cursor: ew-resize; touch-action: none; }
 .canvas .rx-split[hidden] { display: none; }
 .canvas .rx-split i { position: absolute; left: 11px; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 4px rgba(0, 0, 0, .8); }
-.canvas .rx-split i::after { content: "⇆"; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; background: #fff; color: #111; font-size: 13px; line-height: 22px; text-align: center; }
-.canvas .rx-label { position: absolute; left: 4px; top: -22px; font-size: 12px; padding: 1px 6px; border-radius: 4px; background: rgba(11, 13, 18, .85); color: var(--text); white-space: nowrap; pointer-events: none; }
-.canvas .rx-label:empty { display: none; }
+.canvas .rx-split i::after { content: "⇆"; position: absolute; left: 50%; top: var(--rx-knob, 50%); transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 50%; background: #fff; color: #111; font-size: 13px; line-height: 22px; text-align: center; }
+/* «До» и «После» — внутри своих половин; место ставит placeTags (видимая часть области) */
+.canvas .rx-tag { position: absolute; left: 8px; top: 8px; font-size: 12px; font-weight: 600; letter-spacing: .2px; padding: 2px 8px; border-radius: 5px; background: rgba(11, 13, 18, .82); color: var(--text); white-space: nowrap; pointer-events: none; box-shadow: 0 1px 6px rgba(0, 0, 0, .45); }
+.canvas .rx-tag[hidden] { display: none; }
+.canvas .rx-tag-after { background: rgba(90, 169, 255, .9); color: #06111f; }
+.canvas .rx-hint { font-weight: 400; }
 .stage.rx-picking { cursor: crosshair; }

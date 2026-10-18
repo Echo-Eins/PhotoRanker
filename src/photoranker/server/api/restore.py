@@ -55,6 +55,12 @@ def submit(photo_id: str, body: RestoreIn, request: Request) -> dict[str, Any]:
     return out
 
 
+@router.get("/photos/{photo_id}/restore")
+def of_photo(photo_id: str, request: Request) -> dict[str, Any]:
+    """Задачи исправления кадра, новые первыми (идущие, готовые, с ошибкой, отменённые)."""
+    return {"tasks": [t.json() for t in _service(request).of_photo(photo_id)]}
+
+
 @router.get("/restore/{task_id}")
 def get_task(task_id: str, request: Request) -> dict[str, Any]:
     try:

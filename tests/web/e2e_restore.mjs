@@ -1,7 +1,8 @@
 // Исправление резкости в просмотре кадра (docs/RESTORE.md): раздел «Сведений», выбор области
 // щелчком по снимку (а не масштаб), размер [ ], Enter — исправить, итог поверх снимка на
-// месте области, ползунок «до / после» тащится, сила — прозрачность итога, \ — исходник,
-// пока держат, «Сохранить копию» — ссылка на файл.
+// месте области, ползунок «до / после» тащится (слева — до, справа — после, подписи — в своих
+// половинах и в видимой части сцены), сила — прозрачность итога, \ — исходник, пока держат,
+// «Сохранить копию» — ссылка на файл; переход к другому кадру задачу не отменяет.
 //   node e2e_restore.mjs <порт DevTools> <адрес страницы кадра>
 const [debugPort, url] = process.argv.slice(2);
 const version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
@@ -31,6 +32,10 @@ const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
 const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
 const page = (method, params) => send(method, params, sessionId);
 await page('Runtime.enable');
+// окно — не меньше страницы: колесо за краем настоящего окна (по умолчанию 800×600) браузер
+// без окна до страницы не доносит, даже если её размер задан эмуляцией
+const { windowId } = await send('Browser.getWindowForTarget', { targetId });
+await send('Browser.setWindowBounds', { windowId, bounds: { width: 1400, height: 1000 } });
 await page('Emulation.setDeviceMetricsOverride', { width: 1400, height: 900, deviceScaleFactor: 1, mobile: false });
 const evaluate = async (expression) => {
   const reply = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
@@ -89,7 +94,7 @@ try {
     const r = img.getBoundingClientRect();
     return { zoom: document.querySelector('.zoom-badge').textContent, same: Math.abs(r.width - box.width) < 2 && Math.abs(r.left - box.left) < 2, clip: img.style.clipPath, natural: [img.naturalWidth, img.naturalHeight] };
   })()`);
-  // ползунок «до / после»: тащить вправо — итог шире
+  // ползунок «до / после»: тащить вправо — итог (справа) уже
   const handle = await evaluate(`(() => { const r = document.querySelector('.rx-split').getBoundingClientRect(); const b = document.querySelector('.rx-box').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, b.right - 4]; })()`);
   await page('Input.dispatchMouseEvent', { type: 'mousePressed', x: handle[0], y: handle[1], button: 'left', buttons: 1, clickCount: 1 });
   await page('Input.dispatchMouseEvent', { type: 'mouseMoved', x: (handle[0] + handle[2]) / 2, y: handle[1], button: 'left', buttons: 1 });
@@ -110,6 +115,34 @@ try {
   await evaluate(`document.querySelector('[data-restore] [data-rx=save]').click()`);
   await waitFor(`document.querySelector('[data-restore] .rx-saved a')`, 15000);
   out.saved = await evaluate(`(() => { const a = document.querySelector('[data-restore] .rx-saved a'); return [a.textContent, a.getAttribute('href')]; })()`);
+  // подписи «До» / «После»: область крупнее (колесо над ней), ползунок посередине
+  await evaluate(`document.querySelector('[data-restore] [data-rx=split]').click()`);
+  const wheel = async (x, y, deltaY) => { await page('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY }); await sleep(150); };
+  // середина области и низ её свободной части (над панелью снизу: колесо над ней не масштабирует)
+  const boxAt = () => evaluate(`(() => { const r = document.querySelector('.rx-box').getBoundingClientRect(); const d = document.querySelector('.photo-dock').getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2, Math.min(r.bottom, d.top)]; })()`);
+  let at = await boxAt();
+  await wheel(at[0], at[1], -300);
+  await wheel(at[0], at[1], -300);
+  const tagsOf = `(() => {
+    const box = document.querySelector('.rx-box').getBoundingClientRect(); const stage = document.querySelector('.loupe .stage').getBoundingClientRect();
+    const tag = (c) => { const t = document.querySelector(c); if (t.hidden) return null; const r = t.getBoundingClientRect();
+      return { text: t.textContent, x: r.left, top: r.top, inBox: r.left >= box.left - 1 && r.right <= box.right + 1 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1,
+        inStage: r.left >= stage.left && r.right <= stage.right && r.top >= stage.top && r.bottom <= stage.bottom }; };
+    return { before: tag('.rx-tag-before'), after: tag('.rx-tag-after'), boxTop: box.top, stageTop: stage.top };
+  })()`;
+  const tags = await evaluate(tagsOf);
+  out.tags = { before: tags.before, after: tags.after };
+  // приблизить у нижнего края области: её верх уходит за край сцены, подписи — нет
+  // (колесо, проходящее через «вписать», сначала встаёт на нём — второй шаг идёт дальше)
+  const zooms = [];
+  for (let i = 0; i < 2; i++) {
+    at = await boxAt();
+    await wheel(at[0], at[2] - 6, -700);
+    zooms.push(await evaluate(`document.querySelector('.loupe .stage .zoom-badge').textContent`));
+  }
+  const edge = await evaluate(tagsOf);
+  out.edgeTags = { boxTop: edge.boxTop, stageTop: edge.stageTop, before: edge.before?.top ?? null, zooms };
   // «Улучшить детали (ИИ)»: масштаб и «сначала убрать», ×4 — итог вчетверо больше области,
   // теги подсказки, сохранение — «область ×4»
   await evaluate(`document.querySelector('[data-restore] [data-rx-mode=enhance]').click()`);
@@ -124,6 +157,32 @@ try {
   await waitFor(`document.querySelector('.rx-box.done') && document.querySelector('.rx-after')?.complete && document.querySelector('.rx-after').naturalWidth > 0 && document.querySelector('[data-restore] .rx-prompt')`, 30000);
   out.enhanced = await evaluate(`(() => { const img = document.querySelector('.rx-after'); const s = document.querySelector('[data-restore]');
     return { natural: [img.naturalWidth, img.naturalHeight], box: ${JSON.stringify(boxBefore)}, prompt: s.querySelector('.rx-prompt').textContent, save: s.querySelector('[data-rx=save]').textContent }; })()`);
+  // переход к другому кадру не отменяет задачу: она досчитывается, о готовности — уведомление,
+  // по его ссылке — снова тот кадр с итогом
+  out.background = {};
+  await evaluate(`document.querySelector('[data-restore] [data-rx-mode=motion]').click()`);
+  await evaluate(`document.querySelector('[data-restore] [data-rx-area=all]').click()`);
+  await evaluate(`document.querySelector('[data-restore] [data-rx=run]').click()`);
+  await waitFor(`document.querySelector('.rx-box.busy')`, 10000);
+  const startHash = await evaluate('location.hash');
+  const photoId = await evaluate(`(async () => { const h = location.hash; const shoot = h.split('/')[2]; const path = decodeURIComponent(h.split('/p/')[1]);
+    const d = await (await fetch('/api/v1/shoots/' + shoot + '/photos?warm=false')).json(); return d.photos.find((p) => p.path === path).id; })()`);
+  const latest = `fetch('/api/v1/photos/${photoId}/restore').then((r) => r.json()).then((d) => d.tasks[0].state)`;
+  await evaluate('document.activeElement?.blur()');
+  await key('ArrowRight', 'ArrowRight');
+  await waitFor(`location.hash !== ${JSON.stringify(startHash)}`, 5000);
+  out.background.switched = true;
+  out.background.stateAfterSwitch = await evaluate(latest);
+  await waitFor(`${latest}.then((s) => s !== 'queued' && s !== 'running')`, 30000);
+  out.background.final = await evaluate(latest);
+  const readyToast = `[...document.querySelectorAll('.toast.ok')].find((t) => t.textContent.includes('Исправление готово'))`;
+  await waitFor(readyToast, 10000);
+  out.background.toast = await evaluate(`${readyToast}.querySelector('.text').textContent`);
+  await evaluate(`${readyToast}.querySelector('.toast-actions .btn').click()`);
+  await waitFor(`location.hash === ${JSON.stringify(startHash)}`, 5000);
+  out.background.back = true;
+  await waitFor(`document.querySelector('.rx-box.done') && document.querySelector('.rx-after')?.complete && document.querySelector('.rx-after').naturalWidth > 0`, 10000);
+  out.background.shown = true;
 } catch (e) {
   out.failure = String(e.stack ?? e);
 }

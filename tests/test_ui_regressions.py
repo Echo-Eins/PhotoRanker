@@ -67,7 +67,7 @@ def test_ui_races_and_network_failures(tmp_path: Path) -> None:
                 str(shoot.id),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=90,
             check=False,
         )

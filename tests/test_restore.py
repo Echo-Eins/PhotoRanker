@@ -481,7 +481,7 @@ def test_restore_tool_in_browser(tmp_path: Path) -> None:
         run = subprocess.run(
             [NODE, str(Path(__file__).parent / "web" / "e2e_restore.mjs"), str(it.debug_port), url],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=180,
             check=False,
         )

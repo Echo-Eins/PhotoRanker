@@ -1,7 +1,10 @@
 """Остановка службы при открытом потоке событий (docs/SERVER.md, раздел 8): окно приложения
-и страницы держат SSE постоянно; SIGTERM обязан остановить сервер за секунды, а не ждать,
-пока клиенты сами отключатся (раньше — ждал вечно, и остановка не доходила до заданий)."""
+и страницы держат SSE постоянно; остановка обязана пройти за секунды, а не ждать, пока
+клиенты сами отключатся (раньше — ждала вечно, и не доходила до заданий). Останавливают
+SIGTERM, а в Windows, где его нет, — закрытие stdin (так останавливает свой сервер приложение
+на ПК); оба пути ведут в одну и ту же плавную остановку."""
 
+import os
 import signal
 import subprocess
 import sys
@@ -13,15 +16,22 @@ import httpx
 
 from tests.test_web_e2e import free_port
 
+BY_STDIN = os.name == "nt"
 
-def test_sigterm_stops_server_with_open_event_stream(tmp_path: Path) -> None:
+
+def test_graceful_stop_with_open_event_stream(tmp_path: Path) -> None:
     port = free_port()
     cmd = [
         sys.executable, "-m", "photoranker.cli", "--library", str(tmp_path / "lib.db"),
         "serve", "--data", str(tmp_path / "data"), "--port", str(port), "--no-browser",
-        "--no-models", "--workers", "0",
+        "--no-models", "--workers", "0", *(["--stop-on-stdin-eof"] if BY_STDIN else []),
     ]  # fmt: skip
-    server = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    server = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if BY_STDIN else None,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
     try:
         base = f"http://127.0.0.1:{port}"
         deadline = time.monotonic() + 60
@@ -49,7 +59,11 @@ def test_sigterm_stops_server_with_open_event_stream(tmp_path: Path) -> None:
         threading.Thread(target=listen, daemon=True).start()
         assert opened.wait(10), "поток событий не открылся"
         started = time.monotonic()
-        server.send_signal(signal.SIGTERM)
+        if BY_STDIN:
+            assert server.stdin is not None
+            server.stdin.close()
+        else:
+            server.send_signal(signal.SIGTERM)
         server.wait(timeout=30)
         assert time.monotonic() - started < 15, "остановка ждала клиентов"
         assert server.returncode == 0

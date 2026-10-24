@@ -119,7 +119,7 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
                 str(export),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=180,
             check=False,
         )
@@ -231,7 +231,7 @@ def test_server_page_end_to_end(tmp_path: Path) -> None:
                 shot.replace(".png", "-pair.png") if shot else "",
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=120,
             check=False,
         )

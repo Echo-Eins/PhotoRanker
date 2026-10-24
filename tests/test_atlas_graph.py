@@ -18,7 +18,7 @@ def test_graph_layout() -> None:
     run = subprocess.run(
         [NODE, "--test", "--test-reporter=tap", str(SCRIPT)],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=300,
         check=False,
     )

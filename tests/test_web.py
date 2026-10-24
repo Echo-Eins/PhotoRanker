@@ -213,7 +213,7 @@ def test_frontend_core_logic() -> None:
     result = subprocess.run(
         ["node", "--test", str(ROOT / "tests" / "web" / "core.test.mjs")],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=120,
         check=False,
     )

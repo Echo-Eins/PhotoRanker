@@ -1,5 +1,6 @@
 """Сопряжение, токены, отзыв и перебор кодов; сертификат сети (docs/SERVER.md, раздел 9)."""
 
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -102,8 +103,9 @@ def test_certificate_is_stable_and_private(tmp_path: Path) -> None:
     first = ensure_certificate(data.tls, "Дом-ПК")
     again = ensure_certificate(data.tls, "Дом-ПК")
     assert first == again and len(first.fingerprint) == 64  # не перевыпускается: приколка
-    assert first.key.stat().st_mode & 0o777 == 0o600
-    assert data.root.stat().st_mode & 0o777 == 0o700
+    if os.name == "posix":  # в Windows прав POSIX нет: каталог данных — в профиле пользователя
+        assert first.key.stat().st_mode & 0o777 == 0o600
+        assert data.root.stat().st_mode & 0o777 == 0o700
     cert = x509.load_pem_x509_certificate(first.cert.read_bytes())
     names = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert "localhost" in names.get_values_for_type(x509.DNSName)

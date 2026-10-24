@@ -25,7 +25,7 @@ def test_design_workflows(tmp_path: Path) -> None:
                 str(tmp_path / "screens"),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=180,
             check=False,
         )
@@ -46,7 +46,7 @@ def test_atlas_interactions(tmp_path: Path) -> None:
                 str(tmp_path / "screens"),
             ],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=180,
             check=False,
         )

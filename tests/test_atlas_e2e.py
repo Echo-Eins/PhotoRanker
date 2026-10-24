@@ -190,7 +190,7 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
             run = subprocess.run(
                 [NODE, str(SCRIPT), str(debug_port), f"http://127.0.0.1:{port}", mode, target],
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=240,
                 check=False,
             )
@@ -243,7 +243,7 @@ def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
                 [NODE, str(LIVE), str(it.debug_port), f"http://127.0.0.1:{it.port}", mode],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                text=True,
+                encoding="utf-8",
             )
             assert proc.stdout is not None
             first = proc.stdout.readline().strip()
@@ -302,7 +302,7 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
         run = subprocess.run(
             [NODE, str(GRAPH), str(it.debug_port), f"http://127.0.0.1:{it.port}", collection],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=240,
             check=False,
         )

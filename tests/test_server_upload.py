@@ -486,18 +486,18 @@ def test_garbage_collection(env: tuple[Services, TestClient], tmp_path: Path) ->
 def test_sandbox_survives_crash_hang_and_memory_bomb() -> None:
     """Падение, зависание, перерасход памяти — ошибка вызова, а следующий вызов идёт в новом
     процессе. Срок на запуск процесса под нагрузкой (весь набор тестов) — щедрый; короткий
-    — только у проверки зависания."""
+    — только у проверки зависания. Перерасход памяти — там, где есть RLIMIT_AS: в Windows
+    предела адресного пространства нет (pipeline.limits)."""
     from tests.sandbox_targets import crash, double, hang, hog
 
     sandbox = Sandbox(max_memory=1 << 30, timeout_s=60)
     quick = Sandbox(max_memory=1 << 30, timeout_s=3)
+    cases = [(sandbox, crash, "упал"), (quick, hang, "не уложилось")]
+    if os.name != "nt":
+        cases.append((sandbox, hog, "памяти"))
     try:
         assert sandbox.call(double, 21) == 42
-        for box, fn, text in (
-            (sandbox, crash, "упал"),
-            (quick, hang, "не уложилось"),
-            (sandbox, hog, "памяти"),
-        ):
+        for box, fn, text in cases:
             with pytest.raises(SandboxError, match=text):
                 box.call(fn)
             assert sandbox.call(double, 2) == 4  # следующий вызов — в новом процессе

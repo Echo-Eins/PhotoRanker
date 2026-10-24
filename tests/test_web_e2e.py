@@ -95,7 +95,7 @@ def test_labeling_page_end_to_end(tmp_path: Path, photo_factory: Callable[..., P
         run = subprocess.run(
             [NODE, str(SCRIPT), str(debug_port), f"http://127.0.0.1:{port}/"],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=120,
             check=False,
         )

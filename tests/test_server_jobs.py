@@ -213,6 +213,13 @@ def test_server_killed_mid_analysis_resumes_without_recomputing(tmp_path: Path) 
         r = httpx.get(f"{url}/api/v1/jobs/{job_id}", timeout=5)
         return dict(r.json()["job"])
 
+    def kill_tree(proc: subprocess.Popen[bytes]) -> None:
+        """Как обесточили: ни одного обработчика — сервер вместе с рабочими процессами."""
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+
     proc = launch()
     try:
         r = httpx.post(
@@ -226,11 +233,11 @@ def test_server_killed_mid_analysis_resumes_without_recomputing(tmp_path: Path) 
         while job_state(job_id)["done"] < 8:
             assert time.monotonic() < deadline
             time.sleep(0.1)
-        os.killpg(proc.pid, signal.SIGKILL)  # как обесточили: ни одного обработчика
+        kill_tree(proc)
         proc.wait(10)
     finally:
         if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
+            kill_tree(proc)
     with Catalog(library) as catalog:
         before = {
             (r["scope"], r["role"]): r["created_at"]
@@ -249,11 +256,14 @@ def test_server_killed_mid_analysis_resumes_without_recomputing(tmp_path: Path) 
         assert state["state"] == "done", state
         result = state["result"]
     finally:
-        proc.send_signal(signal.SIGTERM)
+        if os.name == "nt":
+            kill_tree(proc)  # SIGTERM в Windows нет, а проверка уже прошла
+        else:
+            proc.send_signal(signal.SIGTERM)
         try:
             proc.wait(30)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            kill_tree(proc)
     with Catalog(library) as catalog:
         after = {
             (r["scope"], r["role"]): r["created_at"]

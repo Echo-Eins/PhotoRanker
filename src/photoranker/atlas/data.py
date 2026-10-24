@@ -6,9 +6,11 @@
 только его столбцы.
 """
 
+import contextlib
 import hashlib
 import json
 import math
+import os
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
@@ -141,14 +143,24 @@ def _load_disk(path: Path) -> Columns | None:
 
 
 def _save_disk(path: Path, c: Columns) -> None:
+    """Кэш на диске — по возможности: одну съёмку собирают разом запрос Атласа и его
+    фоновая служба, а в Windows файл, который сейчас читают, нельзя ни заменить, ни удалить.
+    Не записалось — в следующий раз соберётся заново."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(c), ensure_ascii=False), encoding="utf-8")
-    tmp.replace(path)
+    # своё временное имя у каждого писателя: общее рвали бы друг у друга посреди записи
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(json.dumps(asdict(c), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        return
     # прежние ревизии этой съёмки больше не нужны
     for old in path.parent.glob(f"{path.name.split('-')[0]}-*.json"):
         if old != path:
-            old.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):  # Windows: её сейчас читают — уберётся потом
+                old.unlink(missing_ok=True)
 
 
 def shoot_columns(

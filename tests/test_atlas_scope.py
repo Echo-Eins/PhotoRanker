@@ -28,6 +28,35 @@ def test_scope_parsing() -> None:
         D.parse_scope(",".join(f"shoot:{i}" for i in range(501)))
 
 
+def test_column_cache_survives_concurrent_writers(tmp_path: Path) -> None:
+    """Столбцы одной съёмки собирают разом запрос Атласа и его фоновая служба. Запись кэша
+    на диске не роняет ни одну из них (общее временное имя давало FileNotFoundError в Linux
+    и PermissionError в Windows — ответ 500 на /api/v1/atlas), кэш читается целым, временных
+    файлов не остаётся."""
+    import threading
+
+    c = D.Columns(ids=[f"p{i}" for i in range(2000)], rating=[3] * 2000)
+    path = tmp_path / "shoot-9-abc.json"
+    errors: list[BaseException] = []
+
+    def write() -> None:
+        try:
+            for _ in range(200):
+                D._save_disk(path, c)
+        except Exception as e:
+            errors.append(e)
+
+    writers = [threading.Thread(target=write) for _ in range(2)]
+    for w in writers:
+        w.start()
+    for w in writers:
+        w.join()
+    assert errors == []
+    loaded = D._load_disk(path)
+    assert loaded is not None and loaded.ids == c.ids and loaded.rating == c.rating
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
 def test_atlas_scopes_end_to_end(tmp_path: Path, photo_factory: Any) -> None:
     from photoranker.ingest import ingest_directory
     from photoranker.pipeline.models import ModelRuntime

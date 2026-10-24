@@ -117,6 +117,49 @@ def test_unreadable_scan_keeps_photos_decisions_and_revision(
     assert catalog.revision(shoot.id) == revision
 
 
+def test_filesystem_service_folders_are_not_walked(
+    catalog: Catalog, photo_factory: Callable[..., Path]
+) -> None:
+    """Корень диска: lost+found (ext4, читает только root), System Volume Information и
+    $RECYCLE.BIN (NTFS) — не кадры, и обычному пользователю они нечитаемы: импорт корня
+    внешнего диска падал на них с PermissionError."""
+    source = photo_factory("DCIM/a.jpg")
+    root = source.parent.parent
+    photo_factory("System Volume Information/b.jpg")
+    photo_factory("$RECYCLE.BIN/c.jpg")
+    locked = root / "lost+found"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        shoot, report = ingest_directory(catalog, root, "disk")
+    finally:
+        locked.chmod(0o755)
+    assert [loc.rel_path for loc in catalog.locations(shoot.id)] == ["DCIM/a.jpg"]
+    assert report.failed == []
+
+
+def test_cli_names_an_unreadable_folder_instead_of_a_traceback(
+    tmp_path: Path,
+    photo_factory: Callable[..., Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from photoranker import cli
+
+    source = photo_factory("sub/a.jpg")
+    walk = os.walk
+
+    def denied(root: Path, *, onerror: Callable[[OSError], None]) -> object:
+        onerror(PermissionError(13, "отказано в доступе", str(source.parent)))
+        return walk(root)
+
+    monkeypatch.setattr(os, "walk", denied)
+    library = tmp_path / "lib.db"
+    assert cli.main(["--library", str(library), "ingest", str(source.parent.parent)]) == 1
+    err = capsys.readouterr().err
+    assert "не читается" in err and str(source.parent) in err
+
+
 def test_source_changed_while_hashing_is_not_registered(
     catalog: Catalog, photo_factory: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -32,6 +32,11 @@ SUPPORTED_SUFFIXES = (
     frozenset({".jpg", ".jpeg", ".png", ".heic", ".heif", ".hif", ".avif"}) | RAW_SUFFIXES
 )
 LOCAL_DEVICE = "local"  # «устройство» папки на диске сервера — этот компьютер
+# Служебные папки файловых систем в корне тома: своих кадров в них нет, а читать их обычному
+# пользователю нельзя (lost+found в ext4 — только root, System Volume Information в NTFS —
+# только SYSTEM) — импорт корня диска иначе падал бы на них. Остальные нечитаемые папки
+# по-прежнему останавливают импорт: их кадры не должны считаться удалёнными.
+SYSTEM_DIRS = frozenset({"lost+found", "system volume information", "$recycle.bin"})
 _CHUNK = 1 << 20
 
 
@@ -66,7 +71,9 @@ def scan(root: Path, check: Callable[[], None] = lambda: None) -> Iterator[str]:
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         check()
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = sorted(
+            d for d in dirnames if not d.startswith(".") and d.lower() not in SYSTEM_DIRS
+        )
         for name in sorted(filenames):
             if not name.startswith(".") and Path(name).suffix.lower() in SUPPORTED_SUFFIXES:
                 yield (Path(dirpath) / name).relative_to(root).as_posix()

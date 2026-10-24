@@ -78,9 +78,18 @@ def _progress(label: str) -> Callable[[int, int], None]:
 
 def cmd_ingest(args: argparse.Namespace) -> int:
     with Catalog(args.library) as catalog:
-        shoot, report = ingest_directory(
-            catalog, args.folder, args.shoot, progress=_progress("импорт")
-        )
+        try:
+            shoot, report = ingest_directory(
+                catalog, args.folder, args.shoot, progress=_progress("импорт")
+            )
+        except PermissionError as e:
+            # неполный обход не повод удалять кадры непрочитанной папки: импорт — целиком или никак
+            print(
+                f"папка не читается: {e.filename or args.folder} — импорт остановлен, "
+                "каталог не изменён",
+                file=sys.stderr,
+            )
+            return 1
     print(
         f"съёмка {shoot.name!r}: новых {report.added}, без изменений {report.unchanged}, "
         f"убрано {report.removed}, ошибок {len(report.failed)}"

@@ -233,6 +233,7 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .group-head .series-merge { color: var(--muted); }
 .group-head .series-merge:hover { color: var(--text); }
 /* сомнительная граница серии: проверить, не одна ли это серия с предыдущей */
+.group-head .series-clock { flex: none; color: var(--muted); font-size: 11px; cursor: help; }
 .group-head .series-doubt { flex: none; color: var(--warn); border: 1px solid rgba(245, 185, 66, .45); border-radius: 5px; padding: 1px 6px; font-size: 11px; cursor: help; }
 .cell {
   position: absolute;

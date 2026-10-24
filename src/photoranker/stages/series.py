@@ -6,7 +6,8 @@ from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any, ClassVar
 
-from photoranker.analysis import people, series
+from photoranker.analysis import clock, people, series
+from photoranker.analysis.clock import ClockFrame, camera_offsets
 from photoranker.analysis.people import frame_people
 from photoranker.analysis.series import Frame, SeriesParams, find_series
 from photoranker.domain.edits import apply_edits
@@ -24,8 +25,9 @@ class SeriesStage(ShootStage[SeriesSet]):
     implementation: ClassVar[str] = "series.similarity"
     # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав;
     # 5: прохожий по развороту корпуса (LABELING v1.1); 6: правки пользователя поверх;
-    # 7: причина границы и самое слабое звено серии — для объяснения и сомнительных границ
-    version: ClassVar[int] = 7
+    # 7: причина границы и самое слабое звено серии — для объяснения и сомнительных границ;
+    # 8: часы камер — серии разных камер по поправленному времени
+    version: ClassVar[int] = 8
     provides: ClassVar[Role[Any]] = SERIES
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
     # перенос кадра между сериями, разделение, объединение (docs/GROUPS.md, раздел 3):
@@ -36,7 +38,7 @@ class SeriesStage(ShootStage[SeriesSet]):
 
     def params(self) -> dict[str, object]:
         """Правки правил серий меняют отпечаток сами: в параметрах хэш их исходников."""
-        return {**super().params(), "rules": source_digest(series, people)}
+        return {**super().params(), "rules": source_digest(series, people, clock)}
 
     def run(self, ctx: ShootContext) -> SeriesSet:
         frames, alone = [], []
@@ -59,7 +61,11 @@ class SeriesStage(ShootStage[SeriesSet]):
                     else frame_people(subjects, rec.size, self.settings.people),
                 )
             )
-        segments = find_series(frames, self.settings)
+        clocks = camera_offsets(
+            [ClockFrame(f.camera, f.time, f.vector) for f in frames if f.time is not None],
+            self.settings.clock,
+        )
+        segments = find_series(frames, self.settings, {c.camera: c.offset_s for c in clocks})
         items = [
             Series(0, tuple(f.photo for f in s.frames), s.cohesion, s.boundary, s.weakest)
             for s in segments
@@ -78,9 +84,21 @@ class SeriesStage(ShootStage[SeriesSet]):
                 if same is None:  # серию собрала правка: граница — решение пользователя
                     same = Series(0, photos, _cohesion(photos, vectors), EDITED, None)
                 items.append(same)
-        items.sort(key=lambda s: order[s.photos[0]])
+        # по поправленному времени первого кадра (часы камер), без времени — в конце
+        shift = {c.camera: c.offset_s for c in clocks}
+        start = {}
+        for rec in ctx.photos:
+            t = capture_sort_key(rec.capture)
+            start[rec.id] = (
+                t is None,
+                (t or 0.0) + shift.get(rec.capture.camera.key, 0.0),
+                order[rec.id],
+            )
+        items.sort(key=lambda s: start[s.photos[0]])
         return SeriesSet(
-            self.implementation, tuple(replace(s, index=i) for i, s in enumerate(items))
+            self.implementation,
+            tuple(replace(s, index=i) for i, s in enumerate(items)),
+            tuple(clocks),
         )
 
 

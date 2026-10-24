@@ -30,13 +30,14 @@
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
 
+from photoranker.analysis.clock import ClockParams
 from photoranker.analysis.people import (
     FramePeople,
     PeopleParams,
@@ -69,6 +70,9 @@ class SeriesParams:
     # Серию не рвёт; 0 — любая смена рвёт.
     transient: int = 2
     people: PeopleParams = PeopleParams()
+    # часы второй камеры — по почти одинаковым кадрам с опорной (analysis.clock): поток
+    # камеры режется по её же часам, а серии разных камер встают по поправленному времени
+    clock: ClockParams = ClockParams()
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,8 +206,12 @@ def _scale(series: FramePeople | None, people: FramePeople | None, p: SeriesPara
     return None if alignment is None else alignment.scale
 
 
-def find_series(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
-    """Кадры съёмки → серии по всем камерам, по времени первого кадра."""
+def find_series(
+    frames: Sequence[Frame], p: SeriesParams, offsets: Mapping[str, float] | None = None
+) -> list[Segment]:
+    """Кадры съёмки → серии по всем камерам, по времени первого кадра; offsets — сдвиг
+    часов камеры (секунды, analysis.clock): серии разных камер — по поправленному времени."""
+    shift = offsets or {}
     streams: dict[str, list[Frame]] = {}
     for f in frames:
         streams.setdefault(f.camera, []).append(f)
@@ -213,7 +221,10 @@ def find_series(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
         untimed = [f for f in stream if f.time is None]
         segments += segment_stream([*timed, *untimed], p)
     order = {f.photo: i for i, f in enumerate(frames)}
-    return sorted(
-        segments,
-        key=lambda s: (s.frames[0].time is None, s.frames[0].time or 0.0, order[s.frames[0].photo]),
-    )
+
+    def key(s: Segment) -> tuple[bool, float, int]:
+        f = s.frames[0]
+        t = None if f.time is None else f.time + shift.get(f.camera, 0.0)
+        return (t is None, t or 0.0, order[f.photo])
+
+    return sorted(segments, key=key)

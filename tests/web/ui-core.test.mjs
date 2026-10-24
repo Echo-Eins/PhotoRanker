@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   History, arrange, boundaryText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
   featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
-  nextSeriesTarget, rangeSelect, seriesAcceptPlan, seriesTail, sharpnessPercent, sharpnessShort, sharpnessText, sortPhotos, syncView,
+  nextSeriesTarget, rangeSelect, seriesAcceptPlan, seriesTail, shiftText, sharpnessPercent, sharpnessShort, sharpnessText, sortPhotos, syncView,
   visibleRows, zoomAround,
 } from '../../src/photoranker/web/static/ui/core.js';
 
@@ -203,9 +203,10 @@ test('группировка: без посчитанных серий «по с
   assert.deepEqual(sim.groups.map((g) => g.photos.length), [2, 1]);
   assert.equal(groupPhotos(ps, { grouping: 'none', gap: 3 }).kind, 'none');
   assert.equal(groupPhotos(ps, { grouping: 'gap', gap: 0 }).groups.length, 1);
+  // порядок серий — их номер: стадия серий нумерует их по поправленному времени (часы камер)
   const withSeries = ps.map((p, i) => ({ ...p, series: i === 2 ? 0 : 1 }));
   assert.deepEqual(arrange(withSeries, { grouping: 'similar', gap: 3, sort: 'time', filter: { flag: 'all' } })
-    .groups.map((g) => g.photos.map((p) => p.path)), [['a', 'b'], ['c']]);
+    .groups.map((g) => g.photos.map((p) => p.path)), [['c'], ['a', 'b']]);
 });
 
 test('оценки ранжирования: фильтры по находкам, лучшие и брак, порядок по месту', () => {
@@ -317,4 +318,14 @@ test('сравнение: почему кадр ниже опорного — б
   assert.equal(compareText(compareVerdicts(best, best), 'best'), 'наравне с лучшим');
   assert.equal(compareVerdicts(best, { analyzed: false }), null);
   assert.equal(compareText(null), '');
+});
+
+test('часы камер: серии — по номеру (поправленному порядку), а не по времени камеры; сдвиг словами', () => {
+  // кадры второй камеры с отстающими часами приходят раньше, но их серия — вторая
+  const ps = [{ path: 'b', ts: 0, series: 1 }, { path: 'a', ts: 3600, series: 0 }, { path: 'c', ts: 3700, series: 2 }];
+  const { groups } = groupPhotos(ps, { grouping: 'similar', gap: 3 });
+  assert.deepEqual(groups.map((g) => g.index), [0, 1, 2]);
+  assert.equal(shiftText(3595), '+59 мин 55 с');
+  assert.equal(shiftText(-3720), '−1 ч 2 мин');
+  assert.equal(shiftText(7200), '+2 ч');
 });

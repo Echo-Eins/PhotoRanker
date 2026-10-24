@@ -4,7 +4,7 @@ import { DecisionJournal } from './decisions.js';
 import { icon } from './icons.js';
 import {
   GRADE_LIMITS, arrange, boundaryText, findingText, formatTime, gridLayout, keyAction,
-  levelName, moveFocus, nextSeriesTarget, pickCandidates, plural, rangeSelect, seriesAcceptPlan, seriesTail,
+  levelName, moveFocus, nextSeriesTarget, pickCandidates, plural, rangeSelect, seriesAcceptPlan, seriesTail, shiftText,
   sharpnessPercent, sharpnessText, visibleRows,
 } from './core.js';
 import { escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
@@ -764,6 +764,12 @@ export class ShootView {
     el.innerHTML = `${title ? `<b>${escapeHtml(title)}</b><span>${count}</span>` : `<b>${count}</b>`}<span class="faint time">${span}</span>`;
     const why = boundaryText(g.info);
     el.title = [title, count, span, why && `отдельно от предыдущей: ${why}`].filter(Boolean).join(' · ');
+    if (g.info?.clock) {
+      const c = g.info.clock;
+      const mark = Object.assign(document.createElement('span'), { className: 'series-clock', textContent: `⏱ ${shiftText(c.offset)}` });
+      mark.title = `Часы этой камеры поправлены на ${shiftText(c.offset)} — по ${plural(c.pairs, 'паре', 'парам', 'парам')} почти одинаковых кадров с другой камерой; время в подписи — по часам камеры, место серии — по поправленному`;
+      el.append(mark);
+    }
     if (g.info?.joinDoubt || g.info?.splitDoubt) {
       const mark = Object.assign(document.createElement('span'), { className: 'series-doubt', textContent: g.info.joinDoubt ? 'граница?' : 'две?' });
       mark.title = g.info.joinDoubt

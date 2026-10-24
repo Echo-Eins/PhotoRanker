@@ -5,7 +5,7 @@
 import hashlib
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
@@ -23,6 +23,7 @@ from photoranker.domain.photo import (
     ShootId,
     TimeSource,
 )
+from photoranker.domain.series import SeriesSet
 from photoranker.domain.subjects import SubjectCategory, Subjects
 from photoranker.geo import (
     EARTH_RADIUS_M,
@@ -45,7 +46,7 @@ from photoranker.server.groups import (
     sync,
     sync_series,
 )
-from photoranker.storage.catalog import Catalog, capture_sort_key, shoot_scope
+from photoranker.storage.catalog import Catalog, StoredArtifact, capture_sort_key, shoot_scope
 from photoranker.storage.codec import Encoded, decode
 
 log = logging.getLogger(__name__)
@@ -69,11 +70,15 @@ def refresh_shoot(catalog: Catalog, shoot: ShootId, display: Pipeline) -> bool:
     """Группы съёмки: события, затем серии (по результату стадии серий, правки в нём уже
     учтены) с родителем — событием; рёбра «почти дубликат» и «похож»."""
     rows = catalog.shoot_photos(shoot)  # одно чтение на события и рёбра
-    changed, parents = events(catalog, shoot, rows)
+    artifact = (
+        catalog.artifact(shoot_scope(shoot), "series", display.fingerprint("series"))
+        if display.has("series")
+        else None
+    )
+    changed, parents = events(catalog, shoot, rows, clock_offsets(artifact))
     if display.has("embedding"):
         changed |= shoot_edges(catalog, shoot, display, photos=rows)
     if display.has("series"):
-        artifact = catalog.artifact(shoot_scope(shoot), "series", display.fingerprint("series"))
         digest = hashlib.sha256(
             "|".join(f"{p}:{e}" for p, e in sorted(parents.items())).encode()
         ).hexdigest()
@@ -154,13 +159,23 @@ def _when(rec: PhotoRecord, pid: str) -> tuple[float, str]:
     return (math.inf if key is None else key, pid)
 
 
+def clock_offsets(artifact: StoredArtifact | None) -> dict[str, float]:
+    """Сдвиги часов камер из результата серий (analysis.clock): камера → секунды."""
+    if artifact is None or artifact.status != "ok" or artifact.payload is None:
+        return {}
+    return {c.camera: c.offset_s for c in decode(SeriesSet, artifact.payload).clock}
+
+
 def events(
     catalog: Catalog,
     shoot: ShootId,
     rows: Sequence[tuple[PhotoLocation, PhotoRecord]] | None = None,
+    offsets: Mapping[str, float] | None = None,
 ) -> tuple[bool, dict[str, str]]:
     """События съёмки с правками пользователя (вид «событие»); результат — изменились ли
-    группы и событие каждого кадра (родитель его серии)."""
+    группы и событие каждого кадра (родитель его серии). offsets — сдвиги часов камер: у
+    второй камеры с отстающими часами её кадры иначе ушли бы в отдельное «событие»."""
+    shift = offsets or {}
     if rows is None:
         rows = catalog.shoot_photos(shoot)
     records: dict[str, PhotoRecord] = {rec.id: rec for _, rec in rows}
@@ -171,10 +186,15 @@ def events(
         if g.kind is GroupKind.PLACE
         for p in g.members
     }
+
+    def when(rec: PhotoRecord) -> float | None:
+        t = capture_sort_key(rec.capture)
+        return None if t is None else t + shift.get(rec.capture.camera.key, 0.0)
+
     frames = [
         (
             rec.id,
-            capture_sort_key(rec.capture),
+            when(rec),
             (rec.capture.gps.lat, rec.capture.gps.lon) if rec.capture.gps else None,
         )
         for rec in records.values()

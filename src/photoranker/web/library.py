@@ -390,9 +390,16 @@ class SeriesView:
     items: tuple[dict[str, Any], ...]
 
     @staticmethod
-    def of(ss: SeriesSet, p: SeriesParams) -> SeriesView:
+    def of(
+        ss: SeriesSet, p: SeriesParams, cameras: Mapping[PhotoId, str] | None = None
+    ) -> SeriesView:
+        """cameras — камера кадра (CameraId.key): у серии камеры с поправленными часами —
+        сдвиг (clock), чтобы страница объяснила её место."""
+        shifted = {c.camera: c for c in ss.clock}
         items = []
         for s in ss.items:
+            camera = None if cameras is None else cameras.get(s.photos[0])
+            shift = shifted.get(camera) if camera is not None else None
             b = s.boundary
             join = b is not None and (
                 (b.cut == "similarity" and b.similarity is not None
@@ -413,6 +420,10 @@ class SeriesView:
                     "joinDoubt": join,
                     # внутри есть кадр, едва похожий на серию: возможно, серий две
                     "splitDoubt": split,
+                    # часы камеры поправлены: серия стоит по поправленному времени
+                    "clock": None
+                    if shift is None
+                    else {"offset": shift.offset_s, "pairs": shift.pairs},
                 }
             )
         return SeriesView({pid: s.index for s in ss.items for pid in s.photos}, tuple(items))
@@ -662,7 +673,13 @@ class Library:
             return cached[1]
         stage = self.display.stage("series")
         settings = getattr(stage, "settings", SeriesParams())
-        value = SeriesView.of(decode(SeriesSet, a.payload), settings)
+        ss = decode(SeriesSet, a.payload)
+        cameras = None
+        if ss.clock:
+            with self._lock:
+                rows = self._catalog.shoot_photos(shoot_id)
+            cameras = {rec.id: rec.capture.camera.key for _, rec in rows}
+        value = SeriesView.of(ss, settings, cameras)
         self._series_cache[shoot_id] = (a.created_at, value)
         return value
 

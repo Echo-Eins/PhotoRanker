@@ -286,14 +286,14 @@ def test_shoot_stages_fingerprint_follows_rules_source(tmp_path: Path) -> None:
     отпечаток без ручной версии. Хэш — от содержимого файлов модулей."""
     import importlib.util
 
-    from photoranker.analysis import findings, people, series
+    from photoranker.analysis import clock, findings, people, series
     from photoranker.analysis import ranking as rules
     from photoranker.pipeline.stage import source_digest
     from photoranker.stages.ranking import RankingStage
     from photoranker.stages.series import SeriesStage
 
     assert RankingStage().params()["rules"] == source_digest(findings, people, rules)
-    assert SeriesStage().params()["rules"] == source_digest(series, people)
+    assert SeriesStage().params()["rules"] == source_digest(series, people, clock)
 
     def module(name: str, text: str):  # type: ignore[no-untyped-def]
         path = tmp_path / f"{name}.py"

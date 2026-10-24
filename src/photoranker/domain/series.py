@@ -55,6 +55,16 @@ class Series:
 
 
 @dataclass(frozen=True, slots=True)
+class CameraClock:
+    """Сдвиг часов камеры съёмки относительно опорной (analysis.clock)."""
+
+    camera: str  # CameraId.key
+    offset_s: float  # прибавить ко времени камеры — время опорной камеры
+    pairs: int  # по скольким согласным парам почти одинаковых кадров
+
+
+@dataclass(frozen=True, slots=True)
 class SeriesSet:
     method: str
-    items: tuple[Series, ...]
+    items: tuple[Series, ...]  # по поправленному времени первого кадра
+    clock: tuple[CameraClock, ...] = ()  # камеры, чьи часы поправлены

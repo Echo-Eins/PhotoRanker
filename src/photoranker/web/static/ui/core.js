@@ -44,6 +44,9 @@ export function groupSeries(photos, info = new Map()) {
     }
     g.photos.push(p);
   }
+  // по номеру серии: стадия серий упорядочила их по поправленному времени (часы камер),
+  // а кадры приходят по времени камеры — у второй камеры с отстающими часами раньше
+  groups.sort((a, b) => a.index - b.index);
   if (outside.length) groups.push({ key: 'outside', title: 'Вне серий — нужен анализ', photos: outside });
   return groups;
 }
@@ -328,6 +331,15 @@ export function nextSeriesTarget(groups, fromPath, back = false, proposal = true
     return (proposed ?? free[0]).path;
   }
   return null;
+}
+
+/** Сдвиг часов словами: «+59 мин 55 с», «−1 ч 2 мин». */
+export function shiftText(seconds) {
+  const sign = seconds < 0 ? '−' : '+';
+  let s = Math.round(Math.abs(seconds));
+  const h = Math.floor(s / 3600); s -= h * 3600;
+  const m = Math.floor(s / 60); s -= m * 60;
+  return sign + [h ? `${h} ч` : '', m ? `${m} мин` : '', s && !h ? `${s} с` : ''].filter(Boolean).join(' ');
 }
 
 /** Кадры серии с этого и дальше (по времени) — то, что станет отдельной серией; null —

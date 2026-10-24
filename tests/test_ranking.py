@@ -152,7 +152,8 @@ def test_frame_sharpness_compared_within_one_view(tmp_path: Path) -> None:
     """Без главного объекта сравнивается самая резкая часть кадра — и только с кадрами того
     же вида: клумба снизу против общего плана той же клумбы (Apolda-84…87) — не «мягко»,
     а повтор того же вида вдвое мягче — «мягко». Вид — эмбеддинг из EMBEDDING."""
-    for i, (level, second) in enumerate([(250, False), (150, False), (150, True)]):
+    # 240 — ещё не выбит (CLIP 245): выбитый целиком рядом с серыми — пересвет сцены
+    for i, (level, second) in enumerate([(240, False), (150, False), (150, True)]):
         img = np.full((300, 400, 3), level, np.uint8)
         img[:20, :20] = 255 if second else 0
         write_jpeg(tmp_path / "shoot" / f"{i}.jpg", img, taken=datetime(2026, 10, 10, 12, 0, i))

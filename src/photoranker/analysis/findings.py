@@ -13,6 +13,7 @@
 """
 
 import math
+import statistics
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -136,6 +137,16 @@ class FindingParams:
     # Шевелёнка: направления смаза кадра и главной цели совпадают с точностью до стольких
     # градусов (замер: направление смаза ℓ ≥ 9 px — ±12°).
     shake_angle: float = 20.0
+    # Шевелёнка мягкого кадра: кадр уже мягче лучшего в серии (soft_ratio), и края кадра
+    # уширены в одном направлении хотя бы во столько раз — это смаз, а не расфокус. Порог
+    # motion_ratio мерился по лицам; на кадре целиком текст, сетки и фактура поворачивают
+    # градиенты смазанного снимка к направлению смаза, и поперечные края тоже уширяются:
+    # горизонтальный смаз 10 px (12 Мп) даёт по корзинам σ 2,5 / 2,6 / 1,7 / 2,7 px карты
+    # вместо 2,6 / 1,9 / 0,6 / 1,9 по модели. Замер 2026-10-24 (28 снимков телефона Galaxy
+    # S24 FE, смаз и расфокус, заметные на экране 1920 px, в линейном свете): отношение
+    # кадра у шевелёнки 1,19–10,96 (17 из 28 ниже 2 — их читали «мягко всё»), у расфокуса —
+    # 1,06–1,46 (27 из 28), у настоящих мягких кадров тех же съёмок — 1,17–1,33.
+    shake_soft_ratio: float = 1.5
     # Мягко: σ главной цели больше лучшей в серии (той же цели) во столько раз — граница
     # «мягко» в сетке интерфейса.
     soft_ratio: float = 1.4
@@ -180,6 +191,19 @@ class FindingParams:
     under_full: float = 0.15  # тяжесть 1
     under_frame_p95: float = 0.6
     silhouette_p50: float = 0.06
+    # Экспозиция относительно серии. Пороги выше — по самому кадру, и без живого главного
+    # объекта они не применяются: снег, белый фон и солнце выбивают по замыслу 6–88 % кадра,
+    # ночь темна. Рядом с соседями по серии того же сюжета ошибку видно и у сцены: кадр
+    # светлее медианы остальных кадров серии (середина тонов главного объекта, без него —
+    # кадра) на exposure_ev ступеней и выбит (over_clipped) — пересвет; темнее на столько же,
+    # и светлого в кадре нет (exposure_dark_p95) — недодержка. Замер 2026-10-24 (серии
+    # разметки Dep1, телефон, 117 кадров; −3 и +2 EV в линейном свете у 28 его снимков):
+    # +2 EV — от +1,48 ступени, выбито 13–57 %; −3 EV — до −3,15, p95 кадра ≤ 0,34. У
+    # настоящих кадров смена сюжета в серии сдвигает середину тонов до ±2,3 ступени, но
+    # выбито у них не больше 3,3 %, а у темнее на 2 ступени p95 кадра 0,59–0,76.
+    exposure_ev: float = 1.0
+    exposure_dark_p95: float = 0.45
+    exposure_ev_full: float = 3.0  # тяжесть 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -311,18 +335,21 @@ def main_target(
 
 
 def motion_blur(
-    sh: RegionSharpness, p: FindingParams, min_sigma: float | None = None
+    sh: RegionSharpness,
+    p: FindingParams,
+    min_sigma: float | None = None,
+    min_ratio: float | None = None,
 ) -> Motion | None:
-    """Смаз, если края вдоль одного направления заметно шире остальных; только для крупных
-    областей (motion_min_support краёв) и σ вдоль не меньше min_sigma (по умолчанию
-    motion_min_sigma)."""
+    """Смаз, если края вдоль одного направления шире остальных хотя бы в min_ratio раз (по
+    умолчанию motion_ratio); только для крупных областей (motion_min_support краёв) и σ
+    вдоль не меньше min_sigma (по умолчанию motion_min_sigma)."""
     d = sh.directional
     if d is None or sh.edge_support < p.motion_min_support or d.sigma_across <= 0:
         return None
     if d.sigma_along < (p.motion_min_sigma if min_sigma is None else min_sigma):
         return None
     ratio = d.sigma_along / d.sigma_across
-    return Motion(d.angle, ratio) if ratio >= p.motion_ratio else None
+    return Motion(d.angle, ratio) if ratio >= (min_ratio or p.motion_ratio) else None
 
 
 def subject_motion(
@@ -412,6 +439,9 @@ class FrameFacts:
     # двух резких кадров выбирают тот, где улыбаются, смотрят в камеру и не щурятся.
     # None — у главного объекта нет лиц, на которых это можно судить.
     expression: Expression | None = None
+    # Направленность кадра от shake_soft_ratio (слабее frame_motion): у кадра, мягкого в
+    # серии, она отличает шевелёнку от расфокуса.
+    frame_skew: Motion | None = None
 
 
 def frame_facts(
@@ -475,6 +505,7 @@ def frame_facts(
         if report.frame.edge_support >= p.min_frame_support
         else None,
         frame_motion=motion_blur(report.frame, p),
+        frame_skew=motion_blur(report.frame, p, min_ratio=p.shake_soft_ratio),
         main_motion=motion,
         closed_eyes=eyes("closed"),
         half_eyes=eyes("half"),
@@ -667,6 +698,7 @@ class SeriesContext:
     best_target: dict[TargetLevel, float]
     frames: tuple[tuple[float, npt.NDArray[np.float32] | None], ...]
     same_view: float
+    tones: tuple[float, ...] = ()  # exposure_tone кадров серии
 
     def best_frame(self, view: npt.NDArray[np.float32] | None) -> float | None:
         """Наименьшая σ самой резкой части среди кадров того же вида (сходство не ниже
@@ -688,7 +720,32 @@ def series_context(
             level = f.main.target.level
             best[level] = min(best.get(level, math.inf), sigma)
     frames = tuple((f.frame_sigma, f.view) for f in facts if f.frame_sigma is not None)
-    return SeriesContext(best, frames, p.same_view)
+    tones = tuple(t for f in facts if (t := exposure_tone(f)) is not None)
+    return SeriesContext(best, frames, p.same_view, tones)
+
+
+GAMMA = 2.2  # Y′ ≈ свет^(1/2,2): отношение тонов в ступенях — log2 · GAMMA
+MIN_TONE = 0.01  # темнее — тон не сравнивается: log2 у почти чёрного — шум
+
+
+def exposure_tone(f: FrameFacts) -> float | None:
+    """Середина тонов главного объекта, без него — кадра; None — не мерили или почти чёрное."""
+    t = f.main_tones if f.main_tones is not None else f.frame_tones
+    return None if t is None or t.p50 < MIN_TONE else t.p50
+
+
+def ev_offset(f: FrameFacts, ctx: SeriesContext) -> float | None:
+    """На сколько ступеней кадр светлее (+) или темнее (−) медианы остальных кадров серии;
+    None — сравнить не с чем (серия из одного кадра или тон не мерили)."""
+    own = exposure_tone(f)
+    if own is None:
+        return None
+    others = list(ctx.tones)
+    if own in others:
+        others.remove(own)
+    if not others:
+        return None
+    return GAMMA * math.log2(own / statistics.median(others))
 
 
 def target_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
@@ -713,17 +770,30 @@ def frame_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
     return f.frame_sigma / best
 
 
+def soft_in_series(f: FrameFacts, ctx: SeriesContext) -> float | None:
+    """Во сколько раз кадр мягче лучшего в серии: по главной цели, без неё — по самой
+    резкой части кадра; None — сравнить не с чем."""
+    return target_ratio(f, ctx) if f.main is not None else frame_ratio(f, ctx)
+
+
 def is_shake(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> bool:
     """Шевелёнка: смазан кадр целиком, и главная цель с ним в одном направлении (или мягка
-    без измеримого направления). Смазан только фон при резкой цели — проводка, не дефект."""
-    if f.frame_motion is None:
+    без измеримого направления). Смазан только фон при резкой цели — проводка, не дефект.
+    Кадр, уже мягкий в серии, — шевелёнка и при направленности слабее (frame_skew): мягкость
+    та же, и вопрос только, смаз это или расфокус."""
+    if f.frame_motion is not None:
+        if f.main is None:
+            return True  # главное — кадр, и он смазан
+        if f.main_motion is not None:
+            return _angle_diff(f.frame_motion.angle, f.main_motion.angle) <= p.shake_angle
+        rel = target_ratio(f, ctx)
+        return rel is not None and rel >= p.soft_ratio
+    rel = soft_in_series(f, ctx)
+    if f.frame_skew is None or rel is None or rel < p.soft_ratio:
         return False
-    if f.main is None:
-        return True  # главное — кадр, и он смазан
     if f.main_motion is not None:
-        return _angle_diff(f.frame_motion.angle, f.main_motion.angle) <= p.shake_angle
-    rel = target_ratio(f, ctx)
-    return rel is not None and rel >= p.soft_ratio
+        return _angle_diff(f.frame_skew.angle, f.main_motion.angle) <= p.shake_angle
+    return True
 
 
 def _motion_severity(m: Motion) -> float:
@@ -742,10 +812,16 @@ def findings(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> tuple[Findi
     region = _region_box(f)
     subject = None if f.main_subject is None else f.main_subject.index
     shake = is_shake(f, ctx, p)
-    if shake and f.frame_motion is not None:
-        m = f.frame_motion
-        out.append(Finding(FindingCode.CAMERA_SHAKE, _motion_severity(m), 0.6, None, None,
-                           {"ratio": m.ratio, "angle": m.degrees}))  # fmt: skip
+    if shake and (m := f.frame_motion or f.frame_skew) is not None:
+        severity = _motion_severity(m)
+        evidence = {"ratio": m.ratio, "angle": m.degrees}
+        if f.frame_motion is None:
+            # направленность слабая, а кадр мягок — заметность та же, что была бы у «мягко
+            # всё», иначе заметная шевелёнка выходила бы видимой только при 100 %
+            rel = soft_in_series(f, ctx) or 1.0
+            severity = max(severity, _soft_severity(rel))
+            evidence["soft"] = rel
+        out.append(Finding(FindingCode.CAMERA_SHAKE, severity, 0.6, None, None, evidence))
     elif f.main_motion is not None:
         m = f.main_motion
         out.append(Finding(FindingCode.SUBJECT_MOTION, _motion_severity(m), 0.6, subject, region,
@@ -762,7 +838,7 @@ def findings(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> tuple[Findi
         out.append(Finding(FindingCode.SUBJECT_CUT, 1.0, 0.7, subject, None, {}))
     elif f.joint_cut:
         out.append(Finding(FindingCode.CUT_AT_JOINT, 0.3, 0.5, subject, None, {}))
-    out += _exposure_findings(f, p, subject)
+    out += _exposure_findings(f, ctx, p, subject)
     return tuple(out)
 
 
@@ -771,20 +847,43 @@ def _ramp(x: float, threshold: float, full: float) -> float:
     return max(0.0, min(1.0, 0.5 + 0.5 * (x - threshold) / (full - threshold)))
 
 
-def _exposure_findings(f: FrameFacts, p: FindingParams, subject: int | None) -> list[Finding]:
-    """Пересвет и недодержка главного объекта. Без главного объекта выводов нет: на
-    исключениях выбито 6–88 % кадра по замыслу (снег, белый фон, солнце в кадре)."""
+def _exposure_findings(
+    f: FrameFacts, ctx: SeriesContext, p: FindingParams, subject: int | None
+) -> list[Finding]:
+    """Пересвет и недодержка главного объекта — по нему самому. Без живого главного
+    объекта по самому кадру выводов нет (на исключениях выбито 6–88 % кадра по замыслу:
+    снег, белый фон, солнце в кадре) — только в сравнении с серией: выбиты света и
+    провалены тени у сцены (FindingParams.exposure_ev)."""
     t, frame = f.main_tones, f.frame_tones
-    if t is None or frame is None:
+    if frame is None:
         return []
-    if t.clipped >= p.over_clipped:
+    if t is not None and t.clipped >= p.over_clipped:
         severity = _ramp(t.clipped, p.over_clipped, p.over_full)
         evidence = {"clipped": t.clipped, "p50": t.p50}
         return [Finding(FindingCode.SUBJECT_OVEREXPOSED, severity, 0.5, subject, None, evidence)]
-    if t.p95 <= p.under_p95 and frame.p95 <= p.under_frame_p95 and t.p50 > p.silhouette_p50:
+    if (
+        t is not None
+        and t.p95 <= p.under_p95
+        and frame.p95 <= p.under_frame_p95
+        and t.p50 > p.silhouette_p50
+    ):
         severity = _ramp(-t.p95, -p.under_p95, -p.under_full)
         evidence = {"p95": t.p95, "p50": t.p50, "frame_p95": frame.p95}
         return [Finding(FindingCode.SUBJECT_UNDEREXPOSED, severity, 0.5, subject, None, evidence)]
+    ev = ev_offset(f, ctx)
+    if ev is None:
+        return []
+    own = frame if t is None else t
+    scene = t is None
+    over = FindingCode.HIGHLIGHTS_CLIPPED if scene else FindingCode.SUBJECT_OVEREXPOSED
+    under = FindingCode.SHADOWS_CRUSHED if scene else FindingCode.SUBJECT_UNDEREXPOSED
+    who = None if scene else subject
+    if ev >= p.exposure_ev and own.clipped >= p.over_clipped:
+        severity = _ramp(own.clipped, p.over_clipped, p.over_full)
+        return [Finding(over, severity, 0.5, who, None, {"ev": ev, "clipped": own.clipped})]
+    if ev <= -p.exposure_ev and frame.p95 <= p.exposure_dark_p95 and own.p50 > p.silhouette_p50:
+        severity = _ramp(-ev, p.exposure_ev, p.exposure_ev_full)
+        return [Finding(under, severity, 0.5, who, None, {"ev": ev, "frame_p95": frame.p95})]
     return []
 
 

@@ -12,11 +12,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from photoranker.analysis.findings import (
+    GAMMA,
     Expression,
     FindingParams,
     FrameFacts,
     at_level,
     common_level,
+    exposure_tone,
     findings,
     frame_ratio,
     series_context,
@@ -40,6 +42,8 @@ WEIGHTS: tuple[tuple[str, float], ...] = (
     (FindingCode.SOFT_OVERALL.value, -0.6),
     (FindingCode.SUBJECT_OVEREXPOSED.value, -0.6),
     (FindingCode.SUBJECT_UNDEREXPOSED.value, -0.6),
+    (FindingCode.HIGHLIGHTS_CLIPPED.value, -0.6),  # то же у сцены: в сравнении с серией
+    (FindingCode.SHADOWS_CRUSHED.value, -0.6),
     (FindingCode.SUBJECT_CUT.value, -0.5),
     (FindingCode.CUT_AT_JOINT.value, -0.15),
 )
@@ -99,23 +103,13 @@ NEUTRAL = (
     "eyes.open_min",
     "exposure.ev_off",
 )
-# Y′ — гамма-кодированная яркость: разница в ступенях экспозиции ≈ 2,2 · log2 отношения Y′
-GAMMA = 2.2
-MIN_TONE = 0.01  # темнее — тон не сравнивается: log2 у почти чёрного — шум
 
 
 def ev_offsets(facts: Sequence[FrameFacts | None]) -> list[float | None]:
     """Насколько (в ступенях, по модулю) кадр темнее или светлее медианы серии — по
-    середине тонов главного объекта, без него — кадра. В серии выбирают лучшую экспозицию
-    (docs/ROADMAP.md, раздел 6.2); у серии из одного кадра — 0."""
-
-    def tone(f: FrameFacts | None) -> float | None:
-        if f is None:
-            return None
-        t = f.main_tones if f.main_tones is not None else f.frame_tones
-        return None if t is None or t.p50 < MIN_TONE else t.p50
-
-    tones = [tone(f) for f in facts]
+    середине тонов главного объекта, без него — кадра (findings.exposure_tone). В серии
+    выбирают лучшую экспозицию (docs/ROADMAP.md, раздел 6.2); у серии из одного кадра — 0."""
+    tones = [None if f is None else exposure_tone(f) for f in facts]
     known = [t for t in tones if t is not None]
     if not known:
         return [None] * len(facts)

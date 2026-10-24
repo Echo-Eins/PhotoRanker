@@ -144,7 +144,8 @@ def test_manifest_passes_schema_and_tells_the_answer(env: Env) -> None:
     assert one["decision"]["rating"] == 4 and one["decision"]["user"] is None
     assert one["decision"]["system"]["reason"] == "Лучший в серии из 2"
     assert two["decision"]["value"] == "keep" and two["decision"]["rating"] == 2
-    assert two["decision"]["system"]["reason"].startswith("2-й из 2: резкость кадра — ")
+    # тот же снимок на 3,8 ступени темнее соседа по серии — главная причина в экспозиции
+    assert two["decision"]["system"]["reason"] == "2-й из 2: провалены тени"
     assert (two["decision"]["system"]["rank"], two["decision"]["system"]["of"]) == (2, 2)
     assert p["b/3.jpg"]["decision"]["system"]["reason"] == "Одиночный кадр без брака"
     # серия — группа со стабильным id; состав — в photos[].groups
@@ -328,11 +329,14 @@ def test_system_votes_and_final_values() -> None:
     assert final[PhotoId("b")] == "review" and final[PhotoId("e")] == "reject"
 
 
-def test_effects_and_texts() -> None:
+def test_effects_and_texts(monkeypatch: pytest.MonkeyPatch) -> None:
     v = verdict("x", 1, 0.0, rejected=True, findings=(closed(0.8),))
     assert mf.effect(closed(0.8), v) == "reject"
     assert mf.effect(closed(0.5), v) == "warn"  # слабее порога брака — только снижает балл
-    assert mf.effect(Finding(FindingCode.HIGHLIGHTS_CLIPPED, 0.5, 1, None, None, {}), v) == "info"
+    clipped = Finding(FindingCode.HIGHLIGHTS_CLIPPED, 0.5, 1, None, None, {})
+    assert mf.effect(clipped, v) == "warn"  # выбиты света у сцены — тоже снижают балл
+    monkeypatch.setattr(mf, "_WEIGHT", {})
+    assert mf.effect(clipped, v) == "info"  # находка без веса — только пометка
     who = Finding(FindingCode.EYES_CLOSED, 0.8, 0.9, 2, None, {})
     assert mf.finding_text(who, None) == "закрыты глаза у объекта №3"
     assert mf._zone(datetime.fromisoformat("2026-10-07T12:00:00+03:00")) == "+03:00"

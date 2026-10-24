@@ -237,6 +237,32 @@ def test_shake_panning_and_subject_motion() -> None:
     assert texture.frame_motion is None and codes(texture, best) == []
 
 
+def test_shake_of_a_soft_frame_with_weak_direction() -> None:
+    """Кадр мягок в серии, и края кадра уширены в одном направлении слабее motion_ratio (на
+    тексте и фактуре так выходит и заметный смаз): шевелёнка, а не «мягко всё», с тяжестью
+    по мягкости. Без мягкости та же направленность — не дефект; у расфокуса её нет."""
+    skew, round_ = (1.6, 1.0, 0.3), (1.1, 1.0, 0.3)
+    shaken = facts(report(ts(TargetLevel.FACE, 2.0), frame_sigma=1.9, frame_motion=skew), MAN)
+    defocus = facts(report(ts(TargetLevel.FACE, 2.0), frame_sigma=1.9, frame_motion=round_), MAN)
+    sharp = facts(report(ts(TargetLevel.FACE, 1.0), frame_motion=skew), MAN)
+    best = facts(SHARP, MAN)
+    assert shaken.frame_motion is None and shaken.frame_skew is not None
+    (f,) = findings(shaken, series_context([shaken, best]), P)
+    assert f.code is FindingCode.CAMERA_SHAKE
+    assert f.severity == pytest.approx(1.0)  # вдвое мягче лучшего — как у «мягко всё»
+    assert f.evidence["soft"] == pytest.approx(2.0)
+    assert codes(defocus, best) == [FindingCode.SOFT_OVERALL]
+    assert codes(sharp, best) == []
+    # лицо смазано поперёк направленности кадра — смаз объекта, не шевелёнка
+    across = facts(report(ts(TargetLevel.FACE, 2.5, motion=(3.0, 1.0, 0.3 + math.pi / 2)),
+                          frame_sigma=1.9, frame_motion=skew), MAN)  # fmt: skip
+    assert codes(across, best) == [FindingCode.SUBJECT_MOTION]
+    # пейзаж: мягкость — по самой резкой части кадра
+    scene = facts(report(frame_sigma=2.0, frame_motion=(1.6, 1.0, 0.0)))
+    assert codes(scene, facts(report(frame_sigma=1.0))) == [FindingCode.CAMERA_SHAKE]
+    assert codes(scene) == []  # одиночный кадр — сравнить не с чем
+
+
 def test_dynamics_of_limbs_is_not_a_defect() -> None:
     """LABELING v1.1: смазаны руки, ноги, волосы при резком лице — приём. У человека смаз
     только тела не считается; у животного или предмета — считается."""
@@ -481,6 +507,43 @@ def test_exposure_of_main_subject() -> None:
     assert run(tone(0.9, 1.0, clipped=0.5), 1.0, main=False) == []  # главное — кадр
     no_exposure = frame_facts(SHARP, Subjects((MAN,)), SIZE, P)
     assert no_exposure.frame_tones is None and findings(no_exposure, series_context([]), P) == ()
+
+
+def test_exposure_against_the_series() -> None:
+    """Сцена без живого объекта: по самому кадру выводов нет, а рядом с остальными кадрами
+    серии — есть: светлее медианы на ступень и больше и выбит — выбиты света; темнее, и
+    светлого в кадре нет, — провалены тени. Смена сюжета тоже сдвигает середину тонов, но
+    не выбивает света и оставляет светлое в кадре. У человека — то же по коже, если
+    абсолютные пороги промолчали."""
+
+    def scene(p50: float, p95: float, clipped: float = 0.0) -> FrameFacts:
+        rep = ExposureReport(Tones(5000, p50 / 2, p50, p95, clipped, 0.0), None, (), 1.0)
+        return frame_facts(report(), Subjects(()), SIZE, P, exposure=rep)
+
+    def found(f: FrameFacts, *others: FrameFacts) -> list[tuple[FindingCode, float]]:
+        return [(x.code, x.severity) for x in findings(f, series_context([f, *others]), P)
+                if x.code.value.startswith("exposure")]  # fmt: skip
+
+    normal = [scene(0.4, 0.8, 0.01), scene(0.42, 0.82, 0.01)]
+    ((code, severity),) = found(scene(0.8, 1.0, 0.15), *normal)
+    assert code is FindingCode.HIGHLIGHTS_CLIPPED and severity == pytest.approx(0.75)
+    ((code, severity),) = found(scene(0.1, 0.3), *normal)  # −4,4 ступени
+    assert code is FindingCode.SHADOWS_CRUSHED and severity == pytest.approx(1.0)
+    assert found(scene(0.1, 0.7), *normal) == []  # темнее, но светлое в кадре есть
+    assert found(scene(0.8, 1.0, 0.03), *normal) == []  # светлее, но не выбит
+    assert found(scene(0.8, 1.0, 0.3)) == []  # один кадр — сравнить не с чем
+    assert found(normal[0], *normal[1:]) == []
+
+    def man(p50: float, frame_p95: float) -> FrameFacts:
+        skin = Tones(5000, p50 / 2, p50, p50 * 1.6, 0.0, 0.0)
+        rep = ExposureReport(Tones(5000, 0.1, 0.3, frame_p95, 0.0, 0.0), None,
+                             (SubjectTones(0, skin, skin),), 1.0)  # fmt: skip
+        return frame_facts(SHARP, Subjects((MAN,)), SIZE, P, exposure=rep)
+
+    dark = man(0.22, 0.4)  # p95 кожи 0,35 — выше under_p95: по самому кадру не недодержка
+    assert found(dark) == []
+    ((code, _),) = found(dark, man(0.5, 0.9), man(0.52, 0.9))
+    assert code is FindingCode.SUBJECT_UNDEREXPOSED
 
 
 def test_exposure_region_face_or_body() -> None:

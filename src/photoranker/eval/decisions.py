@@ -12,8 +12,10 @@
 звёзд — не решён и в замер не входит.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from itertools import pairwise
 
 from photoranker.domain.decisions import Choice, Decision
 from photoranker.eval.metrics import (
@@ -26,6 +28,19 @@ from photoranker.eval.system import SystemOutput
 
 BASE = {Choice.BEST: 3.0, Choice.KEEP: 2.0, None: 1.0, Choice.REJECT: 0.0}
 KEPT = 2.0  # выбор «оставлен» и выше
+# Пауза длиннее — фотограф отвлёкся: в активное время отбора она не входит
+PAUSE = timedelta(minutes=5)
+
+
+def active_time(times: Iterable[datetime], pause: timedelta = PAUSE) -> float | None:
+    """Активное время отбора, секунды: сумма промежутков между соседними решениями, кроме
+    пауз длиннее pause. Время решения — последнее изменение кадра (каталог хранит только
+    его), поэтому передумывания укорачивают замер, а не удлиняют. None — решений меньше двух."""
+    ordered = sorted(times)
+    if len(ordered) < 2:
+        return None
+    gaps = [(b - a).total_seconds() for a, b in pairwise(ordered)]
+    return sum(g for g in gaps if g <= pause.total_seconds())
 
 
 def user_score(d: Decision | None) -> float | None:
@@ -45,6 +60,7 @@ class DecisionReport:
     best_agreed: int  # …и лучший кадр системы — среди оставленных им лучших
     rejects: BinaryScores  # брак фотографа против брака системы
     series_edits: int  # правок серий фотографом
+    active_s: float | None = None  # активное время отбора (active_time)
 
     @property
     def best_rate(self) -> float | None:
@@ -56,8 +72,9 @@ def decision_report(
     outputs: Mapping[str, SystemOutput],
     decisions: Mapping[str, Decision],
     series_edits: int = 0,
+    times: Iterable[datetime] = (),
 ) -> DecisionReport:
-    """outputs и decisions — по файлам съёмки."""
+    """outputs и decisions — по файлам съёмки; times — когда принимались решения."""
     scored = {f: s for f, o in outputs.items() if (s := user_score(decisions.get(f))) is not None}
     files = list(scored)
     groups = [outputs[f].series for f in files]
@@ -90,11 +107,25 @@ def decision_report(
         best_agreed,
         rejects,
         series_edits,
+        active_time(times),
     )
 
 
 def _pct(part: int, whole: int) -> str:
     return "—" if whole == 0 else f"{100 * part / whole:.0f} %"
+
+
+def _timing(r: DecisionReport) -> str:
+    if r.active_s is None:
+        return "Время отбора: не измерить — решений меньше двух"
+    if r.active_s <= 0:
+        return "Время отбора: не измерить — решения записаны разом (пакетом)"
+    minutes = r.active_s / 60
+    pace = r.decided / minutes if minutes > 0 else 0.0
+    return (
+        f"Время отбора: {minutes:.0f} мин активной работы (паузы дольше "
+        f"{PAUSE.seconds // 60} мин не в счёт), {pace:.0f} кадров в минуту".replace(".", ",")
+    )
 
 
 def format_decisions(r: DecisionReport) -> str:
@@ -108,6 +139,7 @@ def format_decisions(r: DecisionReport) -> str:
         f"({_pct(r.best_agreed, r.best_series)})",
         f"Брак: у фотографа {b.positives_reference}, у системы {b.positives_predicted}, "
         f"совпало {b.true_positives}",
+        _timing(r),
         "Внимание: фотограф видел подсказки системы — согласие завышено; для итоговых метрик "
         "нужна независимая разметка (photoranker eval со сведённым final.csv).",
     ]

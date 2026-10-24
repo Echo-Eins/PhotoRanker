@@ -407,7 +407,10 @@ def _eval_decisions(args: argparse.Namespace) -> int:
                 files[pid]: d for pid, d in catalog.decisions(shoot.id).items() if pid in files
             }
             edits = len(catalog.edits(shoot_scope(shoot.id), "series"))
-            print(format_decisions(decision_report(name, got[1], decisions, edits)))
+            times = [
+                datetime.fromisoformat(at) for at, _ in catalog.decision_times(shoot.id).values()
+            ]
+            print(format_decisions(decision_report(name, got[1], decisions, edits, times)))
     return 0
 
 

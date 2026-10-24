@@ -298,6 +298,7 @@ def test_cli_eval_from_decisions(
     text = capsys.readouterr().out
     assert "кадров с решением 3" in text and "совпало 3 (100 %)" in text
     assert "1 из 1" in text and "согласие завышено" in text
+    assert "решения записаны разом" in text  # одним пакетом — время одно
 
 
 def test_bootstrap_intervals() -> None:
@@ -372,3 +373,14 @@ def test_split_draw_is_reproducible(tmp_path: Path) -> None:
     path.write_text("{", encoding="utf-8")
     with pytest.raises(SplitError, match="повреждён"):
         read_split(path)
+
+
+def test_active_culling_time() -> None:
+    """Активное время — промежутки между решениями, кроме пауз длиннее 5 минут."""
+    from photoranker.eval.decisions import active_time
+
+    t0 = datetime(2026, 10, 24, 12, 0, 0)
+    at = [t0 + timedelta(seconds=s) for s in (0, 20, 50, 50 + 3600, 50 + 3630)]
+    assert active_time(at) == pytest.approx(20 + 30 + 30)  # час обеда не в счёт
+    assert active_time(reversed(at)) == pytest.approx(80)  # порядок не важен
+    assert active_time(at[:1]) is None

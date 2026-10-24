@@ -29,8 +29,10 @@ from photoranker.eval.calibrate import (
     STEPS,
     Bench,
     CalibrationError,
+    Disputed,
     Profile,
     calibrate,
+    disputed_of,
     format_calibration,
     load_shoot,
 )
@@ -381,6 +383,19 @@ def cmd_eval(args: argparse.Namespace) -> int:
         results.append(r)
         print(f"Эталон — разметка {shoot.labels.annotator}, проверяемый — система {model}")
         print(format_report(r, details=args.details))
+    disputed = sum((disputed_of(bench, sh, profile) for sh in bench.shoots), Disputed(0, 0, 0, 0))
+    if disputed.series:
+
+        def pct(v: float | None) -> str:
+            return "—" if v is None else f"{100 * v:.0f} %"
+
+        print(
+            f"\nСпорные серии (два лучших почти равны): {disputed.disputed} из "
+            f"{disputed.series} ({pct(disputed.share)}); лучший кадр системы — лучший и по "
+            f"разметке: в спорных {pct(disputed.rate(True))}, в остальных "
+            f"{pct(disputed.rate(False))} — основание решать о VLM для спорных "
+            "(docs/ROADMAP.md, раздел 7)"
+        )
     if len(results) > 1:
         s = Summary.of(results)
         print(

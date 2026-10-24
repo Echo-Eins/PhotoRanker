@@ -262,6 +262,57 @@ class Bench:
 # ---- метрики -----------------------------------------------------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class Disputed:
+    """Спорные серии системы (два лучших почти равны) против остальных: сколько их и как
+    часто лучший кадр системы — среди лучших по разметке. Основание решать о VLM для
+    спорных (docs/ROADMAP.md, раздел 7): она нужна, если спорных много и в них система
+    ошибается заметно чаще."""
+
+    series: int  # серий системы из двух и более кадров, где разметка выбрала лучший
+    disputed: int
+    best_disputed: int  # в спорных лучший системы — лучший и по разметке
+    best_other: int
+
+    @property
+    def share(self) -> float | None:
+        return self.disputed / self.series if self.series else None
+
+    def rate(self, disputed: bool) -> float | None:
+        n = self.disputed if disputed else self.series - self.disputed
+        hit = self.best_disputed if disputed else self.best_other
+        return hit / n if n else None
+
+    def __add__(self, other: Disputed) -> Disputed:
+        return Disputed(
+            self.series + other.series,
+            self.disputed + other.disputed,
+            self.best_disputed + other.best_disputed,
+            self.best_other + other.best_other,
+        )
+
+
+def disputed_of(bench: Bench, shoot: DevShoot, profile: Profile) -> Disputed:
+    ranking = bench.ranking(shoot, profile.series, profile.ranking)
+    by_file = shoot.labels.by_file()
+    series = disputed = best_disputed = best_other = 0
+    for s in ranking.items:
+        labeled = [
+            (v, lab) for v in s.verdicts if (lab := by_file.get(shoot.files.get(v.photo, "")))
+        ]
+        if len(labeled) < 2 or not any(lab.grade is Grade.BEST for _, lab in labeled):
+            continue
+        series += 1
+        top = min(labeled, key=lambda x: x[0].rank)
+        hit = top[1].grade is Grade.BEST and not top[0].rejected
+        if s.disputed:
+            disputed += 1
+            best_disputed += hit
+        else:
+            best_other += hit
+    return Disputed(series, disputed, best_disputed, best_other)
+
+
 def series_f1(bench: Bench, shoot: DevShoot, p: SeriesParams) -> float:
     ss = bench.series(shoot, p)
     of = {pid: s.index for s in ss.items for pid in s.photos}

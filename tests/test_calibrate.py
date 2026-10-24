@@ -267,6 +267,7 @@ def test_cli_split_calibrate_and_eval(
                "--split", str(split)])  # fmt: skip
     text = capsys.readouterr().out
     assert rc == 0 and "Всего съёмок 2" in text and "95 % интервалы" in text
+    assert "Спорные серии (два лучших почти равны): 0 из 6" in text  # профиль: A и B порознь
     assert "+ профиль calibration.json" in text
     # прежний вид — съёмка и файл разметки отдельно
     assert main([*base, "eval", "s1", str(paths["s1"]), "--split", str(split)]) == 0
@@ -384,3 +385,15 @@ def test_active_culling_time() -> None:
     assert active_time(at) == pytest.approx(20 + 30 + 30)  # час обеда не в счёт
     assert active_time(reversed(at)) == pytest.approx(80)  # порядок не важен
     assert active_time(at[:1]) is None
+
+
+def test_disputed_series_measure(bench: Bench) -> None:
+    """Основание решать о VLM: серии системы, где разметка выбрала лучший, — спорные и
+    остальные, и как часто лучший кадр системы — лучший и по разметке. Здесь резкость кадров
+    разная (спорных нет), а лучший системы — самый резкий, как и у разметки."""
+    from photoranker.eval.calibrate import Disputed, disputed_of
+
+    d = sum((disputed_of(bench, s, Profile()) for s in bench.shoots), Disputed(0, 0, 0, 0))
+    assert (d.series, d.disputed) == (4, 0)  # на съёмку: A+B (склеены) и C
+    assert d.share == 0 and d.rate(True) is None and d.rate(False) == 1.0
+    assert Disputed(4, 2, 1, 2).rate(True) == 0.5 and Disputed(4, 2, 1, 2).share == 0.5

@@ -118,6 +118,16 @@ SFACE = Asset(
 )
 PEOPLE_ASSETS: tuple[Asset, ...] = (SFACE,)
 
+# Место публикации моделей сборки: релиз GitHub и какие файлы в нём есть. Пишет
+# tools/publish_models.py; пока None — модели сборки ставятся из каталога (fetch --from).
+_RELEASE: str | None = None
+_PUBLISHED: frozenset[str] = frozenset()
+
+
+def _release_url(name: str) -> str | None:
+    return f"{_RELEASE}/{name}" if _RELEASE is not None and name in _PUBLISHED else None
+
+
 # Модели процесса моделей (ONNX Runtime), собраны tools/export_onnx.py. YOLO26 — fp16 для
 # видеокарты и fp32 для процессора; DINOv2 — fp32 везде (на видеокарте fp32 не медленнее
 # прежнего fp16 torch: 11,6 мс против 12,9, docs/F0.md). Эмбеддер — базовый, а не малый
@@ -143,13 +153,13 @@ _PINS = (
      "2234b4cb197438baa6b3b5c220d4526e809e2d62311042f3cd586d7f6f3121a9"),
 )  # fmt: skip
 DETECTION_ASSETS: tuple[Asset, ...] = tuple(
-    Asset(name, None, digest, "AGPL-3.0", _YOLO.format(task), built_from=source)
+    Asset(name, _release_url(name), digest, "AGPL-3.0", _YOLO.format(task), built_from=source)
     for name, task, source, digest in _PINS
 )
 EMBED_ASSETS: tuple[Asset, ...] = (
     Asset(
         name=f"{DINOV2}-fp32.onnx",
-        url=None,
+        url=_release_url(f"{DINOV2}-fp32.onnx"),
         sha256="25c2170526105da78c032941c4d1d6b537554e7081cc5ac93a753de04e48b048",
         license="Apache-2.0",
         source="DINOv2 ViT-B/14 (Meta AI): эмбеддинги кадров для серий; ONNX — export_onnx.py",
@@ -162,7 +172,7 @@ SIGLIP_VOCABULARY = "siglip2-vocab-ru.npz"
 SEMANTIC_ASSETS: tuple[Asset, ...] = (
     Asset(
         name=f"{SIGLIP_VISION}-fp32.onnx",
-        url=None,
+        url=_release_url(f"{SIGLIP_VISION}-fp32.onnx"),
         sha256="e3bf5367b7f57f64bf531be2cb5fe94844af66f54734b35668108bf7f5bb3aec",
         license="Apache-2.0",
         source="SigLIP 2 base-patch16-256 (Google): смысловой вектор кадра — сгустки по темам "
@@ -171,7 +181,7 @@ SEMANTIC_ASSETS: tuple[Asset, ...] = (
     ),
     Asset(
         name=SIGLIP_VOCABULARY,
-        url=None,
+        url=_release_url(SIGLIP_VOCABULARY),
         sha256="1836c03a6919a051ec277369ddfae335f7084750e8d0cc12bbb8f86702b92c8b",
         license="Apache-2.0",
         source="векторы подсказок SigLIP 2 для словаря тем tools/siglip_vocabulary.tsv: "
@@ -199,7 +209,7 @@ _RESTORE_PINS = (
      "c97b156a9053afe8ce935cb899257434bc0dd8733d98b3504edc896cb994ecd2"),
 )  # fmt: skip
 RESTORE_ASSETS: tuple[Asset, ...] = tuple(
-    Asset(name, None, digest, "MIT", _RESTORMER.format(task), built_from=source)
+    Asset(name, _release_url(name), digest, "MIT", _RESTORMER.format(task), built_from=source)
     for name, task, source, digest in _RESTORE_PINS
 )
 MODEL_ASSETS: tuple[Asset, ...] = (*DETECTION_ASSETS, *EMBED_ASSETS, *SEMANTIC_ASSETS)
@@ -294,7 +304,7 @@ def check_own_build(asset: Asset, path: Path, models_dir: Path) -> dict[str, str
     """Происхождение своей сборки: исходные веса и инструменты — закреплённые. → запись для
     own-builds.json; AssetError — почему не принята. Словарь тем (npz) метаданных не несёт:
     он принимается вместе с визуальной моделью тех же весов, уже принятой."""
-    if asset.url is not None or asset.built_from is None:
+    if asset.built_from is None:
         raise AssetError(f"{asset.name}: не модель сборки — своя сборка не принимается")
     digest = sha256_of(path)
     if not asset.name.endswith(".onnx"):
@@ -461,9 +471,14 @@ def fetch(
                     "КАТАЛОГ"
                 )
             if sha256_of(part) != asset.sha256:
-                if not own_build or asset.url is not None:
+                if (
+                    not own_build
+                    or asset.built_from is None
+                    or local is None
+                    or not local.is_file()
+                ):
                     part.unlink()
-                    hint = " (своя сборка — с --own-build)" if asset.url is None else ""
+                    hint = " (своя сборка — с --own-build)" if asset.built_from else ""
                     raise AssetError(f"{asset.name}: файл не совпал с закреплённым хэшем{hint}")
                 try:
                     record = check_own_build(asset, part, models_dir)

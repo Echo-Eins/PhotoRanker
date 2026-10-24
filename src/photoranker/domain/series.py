@@ -25,10 +25,29 @@ class Embedding:
 
 
 @dataclass(frozen=True, slots=True)
+class SeriesBoundary:
+    """Почему серия отделена от предыдущей серии той же камеры — объяснение границы и
+    основание отметить её сомнительной (близко к порогу — пусть посмотрит человек).
+
+    cut: orientation — другая ориентация кадра (правило 4); similarity — кадр не похож на
+    последние кадры прежней серии (сюжет, план, место); scale — крупность людей сменилась
+    (правило 3); composition — состав группы (правило 2); edit — так решил пользователь."""
+
+    cut: str
+    similarity: float | None  # сходство первого кадра с последними кадрами прежней серии
+    scale: float | None = None  # во сколько раз крупнее лица тех же людей (cut = scale)
+
+
+@dataclass(frozen=True, slots=True)
 class Series:
     index: int
     photos: tuple[PhotoId, ...]  # в порядке съёмки
     cohesion: float  # среднее сходство соседних кадров: для отладки порогов
+    # None — первая серия своей камеры: отделять её не от чего
+    boundary: SeriesBoundary | None = None
+    # наименьшее сходство кадра серии с её последними кадрами: близко к порогу — серия,
+    # возможно, из двух; None — в серии один кадр
+    weakest: float | None = None
 
     def __post_init__(self) -> None:
         if not self.photos:

@@ -45,6 +45,7 @@ from photoranker.analysis.people import (
     scale_changed,
 )
 from photoranker.domain.photo import PhotoId
+from photoranker.domain.series import SeriesBoundary
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,10 +144,15 @@ def same_orientation(a: Frame, b: Frame, tolerance: float) -> bool:
 class Segment:
     frames: tuple[Frame, ...]
     links: tuple[float, ...]  # сходство каждого кадра (кроме первого) с серией
+    boundary: SeriesBoundary | None = None  # почему отделена от прежней; None — первая
 
     @property
     def cohesion(self) -> float:
         return float(np.mean(self.links)) if self.links else 1.0
+
+    @property
+    def weakest(self) -> float | None:
+        return min(self.links) if self.links else None
 
 
 def link_similarity(series: Sequence[Frame], frame: Frame, lookback: int) -> float:
@@ -155,15 +161,21 @@ def link_similarity(series: Sequence[Frame], frame: Frame, lookback: int) -> flo
 
 
 def segment_stream(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
-    """Кадры одной камеры по времени → серии."""
+    """Кадры одной камеры по времени → серии; у каждой, кроме первой, — почему граница."""
     out: list[Segment] = []
     current: list[Frame] = []
     links: list[float] = []
     people: FramePeople | None = None  # люди опорного кадра серии — последнего с лицами
+    boundary: SeriesBoundary | None = None  # граница перед текущей серией
     for k, f in enumerate(frames):
+        cut = None
         if current:
             sim = link_similarity(current, f, p.lookback)
-            if same_orientation(current[-1], f, p.square_tolerance) and sim >= p.similarity:
+            if not same_orientation(current[-1], f, p.square_tolerance):
+                cut = SeriesBoundary("orientation", sim)
+            elif sim < p.similarity:
+                cut = SeriesBoundary("similarity", sim)
+            else:
                 change = people_change(people, f.people, p)
                 upcoming = frames[k + 1 : k + 1 + p.transient]
                 if change is None or (
@@ -174,11 +186,20 @@ def segment_stream(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
                     if change is None:  # кадр с мимолётным составом опорным не становится
                         people = _with_faces(f.people) or people
                     continue
-            out.append(Segment(tuple(current), tuple(links)))
-        current, links, people = [f], [], _with_faces(f.people)
+                cut = SeriesBoundary(change, sim, _scale(people, f.people, p))
+            out.append(Segment(tuple(current), tuple(links), boundary))
+        current, links, people, boundary = [f], [], _with_faces(f.people), cut
     if current:
-        out.append(Segment(tuple(current), tuple(links)))
+        out.append(Segment(tuple(current), tuple(links), boundary))
     return out
+
+
+def _scale(series: FramePeople | None, people: FramePeople | None, p: SeriesParams) -> float | None:
+    """Во сколько раз крупнее лица тех же людей — для объяснения границы."""
+    if series is None or people is None:
+        return None
+    alignment = align(series, people, p.people)
+    return None if alignment is None else alignment.scale
 
 
 def find_series(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:

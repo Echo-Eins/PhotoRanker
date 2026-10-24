@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from photoranker.analysis.series import SeriesParams
 from photoranker.assets import FACE_ASSETS, missing
 from photoranker.domain.geometry import Box, Disk, Point
 from photoranker.domain.photo import CameraId, CaptureInfo, ShootId, TimeSource
@@ -447,15 +448,19 @@ def test_series_in_photo_summary(env: Env, photo_factory: Callable[..., Path]) -
         assert shoot is not None
         assert Runner(catalog, pipeline, workers=0, models=runtime).run(shoot).failed == 0
         data = library.photos(env.shoot_id)
-        # астронавт дважды, кофе, кошка — три серии
-        assert data["series"] == {"count": 3}
+        # астронавт дважды, кофе, кошка — три серии; у второй и третьей — почему граница
+        assert data["series"]["count"] == 3
+        first, second, third = data["series"]["items"]
+        assert first["cut"] is None and first["size"] == 2 and first["weakest"] > 0.99
+        assert second["cut"] == third["cut"] == "similarity" and second["size"] == 1
+        assert second["similarity"] < SeriesParams().similarity and second["weakest"] is None
         assert [p["series"] for p in data["photos"]] == [0, 0, 1, 2]
         photo_factory("c/5.jpg", "camera", taken=datetime(2026, 10, 7, 12, 1, 0))
         ingest_directory(catalog, env.root / "shoot", "Съёмка")
         assert [p["series"] for p in library.photos(env.shoot_id)["photos"]] == [0, 0, 1, 2, None]
         Runner(catalog, pipeline, workers=0, models=runtime).run(shoot)
         data = library.photos(env.shoot_id)
-        assert data["series"] == {"count": 4}
+        assert data["series"]["count"] == 4
         assert [p["series"] for p in data["photos"]] == [0, 0, 1, 2, 3]
     library.close()
 

@@ -182,3 +182,25 @@ def test_passerby_walking_by_does_not_split_however_long() -> None:
     a, aw = one(0.36), one(0.36, extra=walker)
     frames = framed([("a", a), ("w1", aw), ("w2", aw), ("w3", aw), ("c", a)])
     assert series(frames) == [["a", "w1", "w2", "w3", "c"]]
+
+
+def test_boundary_says_which_rule_cut() -> None:
+    """У каждой серии, кроме первой в потоке камеры, — почему граница: ориентация, сходство
+    (и какое), крупность (и во сколько раз); самое слабое звено — наименьшее сходство кадра
+    с серией."""
+    v = vec(0)
+    low = vec(0, np.arccos(0.6))
+    frames = [
+        frame("h1", 0.0, v), frame("h2", 1.0, vec(0, 0.3)),
+        frame("v", 2.0, v, w=4000, h=6000),
+        frame("w", 3.0, low, w=4000, h=6000),
+    ]  # fmt: skip
+    first, portrait, other = find_series(frames, P)
+    assert first.boundary is None and first.weakest == pytest.approx(float(np.cos(0.3)), abs=0.01)
+    assert portrait.boundary is not None and portrait.boundary.cut == "orientation"
+    assert other.boundary is not None and other.boundary.cut == "similarity"
+    assert other.boundary.similarity == pytest.approx(0.6, abs=1e-4)
+    assert portrait.weakest is None  # один кадр
+    scaled = find_series(framed([("a", one(0.40)), ("b", one(0.25))]), P)
+    b = scaled[1].boundary
+    assert b is not None and b.cut == "scale" and b.scale == pytest.approx(0.25 / 0.40, rel=0.02)

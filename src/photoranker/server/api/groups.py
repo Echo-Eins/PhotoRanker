@@ -59,9 +59,16 @@ def regroup(request: Request, g: Group) -> None:
 def list_groups(
     request: Request, shoot_id: str | None = None, kind: GroupKind | None = None
 ) -> dict[str, Any]:
-    """Группы съёмки (shoot_id) или библиотеки (без него)."""
-    catalog = services(request).db.catalog()
+    """Группы съёмки (shoot_id) или библиотеки (без него). Группы съёмки сначала сверяются
+    с последним расчётом серий и событий (как у манифеста): съёмка, посчитанная командной
+    строкой, иначе осталась бы без групп, и правку серии было бы некуда записать."""
+    s = services(request)
+    catalog = s.db.catalog()
     shoot = None if shoot_id is None else ShootId(shoot_id)
+    if shoot is not None and catalog.shoot_by_id(shoot) is not None:
+        from photoranker.server.regroup import refresh_shoot
+
+        refresh_shoot(catalog, shoot, s.library.display)
     return {"groups": [group_json(g) for g in G.groups(catalog, shoot, kind)]}
 
 

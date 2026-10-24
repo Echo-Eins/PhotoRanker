@@ -2,7 +2,7 @@
 состав людей из объектов кадра (analysis.people)."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from typing import Any, ClassVar
 
@@ -11,18 +11,21 @@ from photoranker.analysis.people import frame_people
 from photoranker.analysis.series import Frame, SeriesParams, find_series
 from photoranker.domain.edits import apply_edits
 from photoranker.domain.photo import PhotoId
-from photoranker.domain.series import Series, SeriesSet
+from photoranker.domain.series import Series, SeriesBoundary, SeriesSet
 from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS, Role
 from photoranker.pipeline.stage import ShootContext, ShootStage, source_digest
 from photoranker.storage.catalog import capture_sort_key
+
+EDITED = SeriesBoundary("edit", None)
 
 
 @dataclass(frozen=True)
 class SeriesStage(ShootStage[SeriesSet]):
     implementation: ClassVar[str] = "series.similarity"
     # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав;
-    # 5: прохожий по развороту корпуса (LABELING v1.1); 6: правки пользователя поверх
-    version: ClassVar[int] = 6
+    # 5: прохожий по развороту корпуса (LABELING v1.1); 6: правки пользователя поверх;
+    # 7: причина границы и самое слабое звено серии — для объяснения и сомнительных границ
+    version: ClassVar[int] = 7
     provides: ClassVar[Role[Any]] = SERIES
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
     # перенос кадра между сериями, разделение, объединение (docs/GROUPS.md, раздел 3):
@@ -57,25 +60,27 @@ class SeriesStage(ShootStage[SeriesSet]):
                 )
             )
         segments = find_series(frames, self.settings)
-        items = [Series(0, tuple(f.photo for f in s.frames), s.cohesion) for s in segments]
+        items = [
+            Series(0, tuple(f.photo for f in s.frames), s.cohesion, s.boundary, s.weakest)
+            for s in segments
+        ]
         items += [Series(0, (rec.id,), 1.0) for rec in alone]
         order = {rec.id: i for i, rec in enumerate(ctx.photos)}
         edits = ctx.edits("series")
         if edits:
-            auto = {s.photos: s.cohesion for s in items}
+            auto = {s.photos: s for s in items}
             vectors = {f.photo: f.vector for f in frames}
             edited = apply_edits([list(s.photos) for s in items], edits)
             items = []
             for group in edited:
                 photos = tuple(sorted((PhotoId(p) for p in group), key=order.__getitem__))
-                cohesion = auto.get(photos)
-                if cohesion is None:  # серию собрала правка
-                    cohesion = _cohesion(photos, vectors)
-                items.append(Series(0, photos, cohesion))
+                same = auto.get(photos)
+                if same is None:  # серию собрала правка: граница — решение пользователя
+                    same = Series(0, photos, _cohesion(photos, vectors), EDITED, None)
+                items.append(same)
         items.sort(key=lambda s: order[s.photos[0]])
         return SeriesSet(
-            self.implementation,
-            tuple(Series(i, s.photos, s.cohesion) for i, s in enumerate(items)),
+            self.implementation, tuple(replace(s, index=i) for i, s in enumerate(items))
         )
 
 

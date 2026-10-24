@@ -29,6 +29,7 @@ from PIL import Image
 
 from photoranker.analysis import findings
 from photoranker.analysis.findings import FindingParams
+from photoranker.analysis.series import SeriesParams
 from photoranker.analysis.sharpness.render import tile_rgba
 from photoranker.domain.decisions import MAX_RATING, Choice, Decision
 from photoranker.domain.exposure import ExposureReport, Tones
@@ -375,6 +376,51 @@ class Item:
     path: Path
 
 
+# Граница серии сомнительна, если решение было близко к порогу: сходство — в пределах
+# SIMILARITY_DOUBT от порога, крупность — в пределах SCALE_DOUBT (во столько раз) от
+# предела правила 3. Такие места страница предлагает проверить первыми: ошибка серии —
+# это и ошибка выбора лучшего кадра.
+SIMILARITY_DOUBT = 0.05
+SCALE_DOUBT = 1.1
+
+
+@dataclass(frozen=True)
+class SeriesView:
+    index: dict[PhotoId, int]
+    items: tuple[dict[str, Any], ...]
+
+    @staticmethod
+    def of(ss: SeriesSet, p: SeriesParams) -> SeriesView:
+        items = []
+        for s in ss.items:
+            b = s.boundary
+            join = b is not None and (
+                (b.cut == "similarity" and b.similarity is not None
+                 and b.similarity >= p.similarity - SIMILARITY_DOUBT)
+                or (b.cut == "scale" and b.scale is not None
+                    and abs(math.log(b.scale)) <= math.log(p.scale_ratio * SCALE_DOUBT))
+            )  # fmt: skip
+            split = s.weakest is not None and s.weakest < p.similarity + SIMILARITY_DOUBT
+            items.append(
+                {
+                    "index": s.index,
+                    "size": len(s.photos),
+                    "cut": None if b is None else b.cut,
+                    "similarity": None if b is None else b.similarity,
+                    "scale": None if b is None else b.scale,
+                    "weakest": s.weakest,
+                    # граница сомнительна: возможно, это одна серия с предыдущей
+                    "joinDoubt": join,
+                    # внутри есть кадр, едва похожий на серию: возможно, серий две
+                    "splitDoubt": split,
+                }
+            )
+        return SeriesView({pid: s.index for s in ss.items for pid in s.photos}, tuple(items))
+
+    def json(self) -> dict[str, Any]:
+        return {"count": len(self.items), "items": list(self.items)}
+
+
 # ---- библиотека ---------------------------------------------------------------------------
 
 
@@ -396,7 +442,7 @@ class Library:
         self._fp = {role: display.fingerprint(role) for role in DISPLAY_ROLES}
         # серий может не быть в конвейере (нет эмбеддера) — тогда страница группирует по паузам
         self._series_fp = display.fingerprint("series") if display.has("series") else None
-        self._series_cache: dict[ShootId, tuple[str | None, tuple[int, dict[PhotoId, int]]]] = {}
+        self._series_cache: dict[ShootId, tuple[str | None, SeriesView]] = {}
         self._ranking_fp = display.fingerprint("ranking") if display.has("ranking") else None
         self._exposure_fp = display.fingerprint("exposure") if display.has("exposure") else None
         self._ranking_cache: dict[ShootId, tuple[str | None, Ranked]] = {}
@@ -495,7 +541,7 @@ class Library:
                     **self._base(item, names.get(pid)),
                     **decision_json(d),
                     "analysis": _analysis_state([st[r] for r in STATUS_ROLES]),
-                    "series": None if series is None else series[1].get(pid),
+                    "series": None if series is None else series.index.get(pid),
                     "verdict": None if ranked is None else verdict_summary(ranked.get(pid)),
                     **self._summary(pid, st["focus"], st["faces"]),
                 }
@@ -509,7 +555,7 @@ class Library:
                 "revision": shoot.revision,
             },
             "photos": photos,
-            "series": None if series is None else {"count": series[0]},
+            "series": None if series is None else series.json(),
             "ranking": None
             if ranked is None
             else {"model": ranked.model, "disputed": ranked.disputed},
@@ -601,8 +647,8 @@ class Library:
         self._summaries[key] = summary
         return summary
 
-    def _series(self, shoot_id: ShootId) -> tuple[int, dict[PhotoId, int]] | None:
-        """Серии по сходству: число серий и номер серии каждого кадра; None — серий нет
+    def _series(self, shoot_id: ShootId) -> SeriesView | None:
+        """Серии по сходству: номер серии каждого кадра и описание серий; None — серий нет
         (не считались или нет эмбеддера). Кадры, импортированные после расчёта, в них не
         входят — у них номер отсутствует, страница покажет их отдельно."""
         if self._series_fp is None:
@@ -614,8 +660,9 @@ class Library:
         cached = self._series_cache.get(shoot_id)
         if cached is not None and cached[0] == a.created_at:
             return cached[1]
-        ss = decode(SeriesSet, a.payload)
-        value = (len(ss.items), {pid: s.index for s in ss.items for pid in s.photos})
+        stage = self.display.stage("series")
+        settings = getattr(stage, "settings", SeriesParams())
+        value = SeriesView.of(decode(SeriesSet, a.payload), settings)
         self._series_cache[shoot_id] = (a.created_at, value)
         return value
 

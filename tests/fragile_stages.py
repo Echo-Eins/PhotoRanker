@@ -21,6 +21,11 @@ WIDTH = Role("t_width", Scope.PHOTO, Width)
 CRASH, HANG, HOG = 333, 334, 335
 
 
+def broken_init(*_: object) -> None:
+    """Инициализатор рабочего процесса, который не поднимается: сломанная среда."""
+    raise ImportError("среда рабочего процесса сломана")
+
+
 @dataclass(frozen=True)
 class FragileStage(PhotoStage[Width]):
     implementation: ClassVar[str] = "test.fragile"

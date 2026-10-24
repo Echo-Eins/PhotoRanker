@@ -506,6 +506,24 @@ def test_sandbox_survives_crash_hang_and_memory_bomb() -> None:
         quick.close()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="RLIMIT_AS — только Linux и macOS")
+def test_sandbox_limit_is_headroom_over_loaded_libraries() -> None:
+    """Предел — сверх библиотек: пулы потоков OpenBLAS (в OpenCV и в numpy) резервируют
+    адресное пространство по числу ядер — на 24 потоках 4,1 ГиБ до чтения файла, и
+    абсолютные 4 ГиБ роняли там каждую проверку загруженного файла. Малый предел пропускает
+    чтение в его пределах и останавливает то, что за ним."""
+    from tests.sandbox_targets import with_opencv
+
+    sandbox = Sandbox(max_memory=512 << 20, timeout_s=60)
+    try:
+        assert sandbox.call(with_opencv, 256 << 20) == 256 << 20
+        with pytest.raises(SandboxError, match="памяти"):
+            sandbox.call(with_opencv, 2 << 30)
+        assert sandbox.call(with_opencv, 1 << 20) == 1 << 20  # и снова — в новом процессе
+    finally:
+        sandbox.close()
+
+
 def test_png_upload_and_pixel_limit(tmp_path: Path) -> None:
     """Предел пикселей проверяется в процессе песочницы до того, как файл станет кадром."""
     buf = io.BytesIO()

@@ -576,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
             "--worker-memory",
             type=parse_size,
             default=12 << 30,
-            help="предел памяти процесса анализа (Linux, macOS), например 12G",
+            help="предел памяти процесса анализа сверх его библиотек (Linux, macOS), например 12G",
         )
         if command == "serve":
             p.add_argument(

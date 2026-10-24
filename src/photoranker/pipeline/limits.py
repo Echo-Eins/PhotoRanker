@@ -3,8 +3,15 @@
 Файл из сети может быть «бомбой распаковки» или ронять декодер. Поэтому декодирование и
 чтение метаданных идут в отдельных процессах с пределом адресного пространства
 (RLIMIT_AS): превысивший его процесс получает MemoryError (или падает), а не съедает
-память сервера. В Windows RLIMIT нет — там остаются пределы пикселей и размера файла."""
+память сервера. В Windows RLIMIT нет — там остаются пределы пикселей и размера файла.
 
+Предел — сверх того, что процесс уже занял библиотеками: их пулы потоков (OpenBLAS в
+OpenCV и в numpy, арены malloc на каждый поток) резервируют адресное пространство по
+числу ядер — на 24 потоках 4,1 ГиБ ещё до чтения файла, а резидентно из них десятки
+мегабайт. Абсолютный предел ронял бы на такой машине каждый процесс, а не бомбу."""
+
+import importlib
+import mmap
 import os
 import re
 
@@ -19,12 +26,31 @@ def parse_size(text: str) -> int:
     return int(float(m.group(1)) * _UNITS[m.group(2).upper()])
 
 
+# Библиотеки, которые декодирование всё равно загрузит, — до предела: их резерв адресного
+# пространства растёт с числом ядер и в предел на сам файл не входит.
+PRELOAD = ("numpy", "cv2")
+
+
+def address_space() -> int:
+    """Адресное пространство процесса (VmSize), байт; 0 — не узнать (не Linux)."""
+    try:
+        with open("/proc/self/statm", "rb") as f:
+            pages = int(f.read().split()[0])
+    except OSError, ValueError, IndexError:
+        return 0
+    return pages * mmap.PAGESIZE
+
+
 def limit_memory(max_bytes: int | None) -> None:
-    """Предел адресного пространства этого процесса; None — без предела."""
+    """Предел адресного пространства этого процесса — max_bytes сверх уже занятого
+    библиотеками (PRELOAD); None — без предела."""
     if max_bytes is None or os.name == "nt":
         return
     import resource
 
+    for module in PRELOAD:
+        importlib.import_module(module)
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
-    soft = max_bytes if hard == resource.RLIM_INFINITY else min(max_bytes, hard)
+    wanted = address_space() + max_bytes
+    soft = wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
     resource.setrlimit(resource.RLIMIT_AS, (soft, hard))

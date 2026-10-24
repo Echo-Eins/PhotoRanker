@@ -20,3 +20,10 @@ def hog() -> int:
 
 def double(x: int) -> int:
     return 2 * x
+
+
+def with_opencv(size: int) -> int:
+    """Как настоящее чтение файла: OpenCV (с его пулом потоков OpenBLAS) и буфер size байт."""
+    import cv2  # noqa: F401 — загрузка библиотеки и есть проверка
+
+    return len(bytearray(size))

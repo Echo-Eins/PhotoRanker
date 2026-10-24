@@ -63,14 +63,19 @@ def test_memory_limit_turns_bomb_into_stage_error(tmp_path: Path) -> None:
 
 
 def test_broken_environment_is_not_blamed_on_frames(tmp_path: Path) -> None:
-    """Процессы не запускаются вовсе (предел памяти меньше интерпретатора) — это ошибка
-    запуска, а не кадров: ни один кадр не помечен, следующий запуск посчитает всё."""
+    """Процессы не запускаются вовсе (инициализатор падает: модули не импортируются) — это
+    ошибка запуска, а не кадров: ни один кадр не помечен, следующий запуск посчитает всё.
+    (Малый предел памяти так больше не ломает: он — сверх библиотек, pipeline.limits.)"""
+    from concurrent.futures import ProcessPoolExecutor
+
     from photoranker.pipeline.runner import WorkersBrokenError
+    from tests.fragile_stages import broken_init
 
     frames(tmp_path / "shoot", [100, 101, 102])
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
-        broken = Runner(catalog, PIPELINE, workers=2, memory_limit=32 << 20)
+        broken = Runner(catalog, PIPELINE, workers=2)
+        broken._pool = lambda workers: ProcessPoolExecutor(workers, initializer=broken_init)
         with pytest.raises(WorkersBrokenError):
             broken.run(shoot)
         assert catalog.fetch("SELECT * FROM artifacts") == []

@@ -52,6 +52,29 @@ def test_pause_does_not_decide() -> None:
     assert series([frame("x", 0.0, a), frame("y", 60.0, high)]) == [["x", "y"]]
 
 
+def test_threshold_follows_the_shoot() -> None:
+    """Порог под съёмку: у телефона соседние кадры почти одинаковы (≈ 0,99), и другой сюжет на
+    том же фоне (0,80) — новая серия: порог — медиана соседних минус 0,08, не выше 0,9. С
+    постоянным порогом (relative ≥ 1) — склеены; пар меньше relative_min_pairs — постоянный."""
+    from photoranker.analysis.series import stream_threshold
+
+    other = SCENES[0] * 0.8 + SCENES[1] * 0.6
+    other /= np.linalg.norm(other)
+
+    def near(v: np.ndarray) -> np.ndarray:
+        noise = RNG.normal(size=64) * 0.012
+        return ((v + noise) / np.linalg.norm(v + noise)).astype(np.float32)
+
+    frames = [frame(f"a{i}", float(i), near(SCENES[0])) for i in range(8)]
+    frames += [frame(f"b{i}", 8.0 + i, near(other)) for i in range(8)]
+    base = SeriesParams(similarity=0.75)
+    assert stream_threshold(frames, base) == pytest.approx(0.9)
+    assert [len(s) for s in series(frames, base)] == [8, 8]
+    assert [len(s) for s in series(frames, SeriesParams(similarity=0.75, relative=1.0))] == [16]
+    few = frames[6:10]  # 3 пары — порог постоянный
+    assert stream_threshold(few, base) == 0.75 and series(few, base) == [[f.photo for f in few]]
+
+
 def test_orientation_change_splits() -> None:
     v = vec(0)
     frames = [
@@ -129,6 +152,30 @@ def test_scale_change_splits_series() -> None:
     ]
     # без объектов кадра (None) люди не сравниваются
     assert series(framed([("a", one(0.4)), ("b", None), ("c", one(0.2))])) == [["a", "b"], ["c"]]
+
+
+def test_scale_only_by_the_group_and_checked_by_bodies() -> None:
+    """Крупность — по членам группы: прохожие вдали (лицо 1–2 % высоты) подошли ближе ×2 —
+    план тот же. У человека во весь рост рамка лица от поворота головы 0,08 → 0,055 (×0,69),
+    а тело то же — та же серия; тело тоже ×0,69 — новая."""
+
+    def far(face: float) -> FramePeople:  # прохожий вдали: лицо и тело мельче члена группы
+        return FramePeople(1.5, (Person(Box(0.2, 0.5, 0.2 + face * 2, 0.5 + face * 7),
+                                        Box(0.2, 0.5, 0.2 + face, 0.5 + face)),))  # fmt: skip
+
+    assert series(framed([("a", far(0.01)), ("b", far(0.02))])) == [["a", "b"]]
+
+    def standing(face: float, body: float) -> FramePeople:  # во весь рост: тело не у краёв
+        return FramePeople(1.5, (Person(Box(0.6, 0.05, 0.85, 0.05 + body),
+                                        Box(0.7, 0.06, 0.7 + face, 0.06 + face)),))  # fmt: skip
+
+    turned = framed([("a", standing(0.08, 0.85)), ("b", standing(0.055, 0.84))])
+    assert series(turned) == [["a", "b"]]
+    farther = framed([("a", standing(0.08, 0.85)), ("b", standing(0.055, 0.585))])
+    assert series(farther) == [["a"], ["b"]]
+    (_, cut) = find_series(farther, P)
+    assert cut.boundary is not None and cut.boundary.cut == "scale"
+    assert cut.boundary.scale == pytest.approx(0.585 / 0.85)  # тело: перемена меньше лица
 
 
 def test_composition_change_splits_series() -> None:

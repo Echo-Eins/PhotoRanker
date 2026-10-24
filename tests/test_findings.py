@@ -399,6 +399,19 @@ def test_closed_eyes_of_group_members() -> None:
     assert closed == [(0, 1.0), (1, 0.7)]
 
 
+def test_eyes_only_when_the_main_subject_is_a_person() -> None:
+    """Главного объекта нет (человек мельче порога заметности — пейзаж с человеком у края)
+    или главный — не человек: моргание людей в кадре — не дефект, в брак не уводит."""
+    small = person(0, 0.08, face(closed=True))  # заметность ниже min_main_prominence 0,1
+    f = facts(SHARP, small)
+    assert f.main_subject is None and f.closed_eyes == ()
+    dog = Subject(1, SubjectCategory.ANIMAL, "dog", Box(100, 300, 600, 900), 0.9, None, None,
+                  None, (), 0.6)  # fmt: skip
+    owner = person(0, 0.2, face(closed=True))
+    with_dog = facts(report(ts(TargetLevel.BODY, 1.0, subject=1)), dog, owner)
+    assert with_dog.main_subject is dog and with_dog.closed_eyes == ()
+
+
 def test_iris_decides_between_closed_and_looking_down() -> None:
     """Веки сомкнуты по мерам — решает радужка: видна тёмная полоска (взгляд вниз,
     NRW-153: 0,08) — полузакрыт; одни ресницы (NRW-130: 0) — закрыт, даже если по мерам
@@ -478,8 +491,13 @@ def test_scene_without_main_subject() -> None:
     scene = facts(report(frame_sigma=2.0))
     best = facts(report(frame_sigma=1.0))
     assert scene.main is None and codes(scene, best) == [FindingCode.SOFT_OVERALL]
-    shaken = facts(report(frame_motion=(3.0, 1.0, 0.0)))
+    shaken = facts(report(frame_sigma=2.0, frame_motion=(3.0, 1.0, 0.0)))
     assert codes(shaken, best) == [FindingCode.CAMERA_SHAKE]
+    # направлен, но резок, как сосед того же вида (рябь на воде, сетка) — не шевелёнка;
+    # одиночный — сравнить не с чем, решает направленность
+    rippled = facts(report(frame_sigma=1.2, frame_motion=(3.0, 1.0, 0.0)))
+    assert codes(rippled, best) == []
+    assert codes(rippled) == [FindingCode.CAMERA_SHAKE]
 
 
 def test_motion_degrees_and_severity_scale() -> None:

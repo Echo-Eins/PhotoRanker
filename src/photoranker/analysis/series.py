@@ -6,15 +6,18 @@
 - новая серия — где сменилась ориентация кадра (правило 4), где кадр не похож на
   последние кадры текущей серии (сменился сюжет, план, место), где заметно сменилась
   крупность людей (правило 3) или состав группы (правило 2);
-- «похож» — сходство эмбеддингов не ниже порога. Эмбеддинг — патчи DINOv2 по сетке 3×3
-  (stages/embedding.py): сходство чувствительно к компоновке, крупности и ракурсу, а не
-  только к смыслу кадра — так ближе к правилам 2 и 3;
+- «похож» — сходство эмбеддингов не ниже порога потока камеры (stream_threshold: под
+  съёмку — у телефона серийные кадры почти одинаковы, и порог выше). Эмбеддинг — патчи
+  DINOv2 по сетке 3×3 (stages/embedding.py): сходство чувствительно к компоновке,
+  крупности и ракурсу, а не только к смыслу кадра — так ближе к правилам 2 и 3;
 - сравнение с несколькими последними кадрами серии, а не только с соседним: если один
   кадр серии ушёл в сторону (сработала чужая вспышка, кто-то заслонил часть кадра),
   следующий всё равно сравнивается с прежними и остаётся в серии. Кадр же совсем другого
   сюжета — граница: вернулись к сюжету после него — новая серия (правило 1);
 - крупность и состав — по людям, сопоставленным между кадрами (analysis.people): кадр
-  сравнивается с последним кадром серии, где есть лица. Смена состава, которая через
+  сравнивается с последним кадром серии, где есть лица. Крупность — по членам группы
+  (прохожие вдали плана не меняют) и, где тела видны целиком, сверяется с телами: рамку
+  лица меняет и поворот головы (people.shot_scale). Смена состава, которая через
   кадр-другой откатывается к прежнему (прохожий за группой, детектор на кадр потерял
   человека), серию не рвёт: решение смотрит на несколько кадров вперёд. Крупность — во сколько раз
   выросли или уменьшились лица тех же людей; состав — не потерялся ли член группы (лицо
@@ -30,8 +33,10 @@
 """
 
 import math
+import statistics
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Literal
 
 import numpy as np
@@ -44,6 +49,7 @@ from photoranker.analysis.people import (
     align,
     composition_changed,
     scale_changed,
+    shot_scale,
 )
 from photoranker.domain.photo import PhotoId
 from photoranker.domain.series import SeriesBoundary
@@ -57,6 +63,16 @@ class SeriesParams:
     # серии парка (тот же цветник с разных точек), ниже — склеиваются кадры людей с другого
     # ракурса. 0,75 — середина плато 0,725–0,775.
     similarity: float = 0.75
+    # Порог под съёмку. Постоянный порог мерился на зеркалках, а у телефона серийные кадры
+    # почти одинаковы: медиана сходства соседних кадров съёмки — 0,976 (Dep1, 126 кадров)
+    # против 0,864 у NRW и 0,536 у Apolda, и другой сюжет на том же фоне — 0,75–0,78 (две
+    # машины во дворе музея, крепость и мост с той же воды) — проходит порог 0,75. Поток
+    # камеры режется по порогу не ниже медианы сходства его соседних кадров (одной
+    # ориентации) минус relative, но не выше similarity_max; меньше relative_min_pairs пар —
+    # порог similarity. relative ≥ 1 — порог постоянный.
+    relative: float = 0.08
+    similarity_max: float = 0.9
+    relative_min_pairs: int = 10
     lookback: int = 3  # с сколькими последними кадрами серии сравнивать
     square_tolerance: float = 0.1  # кадр ближе к квадрату — подходит к любой ориентации
     # Правило 3: лица тех же людей стали крупнее или мельче больше чем в scale_ratio раз —
@@ -106,7 +122,7 @@ def people_change(
     alignment = align(series, people, p.people)
     if alignment is None:
         return None
-    if scale_changed(alignment, p.scale_ratio):
+    if scale_changed(shot_scale(series, people, alignment, p.people), p.scale_ratio):
         return "scale"
     if p.composition and composition_changed(series, people, alignment, p.people):
         return "composition"
@@ -149,6 +165,7 @@ class Segment:
     frames: tuple[Frame, ...]
     links: tuple[float, ...]  # сходство каждого кадра (кроме первого) с серией
     boundary: SeriesBoundary | None = None  # почему отделена от прежней; None — первая
+    threshold: float | None = None  # порог сходства потока камеры (stream_threshold)
 
     @property
     def cohesion(self) -> float:
@@ -164,8 +181,22 @@ def link_similarity(series: Sequence[Frame], frame: Frame, lookback: int) -> flo
     return float((recent @ frame.vector).max())
 
 
+def stream_threshold(frames: Sequence[Frame], p: SeriesParams) -> float:
+    """Порог сходства потока камеры: медиана сходства соседних кадров одной ориентации
+    минус relative, в пределах similarity…similarity_max (SeriesParams.relative)."""
+    sims = [
+        float(a.vector @ b.vector)
+        for a, b in pairwise(frames)
+        if same_orientation(a, b, p.square_tolerance)
+    ]
+    if len(sims) < p.relative_min_pairs:
+        return p.similarity
+    return min(max(p.similarity, statistics.median(sims) - p.relative), p.similarity_max)
+
+
 def segment_stream(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
-    """Кадры одной камеры по времени → серии; у каждой, кроме первой, — почему граница."""
+    """Кадры одной камеры по времени → серии; у каждой, кроме первой, — почему граница.
+    Порог сходства — p.similarity (поток под свой порог настраивает find_series)."""
     out: list[Segment] = []
     current: list[Frame] = []
     links: list[float] = []
@@ -191,19 +222,19 @@ def segment_stream(frames: Sequence[Frame], p: SeriesParams) -> list[Segment]:
                         people = _with_faces(f.people) or people
                     continue
                 cut = SeriesBoundary(change, sim, _scale(people, f.people, p))
-            out.append(Segment(tuple(current), tuple(links), boundary))
+            out.append(Segment(tuple(current), tuple(links), boundary, p.similarity))
         current, links, people, boundary = [f], [], _with_faces(f.people), cut
     if current:
-        out.append(Segment(tuple(current), tuple(links), boundary))
+        out.append(Segment(tuple(current), tuple(links), boundary, p.similarity))
     return out
 
 
 def _scale(series: FramePeople | None, people: FramePeople | None, p: SeriesParams) -> float | None:
-    """Во сколько раз крупнее лица тех же людей — для объяснения границы."""
+    """Во сколько раз крупнее план (people.shot_scale) — для объяснения границы."""
     if series is None or people is None:
         return None
     alignment = align(series, people, p.people)
-    return None if alignment is None else alignment.scale
+    return None if alignment is None else shot_scale(series, people, alignment, p.people)
 
 
 def find_series(
@@ -219,7 +250,8 @@ def find_series(
     for stream in streams.values():
         timed = sorted((f for f in stream if f.time is not None), key=lambda f: f.time or 0.0)
         untimed = [f for f in stream if f.time is None]
-        segments += segment_stream([*timed, *untimed], p)
+        ordered = [*timed, *untimed]
+        segments += segment_stream(ordered, replace(p, similarity=stream_threshold(ordered, p)))
     order = {f.photo: i for i, f in enumerate(frames)}
 
     def key(s: Segment) -> tuple[bool, float, int]:

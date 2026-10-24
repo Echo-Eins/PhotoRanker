@@ -14,8 +14,9 @@
 внутри серии камера меняется мало), и преобразование уточняется по всем сошедшимся парам.
 Без правила наименьшей перемены выбор между опорами с одной сошедшейся парой (одно лицо в
 кадре a, три в b) зависел бы от порядка перебора — и вместе с ним крупность и состав.
-Масштаб выравнивания — смена крупности (правило 3). Координаты — в долях высоты кадра:
-обрезка по ширине и формат кадра их не меняют.
+Смена крупности (правило 3, shot_scale) — масштаб по лицам членов группы, сверенный с
+телами там, где они видны целиком. Координаты — в долях высоты кадра: обрезка по ширине и
+формат кадра их не меняют.
 
 Группа (group) — люди, ради которых снят кадр: лицо видно, оно целиком в кадре (у края
 обрезан прохожий или край толпы), не меньше min_face высоты кадра (люди в парке, зал
@@ -61,6 +62,12 @@ class PeopleParams:
     # профиль — 0,1–0,9.
     sideways: float = 1.0
     shoulder_confidence: float = 0.5  # точки плеч позы — не ниже такой уверенности
+    # Крупность сверяется с телом только у стоящего во весь рост: рамка не ближе body_edge к
+    # верху и низу кадра и выше standing своих ширин. У сидящих, по пояс и у края кадра рамку
+    # меняют стол, руки и край: на NRW (бенчмарк серий) сверка без этих условий отменила 6
+    # верных границ крупности (у тел 0,01–0,99 высоты и ширина 0,27 → 0,56), F1 0,975 → 0,942.
+    body_edge: float = 0.03
+    standing: float = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -212,6 +219,44 @@ def composition_changed(
     return False
 
 
-def scale_changed(alignment: Alignment, ratio: float) -> bool:
-    """Крупность сменилась больше чем в ratio раз (правило 3)."""
-    return abs(math.log(alignment.scale)) > math.log(ratio)
+def shot_scale(
+    a: FramePeople, b: FramePeople, alignment: Alignment, p: PeopleParams
+) -> float | None:
+    """Во сколько раз крупнее план (правило 3) — по людям, ради которых снят кадр: из каждой
+    сопоставленной пары хоть один — член группы своего кадра (group). Прохожие вдали и край
+    толпы подходят и удаляются, а план тот же: на набережной лица прохожих 1–2 % высоты
+    кадра выросли ×1,76 и рвали серию. Если тела пары видны целиком в обоих кадрах, мерится
+    и отношение тел, и берётся меньшая перемена: рамку лица меняет и поворот головы
+    (181833 → 181834: лицо 243 → 166 px, тело 1697 → 1681). None — судить не по кому."""
+    members_a, members_b = set(group(a, p)), set(group(b, p))
+    pairs = [(i, j) for i, j in alignment.pairs if i in members_a or j in members_b]
+    if not pairs:
+        return None
+    fa, fb = a.faces, b.faces
+    face = statistics.median(fb[j].height / fa[i].height for i, j in pairs)
+    bodies = [
+        b.people[j].box.height / a.people[i].box.height
+        for i, j in pairs
+        if _whole(a.people[i], p) and _whole(b.people[j], p)
+    ]
+    if not bodies:
+        return face
+    return min(face, statistics.median(bodies), key=lambda s: abs(math.log(s)))
+
+
+def _whole(person: Person, p: PeopleParams) -> bool:
+    """Человек стоит во весь рост: тело найдено детектором (а не только по лицу), не
+    обрезано краем кадра по высоте — у обрезанного рамка растёт медленнее лица, при
+    приближении она упирается в край, — и вытянуто (standing)."""
+    box = person.box
+    return (
+        box != person.face
+        and box.y0 >= p.body_edge
+        and box.y1 <= 1 - p.body_edge
+        and box.height >= p.standing * box.width
+    )
+
+
+def scale_changed(scale: float | None, ratio: float) -> bool:
+    """Крупность сменилась больше чем в ratio раз (правило 3); None — судить не по кому."""
+    return scale is not None and abs(math.log(scale)) > math.log(ratio)

@@ -26,8 +26,9 @@ class SeriesStage(ShootStage[SeriesSet]):
     # 2: крупность (правило 3); 3: люди сопоставляются, состав (2); 4: мимолётный состав;
     # 5: прохожий по развороту корпуса (LABELING v1.1); 6: правки пользователя поверх;
     # 7: причина границы и самое слабое звено серии — для объяснения и сомнительных границ;
-    # 8: часы камер — серии разных камер по поправленному времени
-    version: ClassVar[int] = 8
+    # 8: часы камер — серии разных камер по поправленному времени; 9: порог сходства под
+    # съёмку (analysis.series.stream_threshold), крупность — по группе и телам
+    version: ClassVar[int] = 9
     provides: ClassVar[Role[Any]] = SERIES
     requires: ClassVar[tuple[Role[Any], ...]] = (EMBEDDING, SUBJECTS)
     # перенос кадра между сериями, разделение, объединение (docs/GROUPS.md, раздел 3):
@@ -67,7 +68,9 @@ class SeriesStage(ShootStage[SeriesSet]):
         )
         segments = find_series(frames, self.settings, {c.camera: c.offset_s for c in clocks})
         items = [
-            Series(0, tuple(f.photo for f in s.frames), s.cohesion, s.boundary, s.weakest)
+            Series(
+                0, tuple(f.photo for f in s.frames), s.cohesion, s.boundary, s.weakest, s.threshold
+            )
             for s in segments
         ]
         items += [Series(0, (rec.id,), 1.0) for rec in alone]

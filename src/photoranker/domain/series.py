@@ -48,6 +48,9 @@ class Series:
     # наименьшее сходство кадра серии с её последними кадрами: близко к порогу — серия,
     # возможно, из двух; None — в серии один кадр
     weakest: float | None = None
+    # порог сходства, по которому резался поток камеры (под съёмку, analysis.series); None —
+    # серию собрала правка или кадр без эмбеддинга
+    threshold: float | None = None
 
     def __post_init__(self) -> None:
         if not self.photos:

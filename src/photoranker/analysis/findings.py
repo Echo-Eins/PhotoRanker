@@ -499,7 +499,16 @@ def frame_facts(
         # хвост при резкой голове зверя
         motion = None
     persons = [s for s in subjects.items if s.category is SubjectCategory.PERSON]
-    members = [persons[i] for i in group(frame_people(subjects, size, people), people)]
+    # Глаза — у главного человека и его группы (LABELING: в группе — у любого). Главный
+    # не человек или его нет (пейзаж, человек мельче min_main_prominence) — люди в кадре не
+    # главные, и их моргание не дефект: женщина у края кадра реки (заметность 0,08) уводила
+    # пейзаж в брак.
+    by_person = subject is not None and subject.category is SubjectCategory.PERSON
+    members = (
+        [persons[i] for i in group(frame_people(subjects, size, people), people)]
+        if by_person
+        else []
+    )
     states = [(s, face_eyes_state(s.face, p)) for s in members if s.face is not None]
 
     def eyes(state: str) -> tuple[tuple[int, bool], ...]:
@@ -712,15 +721,22 @@ class SeriesContext:
     same_view: float
     tones: tuple[float, ...] = ()  # exposure_tone кадров серии
 
-    def best_frame(self, view: npt.NDArray[np.float32] | None) -> float | None:
-        """Наименьшая σ самой резкой части среди кадров того же вида (сходство не ниже
-        same_view); вид неизвестен (у кадра или у соседа) — сравнивается со всеми."""
-        sigmas = [
+    def _same(self, view: npt.NDArray[np.float32] | None) -> list[float]:
+        return [
             sigma
             for sigma, other in self.frames
             if view is None or other is None or float(view @ other) >= self.same_view
         ]
+
+    def best_frame(self, view: npt.NDArray[np.float32] | None) -> float | None:
+        """Наименьшая σ самой резкой части среди кадров того же вида (сходство не ниже
+        same_view); вид неизвестен (у кадра или у соседа) — сравнивается со всеми."""
+        sigmas = self._same(view)
         return min(sigmas) if sigmas else None
+
+    def same_view_frames(self, view: npt.NDArray[np.float32] | None) -> int:
+        """Сколько кадров серии того же вида (вместе с самим кадром)."""
+        return len(self._same(view))
 
 
 def series_context(
@@ -795,7 +811,16 @@ def is_shake(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> bool:
     та же, и вопрос только, смаз это или расфокус."""
     if f.frame_motion is not None:
         if f.main is None:
-            return True  # главное — кадр, и он смазан
+            # главное — кадр, и он смазан. Есть кадры того же вида — смазанный ещё и мягче
+            # лучшего из них: у воды, сеток и текста направленность кадра высока и у резкого
+            # (река с катера, 50 Мп: у соседей 1,62–1,75, у 160351 — 2,46 при σ кадра 1,33 от
+            # лучшего соседа; ложная шевелёнка уводила в брак). Шевелёнка без главного объекта
+            # (28 снимков телефона, смаз 5 px на экране) — σ кадра 1,47–6,6 от исходника в 27
+            # случаях из 28. Одиночный кадр сравнить не с чем — решает направленность.
+            if ctx.same_view_frames(f.view) < 2:
+                return True
+            fr = frame_ratio(f, ctx)
+            return fr is not None and fr >= p.soft_ratio
         if f.main_motion is not None:
             return _angle_diff(f.frame_motion.angle, f.main_motion.angle) <= p.shake_angle
         rel = target_ratio(f, ctx)

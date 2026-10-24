@@ -422,6 +422,7 @@ def _grid(lo: float, hi: float, step: float) -> tuple[float, ...]:
 
 SERIES_AXES: tuple[Axis[SeriesParams], ...] = (
     _field_axis("similarity", _grid(0.6, 0.95, 0.025)),
+    _field_axis("relative", (1.0, 0.12, 0.1, 0.08, 0.06)),  # 1 — порог постоянный
     _field_axis("lookback", (1, 2, 3, 4)),
     _field_axis("scale_ratio", (1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.5, 1.75, 10.0)),
     _field_axis("transient", (0, 1, 2, 3)),

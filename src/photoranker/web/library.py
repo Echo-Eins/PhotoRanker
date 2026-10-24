@@ -401,13 +401,14 @@ class SeriesView:
             camera = None if cameras is None else cameras.get(s.photos[0])
             shift = shifted.get(camera) if camera is not None else None
             b = s.boundary
+            threshold = p.similarity if s.threshold is None else s.threshold  # порог съёмки
             join = b is not None and (
                 (b.cut == "similarity" and b.similarity is not None
-                 and b.similarity >= p.similarity - SIMILARITY_DOUBT)
+                 and b.similarity >= threshold - SIMILARITY_DOUBT)
                 or (b.cut == "scale" and b.scale is not None
                     and abs(math.log(b.scale)) <= math.log(p.scale_ratio * SCALE_DOUBT))
             )  # fmt: skip
-            split = s.weakest is not None and s.weakest < p.similarity + SIMILARITY_DOUBT
+            split = s.weakest is not None and s.weakest < threshold + SIMILARITY_DOUBT
             items.append(
                 {
                     "index": s.index,

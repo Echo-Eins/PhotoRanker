@@ -90,6 +90,9 @@ extend-immutable-calls = [
 
 [tool.mypy]
 python_version = "3.14"
+# Проверка одинакова на любой машине: ветки под os.name mypy не различает, и в Windows те же
+# исходники давали 11 ошибок (resource, os.O_NOFOLLOW, faulthandler.register)
+platform = "linux"
 strict = true
 warn_unreachable = true
 mypy_path = "src"

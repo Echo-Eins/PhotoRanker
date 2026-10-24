@@ -22,17 +22,11 @@ from photoranker.storage.catalog import Catalog
 from photoranker.web.app import create_app
 from photoranker.web.previews import PreviewCache
 from photoranker.web.session import LabelingSession
+from tests.browser import find_chrome
 
 pytestmark = pytest.mark.slow
 
-CHROME = next(
-    (
-        p
-        for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser")
-        if (p := shutil.which(name))
-    ),
-    None,
-)
+CHROME = find_chrome()
 NODE = shutil.which("node")
 SCRIPT = Path(__file__).parent / "web" / "e2e_labeling.mjs"
 

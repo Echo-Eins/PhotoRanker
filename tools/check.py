@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tests.browser import find_chrome  # noqa: E402 — поиск Chrome — один с тестами
 
 
 def run(*args: str, cwd: Path = ROOT) -> None:
@@ -17,21 +19,13 @@ def run(*args: str, cwd: Path = ROOT) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--e2e", action="store_true", help="нужен Chrome/Chromium в PATH")
+    parser.add_argument("--e2e", action="store_true", help="нужен Chrome/Chromium")
     args = parser.parse_args()
     node, cargo = shutil.which("node"), shutil.which("cargo")
     if node is None or cargo is None:
         parser.error("нужны Node.js >=22 и Rust из desktop/Cargo.toml в PATH")
-    if args.e2e and not any(
-        shutil.which(x)
-        for x in (
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium",
-            "chromium-browser",
-        )
-    ):
-        parser.error("для --e2e нужен Chrome/Chromium в PATH")
+    if args.e2e and find_chrome() is None:
+        parser.error("для --e2e нужен Chrome/Chromium (PATH, обычное место, $PHOTORANKER_CHROME)")
     run(sys.executable, "--version")
     run(node, "--version")
     run(cargo, "--version")

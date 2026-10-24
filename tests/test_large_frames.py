@@ -40,12 +40,13 @@ W68, H68 = 10096, 6732  # 67,97 Мп
 
 _MEASURE = """
 import json, resource, sys, time
+from pathlib import Path
 import cv2
 cv2.setNumThreads(1)
 from photoranker.analysis.sharpness import SharpnessParams, frame_map, frame_sharpness
 from photoranker.domain.photo import Orientation
 from photoranker.imaging.decode import load_rgb
-path, mode, orientation = sys.argv[1], sys.argv[2], Orientation(int(sys.argv[3]))
+path, mode, orientation = Path(sys.argv[1]), sys.argv[2], Orientation(int(sys.argv[3]))
 rss = lambda: resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
 base = rss()
 t0 = time.process_time()
@@ -127,6 +128,7 @@ def measure(path: Path, mode: str, orientation: int = 1) -> dict[str, object]:
         ("full", 1, 1020, 12.5),  # полное разрешение: +679 МБ, 3,1 с
     ],
 )
+@pytest.mark.skipif(os.name == "nt", reason="пик памяти — ru_maxrss (resource), только POSIX")
 def test_68mp_memory_and_time(
     frame68: Path, mode: str, orientation: int, max_extra_mb: float, max_map_s: float
 ) -> None:
@@ -146,7 +148,7 @@ def test_68mp_memory_and_time(
 def test_68mp_through_pipeline(frame68: Path, tmp_path: Path) -> None:
     shoot_dir = tmp_path / "shoot"
     shoot_dir.mkdir()
-    (shoot_dir / "a.jpg").symlink_to(frame68)
+    os.link(frame68, shoot_dir / "a.jpg")  # жёсткая: символьная в Windows требует прав
     with Catalog(tmp_path / "library.db") as catalog:
         shoot, report = ingest_directory(catalog, shoot_dir, "big")
         assert report.added == 1

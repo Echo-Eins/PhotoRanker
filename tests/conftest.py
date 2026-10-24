@@ -111,7 +111,12 @@ def photo_factory(tmp_path: Path) -> Callable[..., Path]:
 
 
 def models_ready(*assets: Asset) -> bool:
-    """Можно ли считать настоящие модели: есть onnxruntime и все файлы (fetch-models)."""
+    """Можно ли считать настоящие модели: есть onnxruntime и нужные файлы (fetch-models);
+    fp16 — необязателен, как и у приложения (assets.optional)."""
     from importlib.util import find_spec
 
-    return find_spec("onnxruntime") is not None and not missing(assets, default_models_dir())
+    from photoranker.assets import required
+
+    return find_spec("onnxruntime") is not None and not missing(
+        required(assets), default_models_dir()
+    )

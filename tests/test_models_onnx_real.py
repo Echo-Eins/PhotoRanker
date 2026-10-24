@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 import pytest
 
-from photoranker.assets import MODEL_ASSETS, missing
+from photoranker.assets import MODEL_ASSETS, missing, required
 from photoranker.pipeline.models import (
     LoadedModel,
     ModelRuntime,
@@ -35,11 +35,17 @@ from photoranker.pipeline.models import (
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.pose import YoloPoseStage
-from tests.onnx_reference_inputs import REFERENCE, SCALES, reference_inputs
+from tests.onnx_reference_inputs import (
+    REFERENCE,
+    SCALES,
+    SKIMAGE_IMAGES,
+    reference_inputs,
+    skimage_digest,
+)
 
 MODELS = default_models_dir()
 pytestmark = pytest.mark.skipif(
-    find_spec("onnxruntime") is None or bool(missing(MODEL_ASSETS, MODELS)),
+    find_spec("onnxruntime") is None or bool(missing(required(MODEL_ASSETS), MODELS)),
     reason="нет onnxruntime или моделей ONNX (photoranker fetch-models)",
 )
 
@@ -214,8 +220,13 @@ def test_reference_inputs_are_what_the_reference_saw(
     inputs: dict[str, np.ndarray],
     reference: dict,  # type: ignore[type-arg]
 ) -> None:
-    """Эталон снят на тех же файлах: иначе сравнение ничего не доказывает."""
+    """Эталон снят на тех же снимках: иначе сравнение ничего не доказывает. Файлы
+    репозитория — те же байты; картинки scikit-image выкладываются в PNG при прогоне, и их
+    байты зависят от сборки zlib (в Windows — другие), поэтому у них сверяются пиксели."""
     for name, entry in reference["images"].items():
+        if name in SKIMAGE_IMAGES:
+            assert str(inputs[f"{name}/pixels"]) == skimage_digest(name), name
+            continue
         assert str(inputs[f"{name}/id"]) == entry["id"], name
     assert Path(REFERENCE / "dinov2_grid3.npy").is_file()
 

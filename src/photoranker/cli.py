@@ -23,7 +23,7 @@ from photoranker.analysis.sharpness import (
     frame_sharpness,
 )
 from photoranker.analysis.sharpness.render import render_overlay
-from photoranker.assets import ALL_ASSETS, AssetError, fetch
+from photoranker.assets import ALL_ASSETS, AssetError, fetch, optional
 from photoranker.eval.bootstrap import Summary, bootstrap
 from photoranker.eval.calibrate import (
     STEPS,
@@ -161,12 +161,29 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 def cmd_fetch_models(args: argparse.Namespace) -> int:
     models_dir = args.models_dir or default_models_dir()
     try:
-        fetch(ALL_ASSETS, models_dir, force=args.force, source=args.source)
+        unavailable = fetch(
+            ALL_ASSETS, models_dir, force=args.force, source=args.source, own_build=args.own_build
+        )
     except (OSError, AssetError) as e:
         print(f"не удалось: {e}", file=sys.stderr)
         return 1
     for asset in ALL_ASSETS:
-        print(f"  {asset.name}: {asset.source}; лицензия {asset.license}")
+        if asset not in unavailable:
+            print(f"  {asset.name}: {asset.source}; лицензия {asset.license}")
+    needed = [a.name for a in unavailable if not optional(a)]
+    faster = [a.name for a in unavailable if optional(a)]
+    if needed:
+        print(
+            f"не установлены (места публикации нет — нужен каталог сборки, --from): "
+            f"{', '.join(needed)}; без них не считается то, что от них зависит "
+            "(photoranker analyze предупредит)",
+            file=sys.stderr,
+        )
+    if faster:
+        print(
+            f"без ускорения на видеокарте (fp16 нет — берётся fp32): {', '.join(faster)}",
+            file=sys.stderr,
+        )
     return 0
 
 
@@ -724,6 +741,12 @@ def main(argv: list[str] | None = None) -> int:
         help="взять файлы из этого каталога (сборка tools/export_onnx.py), а не из сети",
     )
     p.add_argument("--force", action="store_true", help="заменить, даже если файлы на месте")
+    p.add_argument(
+        "--own-build",
+        action="store_true",
+        help="принять свою сборку (--from): другой torch даёт другие байты — файл принимается, "
+        "если собран из закреплённых весов закреплёнными инструментами (docs/MODELS.md)",
+    )
     p.set_defaults(func=cmd_fetch_models)
 
     p = sub.add_parser("shoots", help="список съёмок")

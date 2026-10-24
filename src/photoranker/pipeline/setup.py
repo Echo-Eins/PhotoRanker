@@ -17,7 +17,9 @@ from photoranker.assets import (
     SEMANTIC_ASSETS,
     Asset,
     AssetError,
+    is_own_build,
     missing,
+    required,
     verify_cached,
 )
 from photoranker.pipeline.defaults import default_pipeline
@@ -52,7 +54,8 @@ def analysis_setup(
         )
     runtime = None
     if not no_models:
-        absent_models = missing(DETECTION_ASSETS, models_dir)
+        # fp16 — ускорение на видеокарте: без него там fp32 (assets.optional)
+        absent_models = missing(required(DETECTION_ASSETS), models_dir)
         if not _onnxruntime_present():
             warnings.append(
                 "нет onnxruntime: детекция, поза, объекты и цели фокуса не считаются; "
@@ -72,6 +75,16 @@ def analysis_setup(
             )
         else:
             runtime = ModelRuntime(models_dir=models_dir, device=device)
+    own = [
+        a.name
+        for a in (*DETECTION_ASSETS, *EMBED_ASSETS, *SEMANTIC_ASSETS)
+        if is_own_build(a, models_dir)
+    ]
+    if runtime is not None and own:
+        warnings.append(
+            f"модели {', '.join(own)} — своя сборка (принята fetch-models --own-build по "
+            "закреплённым весам и инструментам; байты — не авторской сборки)"
+        )
     embed_absent = missing(EMBED_ASSETS, models_dir) or (
         list(EMBED_ASSETS) if _wrong_versions(EMBED_ASSETS, models_dir) else []
     )
@@ -112,9 +125,12 @@ def _onnxruntime_present() -> bool:
 
 
 def _wrong_versions(assets: tuple[Asset, ...], models_dir: Path) -> str:
-    """Имена файлов, не совпавших с закреплённым хэшем (пусто — все верны)."""
+    """Имена файлов, не совпавших с закреплённым хэшем (пусто — все верны). Необязательный
+    файл (fp16), которого нет, — не ошибка; который есть — сверяется, как остальные."""
     wrong = []
     for asset in assets:
+        if not asset.path(models_dir).is_file() and asset not in required([asset]):
+            continue
         try:
             verify_cached(asset, models_dir)
         except AssetError:

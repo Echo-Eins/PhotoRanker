@@ -11,11 +11,11 @@ import numpy as np
 import pytest
 
 from photoranker.analysis.people import PeopleParams, align, frame_people
-from photoranker.assets import DETECTION_ASSETS, EMBED_ASSETS, FACE_ASSETS
+from photoranker.assets import DETECTION_ASSETS, EMBED_ASSETS, FACE_ASSETS, own_builds
 from photoranker.domain.series import Embedding, SeriesSet
 from photoranker.domain.subjects import Subjects
 from photoranker.ingest import ingest_directory
-from photoranker.pipeline.models import ModelRuntime
+from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS
 from photoranker.pipeline.runner import Runner
@@ -62,7 +62,10 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
             a = catalog.artifact(photo_scope(pid), "embedding", pipeline.fingerprint(EMBEDDING))
             assert a is not None and a.payload is not None
             e = decode(Embedding, a.payload)
-            assert e.model == f"dinov2-base-fp32.onnx@{EMBED_ASSETS[0].sha256[:16]}"
+            # имя модели — по самому файлу: у своей сборки (own-builds.json) — её хэш
+            own = own_builds(default_models_dir()).get(EMBED_ASSETS[0].name, {})
+            digest = own.get("sha256", EMBED_ASSETS[0].sha256)
+            assert e.model == f"dinov2-base-fp32.onnx@{digest[:16]}"
             assert e.vector.shape == (768 * 9,)  # grid3: 9 клеток по 768
             vec[name] = e.vector
         # клетки нормированы, и сходство векторов — среднее сходство клеток

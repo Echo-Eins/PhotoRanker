@@ -56,7 +56,25 @@ def reference_inputs(scratch: Path) -> dict[str, np.ndarray]:
         out[f"{name}/embed"] = embed_input(working, stage.short_side, stage.patch)
         out[f"{name}/semantic"] = SemanticStage().square(working)
         out[f"{name}/id"] = np.array(content_id(path))
+        # пиксели файла: у картинок scikit-image байты PNG зависят от сборки zlib и Pillow
+        # (в Windows — другие), а снимок тот же, если пиксели — те же
+        out[f"{name}/pixels"] = np.array(
+            _pixels_digest(np.asarray(Image.open(path).convert("RGB")))
+        )
     return out
+
+
+def _pixels_digest(rgb: np.ndarray) -> str:
+    import hashlib
+
+    return hashlib.sha256(np.ascontiguousarray(rgb, np.uint8).tobytes()).hexdigest()
+
+
+def skimage_digest(name: str) -> str:
+    """Пиксели картинки scikit-image — те, на которых снят эталон."""
+    from skimage import data
+
+    return _pixels_digest(np.asarray(Image.fromarray(getattr(data, name)()).convert("RGB")))
 
 
 def main() -> int:

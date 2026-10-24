@@ -5,12 +5,13 @@
 
     pairwise_scores     — группировка в серии (Pairwise F1 из презентации);
     binary_scores       — дефект есть или нет: F1 и каппа Коэна (Macro-F1 — среднее F1 по группам);
+    pooled              — сложить счёт дефекта по нескольким съёмкам;
     weighted_kappa      — согласие по порядковой шкале (оценки кадров 1–4);
     preference_scores   — совпадение предпочтений внутри серий («попарные предпочтения»).
 """
 
 from collections import Counter
-from collections.abc import Hashable, Sequence
+from collections.abc import Hashable, Iterable, Sequence
 from dataclasses import dataclass
 from itertools import combinations
 
@@ -105,6 +106,18 @@ def binary_scores(reference: Sequence[bool], predicted: Sequence[bool]) -> Binar
         positives_reference=sum(map(bool, reference)),
         positives_predicted=sum(map(bool, predicted)),
         true_positives=sum(1 for a, b in zip(reference, predicted, strict=True) if a and b),
+    )
+
+
+def pooled(scores: Iterable[BinaryScores]) -> BinaryScores:
+    """Сложить счёт по съёмкам: F1 по всем кадрам вместе, а не среднее F1 съёмок (у редких
+    дефектов на одной съёмке F1 — 0 или 1)."""
+    items = list(scores)
+    return BinaryScores(
+        sum(s.n for s in items),
+        sum(s.positives_reference for s in items),
+        sum(s.positives_predicted for s in items),
+        sum(s.true_positives for s in items),
     )
 
 

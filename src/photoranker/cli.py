@@ -1,16 +1,21 @@
 """Командная строка: импорт съёмки, анализ, просмотр карты резкости одного файла."""
 
 import argparse
+import hashlib
+import json
 import math
 import os
 import sys
 from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
 from photoranker import paths
+from photoranker.analysis.ranking import MODEL
 from photoranker.analysis.sharpness import (
     DEFAULT_MAX_MEGAPIXELS,
     SharpnessParams,
@@ -19,14 +24,26 @@ from photoranker.analysis.sharpness import (
 )
 from photoranker.analysis.sharpness.render import render_overlay
 from photoranker.assets import ALL_ASSETS, AssetError, fetch
-from photoranker.eval.system import evaluate, system_outputs
+from photoranker.eval.bootstrap import Summary, bootstrap
+from photoranker.eval.calibrate import (
+    STEPS,
+    Bench,
+    CalibrationError,
+    Profile,
+    calibrate,
+    format_calibration,
+    load_shoot,
+)
+from photoranker.eval.decisions import decision_report, format_decisions
+from photoranker.eval.system import system_outputs
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
 from photoranker.ingest import ingest_directory
 from photoranker.labels.agreement import compare, format_report
 from photoranker.labels.check import check_labels
 from photoranker.labels.csvio import read_labels, template_rows, write_rows
-from photoranker.labels.model import RULES_VERSION, Issue
+from photoranker.labels.model import RULES_VERSION, Issue, ShootLabels
+from photoranker.labels.split import DEFAULT_SPLIT, SplitError, draw, read_split, write_split
 from photoranker.pipeline.defaults import default_pipeline
 from photoranker.pipeline.limits import parse_size
 from photoranker.pipeline.models import (
@@ -38,7 +55,7 @@ from photoranker.pipeline.runner import Runner, default_workers
 from photoranker.pipeline.setup import analysis_setup
 from photoranker.server.config import ServerConfig
 from photoranker.server.datadir import DataDir
-from photoranker.storage.catalog import Catalog
+from photoranker.storage.catalog import Catalog, shoot_scope
 
 
 def default_library() -> Path:
@@ -251,29 +268,217 @@ def cmd_labels_agree(args: argparse.Namespace) -> int:
     return 0
 
 
+def _labeled(items: list[str]) -> list[tuple[str, Path]]:
+    """СЪЁМКА=РАЗМЕТКА…; одна пара — можно и прежним видом «СЪЁМКА РАЗМЕТКА»."""
+    if len(items) == 2 and "=" not in items[0]:
+        return [(items[0], Path(items[1]))]
+    out = []
+    for item in items:
+        name, sep, path = item.partition("=")
+        if not sep or not name or not path:
+            raise SystemExit(f"ожидалось СЪЁМКА=ФАЙЛ_РАЗМЕТКИ, получено {item!r}")
+        out.append((name, Path(path)))
+    return out
+
+
+def _read_all(pairs: list[tuple[str, Path]]) -> list[ShootLabels] | None:
+    out = []
+    for name, path in pairs:
+        labels, issues = read_labels(path, name)
+        errors = [i for i in issues if i.severity == "error"]
+        if errors or labels is None:
+            print(
+                f"{path}: разметка с ошибками, сначала: photoranker labels check", file=sys.stderr
+            )
+            _print_issues(errors)
+            return None
+        out.append(labels)
+    return out
+
+
+def _load_bench(library: Path, all_labels: list[ShootLabels]) -> Bench | None:
+    """Съёмки в памяти: покадровые результаты анализа из каталога (eval.calibrate)."""
+    if not library.exists():
+        print(f"каталога {library} нет", file=sys.stderr)
+        return None
+    pipeline = default_pipeline()
+    try:
+        with Catalog(library, readonly=True) as catalog:
+            shoots = [load_shoot(catalog, pipeline, labels) for labels in all_labels]
+    except CalibrationError as e:
+        print(e, file=sys.stderr)
+        return None
+    return Bench(shoots, pipeline)
+
+
+def _test_shoots(names: list[str], split_path: Path) -> tuple[list[str], bool]:
+    """Тестовые съёмки среди names по жребию; второе — был ли жребий."""
+    try:
+        split = read_split(split_path)
+    except SplitError as e:
+        raise SystemExit(str(e)) from e
+    if split is None:
+        return [], False
+    return [n for n in names if split.is_test(n)], True
+
+
+def _read_profile(path: Path | None) -> Profile:
+    """Профиль — из отчёта калибровки (поле profile) или сам по себе."""
+    if path is None:
+        return Profile()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return Profile.from_json(data.get("profile", data))
+
+
+def _fmt(value: float | None) -> str:
+    return "—" if value is None else f"{value:.3f}".replace(".", ",")
+
+
 def cmd_eval(args: argparse.Namespace) -> int:
     """Система против разметки команды: метрики из презентации теми же функциями, что и
-    согласие разметчиков (photoranker labels agree)."""
-    labels, issues = read_labels(args.labels, args.shoot)
-    errors = [i for i in issues if i.severity == "error"]
-    if errors or labels is None:
-        print("файл разметки с ошибками, сначала: photoranker labels check", file=sys.stderr)
-        return _print_issues(errors)
+    согласие разметчиков (photoranker labels agree). Серии и ранжирование исполняются
+    заново по покадровым результатам: оценивается система с параметрами кода (или профиля
+    калибровки), без правок серий пользователем."""
+    if args.from_decisions:
+        return _eval_decisions(args)
+    pairs = _labeled(args.items)
+    test, _ = _test_shoots([n for n, _ in pairs], args.split)
+    if test and not args.final:
+        print(
+            f"тестовые съёмки по жребию ({args.split}): {', '.join(test)} — их не смотрят до "
+            "финального замера (docs/LABELING.md, раздел 10); финальный замер — с --final",
+            file=sys.stderr,
+        )
+        return 2
+    all_labels = _read_all(pairs)
+    if all_labels is None:
+        return 1
+    bench = _load_bench(args.library, all_labels)
+    if bench is None:
+        return 1
+    profile = _read_profile(args.profile)
+    model = MODEL if args.profile is None else f"{MODEL} + профиль {args.profile.name}"
+    results = []
+    for shoot in bench.shoots:
+        r = bench.agreement(shoot, profile, model)
+        results.append(r)
+        print(f"Эталон — разметка {shoot.labels.annotator}, проверяемый — система {model}")
+        print(format_report(r, details=args.details))
+    if len(results) > 1:
+        s = Summary.of(results)
+        print(
+            f"\nВсего съёмок {len(results)}: Pairwise F1 (среднее) {_fmt(s.series_f1)}, "
+            f"Macro-F1 {_fmt(s.macro_f1)}, предпочтения {_fmt(s.preference)}, "
+            f"лучший кадр {_fmt(s.best)}"
+        )
+    if args.ci:
+        parts = [(sh.labels, bench.outputs(sh, profile)) for sh in bench.shoots]
+        intervals = bootstrap(parts, profile.visible, rounds=args.rounds)
+        print(f"\n95 % интервалы (бутстреп по сериям разметки, {args.rounds} выборок):")
+        for name, title in (
+            ("series_f1", "Pairwise F1"),
+            ("macro_f1", "Macro-F1"),
+            ("preference", "предпочтения"),
+            ("best", "лучший кадр"),
+        ):
+            i = intervals[name]
+            print(f"  {title:<14} {_fmt(i.value)}  [{_fmt(i.low)} … {_fmt(i.high)}]")
+    return 0
+
+
+def _eval_decisions(args: argparse.Namespace) -> int:
+    """Выбор системы против решений фотографа в приложении (eval.decisions)."""
     if not args.library.exists():
         print(f"каталога {args.library} нет", file=sys.stderr)
         return 1
+    pipeline = default_pipeline()
     with Catalog(args.library, readonly=True) as catalog:
-        shoot = catalog.shoot_by_name(args.shoot)
-        if shoot is None:
-            print(f"съёмки {args.shoot!r} нет в каталоге", file=sys.stderr)
-            return 1
-        got = system_outputs(catalog, shoot.id, default_pipeline())
-    if got is None:
-        print(f"оценок системы нет: сначала photoranker analyze {args.shoot}", file=sys.stderr)
+        for name in args.items:
+            shoot = catalog.shoot_by_name(name)
+            if shoot is None:
+                print(f"съёмки {name!r} нет в каталоге", file=sys.stderr)
+                return 1
+            got = system_outputs(catalog, shoot.id, pipeline)
+            if got is None:
+                print(f"оценок системы нет: сначала photoranker analyze {name}", file=sys.stderr)
+                return 1
+            files = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
+            decisions = {
+                files[pid]: d for pid, d in catalog.decisions(shoot.id).items() if pid in files
+            }
+            edits = len(catalog.edits(shoot_scope(shoot.id), "series"))
+            print(format_decisions(decision_report(name, got[1], decisions, edits)))
+    return 0
+
+
+def cmd_calibrate(args: argparse.Namespace) -> int:
+    """Подбор параметров по разметке съёмок разработки (eval.calibrate, docs/CALIBRATION.md)."""
+    pairs = _labeled(args.items)
+    test, drawn = _test_shoots([n for n, _ in pairs], args.split)
+    if test:
+        print(
+            f"тестовые съёмки по жребию ({args.split}): {', '.join(test)} — на них не "
+            "настраивают (docs/LABELING.md, раздел 10)",
+            file=sys.stderr,
+        )
+        return 2
+    if not drawn:
+        print(
+            f"жребия тестовых съёмок нет ({args.split}): сначала photoranker labels split — "
+            "иначе тест не отделён от настройки",
+            file=sys.stderr,
+        )
+    steps = [s.strip() for s in args.steps.split(",") if s.strip()]
+    unknown = [s for s in steps if s not in STEPS]
+    if unknown:
+        print(f"нет шагов {', '.join(unknown)}; шаги: {', '.join(STEPS)}", file=sys.stderr)
+        return 2
+    all_labels = _read_all(pairs)
+    if all_labels is None:
         return 1
-    model, outputs = got
-    print(f"Эталон — разметка {labels.annotator}, проверяемый — система {model}")
-    print(format_report(evaluate(labels, outputs, model), details=args.details))
+    bench = _load_bench(args.library, all_labels)
+    if bench is None:
+        return 1
+    c = calibrate(
+        bench, steps, transfer=not args.no_transfer, log=lambda m: print(m, file=sys.stderr)
+    )
+    print(format_calibration(c, bench.shoots))
+    report = {
+        "rules": RULES_VERSION,
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "labels": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in pairs},
+        "profile": c.profile.to_json(),
+        "tuned": c.tuned.to_json(),
+        "steps": [{"step": r.step, "accepted": r.accepted, "reason": r.reason} for r in c.steps],
+        "metrics": {
+            "default": asdict(c.default),
+            "fitted": asdict(c.fitted),
+            "transfer_default": None if c.transfer_default is None else asdict(c.transfer_default),
+            "transfer_fitted": None if c.transfer_fitted is None else asdict(c.transfer_fitted),
+        },
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"\nпрофиль и замеры: {args.out}")
+    print(
+        "проверка на тесте (один раз, в конце): photoranker eval СЪЁМКА=final.csv … "
+        f"--profile {args.out} --final --ci"
+    )
+    return 0
+
+
+def cmd_labels_split(args: argparse.Namespace) -> int:
+    try:
+        split = draw(args.shoots, args.test, args.seed)
+        write_split(args.out, split)
+    except SplitError as e:
+        print(e, file=sys.stderr)
+        return 2
+    print(f"разработка: {', '.join(split.dev)}")
+    print(f"тест:       {', '.join(split.test)}")
+    print(
+        f"зерно {split.seed}; записано в {args.out} — внесите жребий в docs/LABELING.md, раздел 10"
+    )
     return 0
 
 
@@ -653,10 +858,48 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_devices)
 
     p = sub.add_parser("eval", help="система против разметки команды: метрики из презентации")
-    p.add_argument("shoot")
-    p.add_argument("labels", type=Path, help="файл разметки (обычно сведённый final.csv)")
+    p.add_argument(
+        "items",
+        nargs="+",
+        metavar="СЪЁМКА=РАЗМЕТКА",
+        help="съёмки и их разметка (обычно сведённый final.csv); с --from-decisions — "
+        "только имена съёмок",
+    )
     p.add_argument("--details", action="store_true", help="по каждой колонке дефектов")
+    p.add_argument("--profile", type=Path, help="параметры из калибровки (calibration.json)")
+    p.add_argument("--ci", action="store_true", help="95 %% интервалы: бутстреп по сериям")
+    p.add_argument("--rounds", type=int, default=1000, help="выборок бутстрепа")
+    p.add_argument("--final", action="store_true", help="финальный замер: тестовые съёмки")
+    p.add_argument("--split", type=Path, default=DEFAULT_SPLIT, help="файл жребия")
+    p.add_argument(
+        "--from-decisions",
+        action="store_true",
+        help="против решений фотографа в приложении, без разметки (завышено: он видел "
+        "подсказки системы)",
+    )
     p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("calibrate", help="подбор порогов и весов по разметке съёмок разработки")
+    p.add_argument("items", nargs="+", metavar="СЪЁМКА=РАЗМЕТКА")
+    p.add_argument(
+        "--steps",
+        default=",".join(STEPS),
+        help=f"шаги через запятую (по умолчанию все: {','.join(STEPS)})",
+    )
+    p.add_argument(
+        "--no-transfer",
+        action="store_true",
+        help="без проверки переносом (быстрее, но тогда не принимается ничего)",
+    )
+    p.add_argument("--split", type=Path, default=DEFAULT_SPLIT, help="файл жребия")
+    p.add_argument(
+        "-o",
+        "--out",
+        type=Path,
+        default=Path("data") / "labels" / "calibration.json",
+        help="профиль и замеры",
+    )
+    p.set_defaults(func=cmd_calibrate)
 
     labels = sub.add_parser(
         "labels", help="разметка: шаблон, проверка, согласие (docs/LABELING.md)"
@@ -678,6 +921,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--shoot", help="по умолчанию — имя папки первого файла")
     p.add_argument("--details", action="store_true", help="согласие по каждой колонке дефектов")
     p.set_defaults(func=cmd_labels_agree)
+    p = lsub.add_parser("split", help="жребий: какие съёмки — тест (один раз, до настройки)")
+    p.add_argument("shoots", nargs="+", help="все размеченные съёмки, кроме пилотной")
+    p.add_argument("--test", type=int, default=4, help="сколько съёмок в тест (по умолчанию 4)")
+    p.add_argument("--seed", type=int, help="зерно жребия (по умолчанию — случайное)")
+    p.add_argument("-o", "--out", type=Path, default=DEFAULT_SPLIT)
+    p.set_defaults(func=cmd_labels_split)
 
     args = parser.parse_args(argv)
     args.library_explicit = args.library is not None or "PHOTORANKER_LIBRARY" in os.environ

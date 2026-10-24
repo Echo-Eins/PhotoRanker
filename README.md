@@ -172,9 +172,17 @@ desktop/target-docker/release/bundle`.
 .venv/bin/photoranker labels check data/labels/s01_wedding/anna.csv
 .venv/bin/photoranker labels agree data/labels/s01_wedding/anna.csv data/labels/s01_wedding/boris.csv
 
+# жребий тестовых съёмок — один раз, до настройки (data/labels/split.json)
+.venv/bin/photoranker labels split s01_wedding s02_hockey … s10_night --test 4
+
+# подбор порогов и весов на съёмках разработки с проверкой переносом (docs/CALIBRATION.md)
+.venv/bin/photoranker calibrate s01_wedding=data/labels/s01_wedding/final.csv s03_cats=…
+
 # система против сведённой разметки: Pairwise F1, Macro-F1, попарные предпочтения —
-# те же метрики и тем же кодом, что и согласие разметчиков
-.venv/bin/photoranker eval s01_wedding data/labels/s01_wedding/final.csv --details
+# те же метрики и тем же кодом, что и согласие разметчиков; --ci — 95 % интервалы
+.venv/bin/photoranker eval s01_wedding=data/labels/s01_wedding/final.csv --details --ci
+# против решений фотографа в приложении (без разметки; согласие завышено)
+.venv/bin/photoranker eval s01_wedding --from-decisions
 ```
 
 Каталог хранится в `~/.local/share/photoranker/library.db` (Windows —

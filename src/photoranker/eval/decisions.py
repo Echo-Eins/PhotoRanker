@@ -1,0 +1,114 @@
+"""Замер по решениям фотографа (photoranker eval --from-decisions): насколько выбор системы
+совпал с тем, что фотограф в итоге оставил на отобранной в приложении съёмке.
+
+Разметка команды здесь не нужна, поэтому замер доступен на любой отобранной съёмке — но
+для итоговых метрик он не годится: фотограф видел подсказки системы, и согласие с ней
+завышено (подсказка сдвигает выбор). Годится для разработки — где система ошибается чаще
+всего, — и как основа будущей подстройки весов под конкретного фотографа.
+
+Серии — те, что видел фотограф: системы вместе с его правками (сохранённый результат
+ранжирования). Предпочтение фотографа — по выбору и звёздам: лучший > оставлен > без
+отметки со звёздами > брак; звёзды различают кадры одного выбора. Кадр без выбора и без
+звёзд — не решён и в замер не входит.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from photoranker.domain.decisions import Choice, Decision
+from photoranker.eval.metrics import (
+    BinaryScores,
+    PreferenceScores,
+    binary_scores,
+    preference_scores,
+)
+from photoranker.eval.system import SystemOutput
+
+BASE = {Choice.BEST: 3.0, Choice.KEEP: 2.0, None: 1.0, Choice.REJECT: 0.0}
+KEPT = 2.0  # выбор «оставлен» и выше
+
+
+def user_score(d: Decision | None) -> float | None:
+    """Чем больше — тем охотнее фотограф отдал бы кадр; None — кадр не решён."""
+    if d is None or (d.choice is None and d.rating == 0):
+        return None
+    return BASE[d.choice] + d.rating / 10
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionReport:
+    shoot: str
+    decided: int  # кадров с решением (из проанализированных)
+    series: int  # серий системы, где решено хотя бы два кадра
+    preferences: PreferenceScores
+    best_series: int  # серий, где фотограф оставил хотя бы один кадр
+    best_agreed: int  # …и лучший кадр системы — среди оставленных им лучших
+    rejects: BinaryScores  # брак фотографа против брака системы
+    series_edits: int  # правок серий фотографом
+
+    @property
+    def best_rate(self) -> float | None:
+        return self.best_agreed / self.best_series if self.best_series else None
+
+
+def decision_report(
+    shoot: str,
+    outputs: Mapping[str, SystemOutput],
+    decisions: Mapping[str, Decision],
+    series_edits: int = 0,
+) -> DecisionReport:
+    """outputs и decisions — по файлам съёмки."""
+    scored = {f: s for f, o in outputs.items() if (s := user_score(decisions.get(f))) is not None}
+    files = list(scored)
+    groups = [outputs[f].series for f in files]
+    prefs = preference_scores(groups, [scored[f] for f in files], [-outputs[f].rank for f in files])
+    members: dict[int, list[str]] = {}
+    for f in files:
+        members.setdefault(outputs[f].series, []).append(f)
+    best_series = best_agreed = 0
+    for series in {o.series for o in outputs.values()}:
+        decided = members.get(series, [])
+        kept = [f for f in decided if scored[f] >= KEPT]
+        if not kept:
+            continue
+        own = [f for f, o in outputs.items() if o.series == series]
+        if len(own) < 2:
+            continue  # из одиночки выбирать не из чего
+        best_series += 1
+        top = max(scored[f] for f in kept)
+        system_best = min(own, key=lambda f: outputs[f].rank)
+        best_agreed += not outputs[system_best].rejected and scored.get(system_best) == top
+    rejects = binary_scores(
+        [decisions[f].choice is Choice.REJECT for f in files], [outputs[f].rejected for f in files]
+    )
+    return DecisionReport(
+        shoot,
+        len(files),
+        sum(1 for g in members.values() if len(g) >= 2),
+        prefs,
+        best_series,
+        best_agreed,
+        rejects,
+        series_edits,
+    )
+
+
+def _pct(part: int, whole: int) -> str:
+    return "—" if whole == 0 else f"{100 * part / whole:.0f} %"
+
+
+def format_decisions(r: DecisionReport) -> str:
+    p, b = r.preferences, r.rejects
+    lines = [
+        f"Съёмка {r.shoot}: кадров с решением {r.decided}, серий, где решены хотя бы два "
+        f"кадра, — {r.series}; правок серий фотографом — {r.series_edits}",
+        f"Предпочтения внутри серий: сравнимых пар {p.comparable}, совпало {p.agreed} "
+        f"({_pct(p.agreed, p.comparable)})",
+        f"Лучший кадр системы оставлен фотографом лучшим: {r.best_agreed} из {r.best_series} "
+        f"({_pct(r.best_agreed, r.best_series)})",
+        f"Брак: у фотографа {b.positives_reference}, у системы {b.positives_predicted}, "
+        f"совпало {b.true_positives}",
+        "Внимание: фотограф видел подсказки системы — согласие завышено; для итоговых метрик "
+        "нужна независимая разметка (photoranker eval со сведённым final.csv).",
+    ]
+    return "\n".join(lines)

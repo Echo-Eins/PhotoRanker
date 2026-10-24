@@ -6,10 +6,10 @@
 - серия — серия системы;
 - оценка: брак → 1, лучший кадр серии и одиночный кадр без брака → 4, второй → 3,
   остальные → 2;
-- уровень дефекта колонки — по находкам (labels.model.DEFECT_FINDINGS): тяжесть ≥ 0,5 —
-  2 (виден на экране), меньше — 1 (только при 100 %). Видимость система пока не меряет,
-  тяжесть её заменяет до калибровки по разметке. Глаза — по степени: полузакрыты — 1,
-  закрыты — 2.
+- уровень дефекта колонки — по находкам (labels.model.DEFECT_FINDINGS): тяжесть не ниже
+  порога колонки — 2 (виден на экране), ниже — 1 (только при 100 %). Видимость система не
+  меряет, тяжесть её заменяет; порог по умолчанию — 0,5, свой у каждой колонки подбирает
+  калибровка (photoranker calibrate). Глаза — по степени: полузакрыты — 1, закрыты — 2.
 
 Попарные предпочтения — по месту кадра в серии системы (непрерывный порядок), а не по
 грубой оценке 1–4: иначе равные «2» у кадров ниже второго места выглядели бы отказом
@@ -63,33 +63,47 @@ def grade(out: SystemOutput) -> Grade:
     return Grade.SPARE if out.rank == 2 else Grade.WEAK
 
 
-def finding_level(f: Finding) -> Level:
+def finding_level(f: Finding, visible: float = VISIBLE_SEVERITY) -> Level:
     fixed = CODE_LEVEL.get(f.code)
     if fixed is not None:
         return fixed
-    return Level.VISIBLE if f.severity >= VISIBLE_SEVERITY else Level.MINOR
+    return Level.VISIBLE if f.severity >= visible else Level.MINOR
 
 
-def defect_levels(found: tuple[Finding, ...]) -> dict[Defect, Level]:
+def defect_levels(
+    found: tuple[Finding, ...], visible: Mapping[Defect, float] | None = None
+) -> dict[Defect, Level]:
+    """visible — с какой тяжести дефект колонки виден на экране (нет колонки — 0,5)."""
     out: dict[Defect, Level] = {}
     for defect, codes in DEFECT_FINDINGS.items():
-        levels = [finding_level(f) for f in found if f.code in codes]
+        threshold = VISIBLE_SEVERITY if visible is None else visible.get(defect, VISIBLE_SEVERITY)
+        levels = [finding_level(f, threshold) for f in found if f.code in codes]
         if levels:
             out[defect] = max(levels)
     return out
 
 
-def system_labels(shoot: str, name: str, outputs: Mapping[str, SystemOutput]) -> ShootLabels:
+def system_labels(
+    shoot: str,
+    name: str,
+    outputs: Mapping[str, SystemOutput],
+    visible: Mapping[Defect, float] | None = None,
+) -> ShootLabels:
     photos = tuple(
-        PhotoLabel(file, o.series + 1, grade(o), defect_levels(o.findings), "")
+        PhotoLabel(file, o.series + 1, grade(o), defect_levels(o.findings, visible), "")
         for file, o in outputs.items()
     )
     return ShootLabels(shoot, name, photos)
 
 
-def evaluate(labels: ShootLabels, outputs: Mapping[str, SystemOutput], name: str) -> Agreement:
+def evaluate(
+    labels: ShootLabels,
+    outputs: Mapping[str, SystemOutput],
+    name: str,
+    visible: Mapping[Defect, float] | None = None,
+) -> Agreement:
     """Разметка — эталон (первый «разметчик»), система — второй."""
-    result = compare(labels, system_labels(labels.shoot, name, outputs))
+    result = compare(labels, system_labels(labels.shoot, name, outputs, visible))
     common = [p for p in labels.photos if p.file in outputs]
     cells = [(p.series, outputs[p.file].series) for p in common]
     preferences = preference_scores(

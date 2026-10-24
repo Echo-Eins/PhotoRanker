@@ -21,6 +21,7 @@ dependencies = [
     "zeroconf>=0.140",    # объявление сервера в сети, mDNS (LGPL-2.1)
     "segno>=1.6",         # QR-код сопряжения (BSD-3)
     "jsonschema>=4.23",   # схема манифеста v1 (MIT)
+    "packaging>=24",      # версии обновлений приложения на ПК, server.app_updates (Apache-2.0/BSD-2)
     "pillow-heif>=1.8",   # HEIC/HEIF (BSD-3; libheif LGPL-3, x265 GPL-2+ в колесе)
     "rawpy>=0.27",        # RAW: превью и проявка LibRaw (MIT; LibRaw LGPL-2.1/CDDL)
     "exiv2>=0.19",        # метаданные RAW, объектив по таблицам производителей (GPL-3+)

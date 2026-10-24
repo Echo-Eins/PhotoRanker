@@ -82,11 +82,14 @@ def make_frames(folder: Path, n: int, width: int, height: int) -> list[Path]:
 class Proxy:
     """TCP-прокси, который рвёт соединение посреди потока клиента в случайный момент: в
     среднем раз в every_bytes переданного (экспоненциальное распределение на каждое
-    соединение) — обрыв посреди куска, а не между запросами. every_bytes = 0 — без обрывов."""
+    соединение) — обрыв посреди куска, а не между запросами. every_bytes = 0 — без обрывов.
+    first_drop > 0 — первое же соединение, передавшее от клиента столько байт, рвётся наверняка
+    (если раньше не порвалось само): и при малом объёме обрыв — не вероятность, а факт."""
 
     target: int
     every_bytes: int
     port: int = field(default_factory=free_port)
+    first_drop: int = 0
     drops: int = 0
     _loop: asyncio.AbstractEventLoop | None = None
 
@@ -115,14 +118,15 @@ class Proxy:
             return
         cut = int(random.expovariate(1 / self.every_bytes)) + 1 if self.every_bytes else None
 
-        async def pump(
-            src: asyncio.StreamReader, dst: asyncio.StreamWriter, limit: int | None
-        ) -> None:
+        async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter, client: bool) -> None:
             sent = 0
             try:
                 while block := await src.read(65536):
-                    if limit is not None and sent + len(block) >= limit:
+                    # свой случайный обрыв соединения или обещанный первый — что раньше
+                    limit = min(filter(None, (cut, self.first_drop)), default=None)
+                    if client and limit is not None and sent + len(block) >= limit:
                         self.drops += 1
+                        self.first_drop = 0
                         for w in (writer, up_w):
                             w.transport.abort()  # RST, как пропавшая сеть
                         return
@@ -134,7 +138,7 @@ class Proxy:
             finally:
                 dst.close()
 
-        await asyncio.gather(pump(reader, up_w, cut), pump(up_r, writer, None))
+        await asyncio.gather(pump(reader, up_w, True), pump(up_r, writer, False))
 
 
 def pinned_context(url: str, fingerprint: str | None) -> Any:

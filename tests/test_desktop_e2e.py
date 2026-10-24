@@ -32,6 +32,7 @@ from tests.test_server_manifest import check
 ROOT = Path(__file__).parents[1]
 DESKTOP = ROOT / "desktop"
 BIN = DESKTOP / "target" / "debug" / "photoranker-desktop"
+NICE = ["nice", "-n", "10"] if shutil.which("nice") else []  # пониже приоритетом, где есть nice
 RAW_SAMPLE = (
     Path.home()
     / ".cache/photoranker/datasets/raw/Canon__EOS_R6__Canon_EOS_R6_CRAW_ISO_100_crop_nodual.CR3"
@@ -50,11 +51,11 @@ def desktop_bin() -> Path:
     if shutil.which("cargo") is None:
         pytest.skip("нет cargo: ядро приложения не собрать")
     r = subprocess.run(
-        ["nice", "cargo", "build", "-q", "--bin", "photoranker-desktop"],
+        [*NICE, "cargo", "build", "-q", "--bin", "photoranker-desktop"],
         cwd=DESKTOP,
         env={**os.environ, "CARGO_BUILD_JOBS": "4"},
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         timeout=1800,
     )
     assert r.returncode == 0, r.stderr
@@ -105,7 +106,7 @@ class App:
                 [str(self.binary), "--data", str(self.data), *args],
                 env=self.env,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",  # ядро пишет UTF-8, а не в кодировке системы (cp1251)
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired as e:
@@ -148,7 +149,7 @@ def served(tmp_path: Path) -> Any:
         "--workers", "1", "--strict",
     ]  # fmt: skip
     server = subprocess.Popen(
-        ["nice", "-n", "10", *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        [*NICE, *cmd], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         start_new_session=True,
     )  # fmt: skip
     local = httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=60)
@@ -215,11 +216,16 @@ def test_scenario_a_card_to_lightroom(tmp_path: Path, desktop_bin: Path, served:
     devices = local.get("/api/v1/devices").json()["devices"]
     assert [d["name"] for d in devices if d["kind"] == "app"] == ["Ноутбук"]
 
-    # загрузка через посредника, который рвёт соединения посреди кусков
-    proxy.every_bytes = 256 * 1024
+    # загрузка через посредника, который рвёт соединения посреди кусков: в среднем раз в 256 КБ
+    # (вчетверо больше наименьшего куска — 64 КБ: кусок проходит в трёх попытках из четырёх), а
+    # первое соединение — наверняка, посреди первого же JPEG. Без RAW-образца в ~/.cache на
+    # сервер уходят только три JPEG (~250 КБ; RAW-спутник остаётся на карте), и одних случайных
+    # обрывов не было примерно в трети прогонов
+    proxy.every_bytes, proxy.first_drop = 256 * 1024, 32 * 1024
     report = app.json("import", server["id"], str(card), "--shoot", "Свадьба Ани и Пети", "--json")[
         "report"
     ]
+    proxy.every_bytes = proxy.first_drop = 0  # дальше проверяется не связь: без обрывов
     assert report["errors"] == [], report
     assert report["files"] == 5 + raw_alone and report["frames"] == 4 + raw_alone
     assert report["uploaded_bytes"] > 0 and proxy.drops > 0, (report, proxy.drops)

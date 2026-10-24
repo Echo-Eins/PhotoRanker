@@ -125,3 +125,22 @@ def test_embedded_profiles(tmp_path: Path) -> None:
     with Image.open(odd) as img:
         assert has_foreign_profile(img)
     assert load_rgb(odd, Orientation.NORMAL).shape == rgb.shape
+
+
+def test_cli_output_to_a_cp1251_pipe_does_not_crash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Вывод в файл или трубу — в кодировке системы: на русской Windows это cp1251, а в отчёте
+    sharpness есть «σ» и «×» — команда падала с UnicodeEncodeError, не дописав отчёт."""
+    import io
+    import sys
+
+    from photoranker import cli
+
+    photo = write_jpeg(tmp_path / "a.jpg", real_rgb("astronaut"))
+    raw = io.BytesIO()
+    pipe = io.TextIOWrapper(raw, encoding="cp1251", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", pipe)
+    assert cli.main(["sharpness", str(photo)]) == 0
+    text = raw.getvalue().decode("cp1251")
+    assert "спектральный показатель" in text and "a.jpg: 512?512" in text

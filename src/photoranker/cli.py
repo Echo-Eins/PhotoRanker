@@ -458,6 +458,12 @@ def cmd_app_update(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Вывод в файл или трубу — в кодировке системы (русская Windows — cp1251), а в сообщениях
+    # есть знаки вне неё (σ, ×): такой знак становится «?», а не UnicodeEncodeError посреди
+    # команды. В консоли и в UTF-8 ничего не меняется.
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if reconfigure is not None:
+        reconfigure(errors="replace")
     parser = argparse.ArgumentParser(prog="photoranker", description=__doc__)
     parser.add_argument(
         "--library",

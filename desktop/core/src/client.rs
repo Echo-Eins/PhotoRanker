@@ -250,6 +250,17 @@ impl Client {
         resp.bytes().await.map(|b| b.to_vec()).map_err(|e| ApiError::Network(describe(&e)))
     }
 
+    /// GET, который можно повторить: обрыв связи посреди ответа и временные ответы сервера
+    /// (5xx, 408, 429) — до READ_ATTEMPTS попыток с паузой 0,5, 1, 2… с. Для того, что качается
+    /// целиком (манифест, его CSV): одна оборванная передача не обрывает раскладку.
+    pub async fn get_retrying<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        retrying(|| self.get(path)).await
+    }
+
+    pub async fn get_bytes_retrying(&self, path: &str) -> Result<Vec<u8>> {
+        retrying(|| self.get_bytes(path)).await
+    }
+
     pub async fn health(&self) -> Result<Health> {
         self.get("/api/v1/health").await
     }
@@ -397,6 +408,26 @@ async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| if text.is_empty() { format!("ошибка {}", status.as_u16()) } else { text.clone() });
     Err(ApiError::Status { status: status.as_u16(), message, retry_after, upload_offset })
+}
+
+const READ_ATTEMPTS: u32 = 5;
+
+async fn retrying<T, F, Fut>(mut call: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut delay = Duration::from_millis(500);
+    for _ in 1..READ_ATTEMPTS {
+        match call().await {
+            Err(e) if e.transient() => {
+                tokio::time::sleep(delay).await;
+                delay *= 2;
+            }
+            done => return done,
+        }
+    }
+    call().await
 }
 
 async fn json<T: DeserializeOwned>(resp: reqwest::Response) -> Result<T> {

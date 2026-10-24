@@ -265,7 +265,7 @@ pub async fn fetch(client: &crate::client::Client, shoot: &str, since: Option<i6
         Some(r) => format!("/api/v1/shoots/{shoot}/manifest?since={r}"),
         None => format!("/api/v1/shoots/{shoot}/manifest"),
     };
-    let raw: serde_json::Value = client.get(&path).await?;
+    let raw: serde_json::Value = client.get_retrying(&path).await?;
     Ok(Manifest::from_value(raw)?)
 }
 
@@ -343,5 +343,37 @@ mod tests {
         let mut other = manifest(1, None, vec![], &[]);
         other["schema"] = "photoranker.manifest/2".into();
         assert!(matches!(Manifest::from_value(other), Err(ManifestError::Schema(_))));
+    }
+
+    /// Манифест качается целиком: ответ, оборванный посередине, повторяется, а не обрывает
+    /// раскладку «сервер не отвечает» (на загрузке обрывы и так повторялись, на манифесте — нет).
+    #[tokio::test]
+    async fn fetch_survives_a_response_cut_in_the_middle() {
+        use std::io::{BufRead, BufReader, Write};
+        let body = manifest(5, None, vec![photo("a", "best", 4)], &[]).to_string();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let served = std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().take(2).enumerate() {
+                let mut stream = stream.unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear(); // заголовки запроса — до пустой строки
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let part = if n == 0 { &body.as_bytes()[..body.len() / 2] } else { body.as_bytes() };
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(part).unwrap();
+            }
+        });
+        let endpoint = crate::client::Endpoint { url: format!("http://127.0.0.1:{port}"), fingerprint: None };
+        let client = crate::client::Client::new(&endpoint, None).unwrap();
+        let m = fetch(&client, "sht", None).await.unwrap();
+        assert_eq!(m.photos.len(), 1);
+        served.join().unwrap();
     }
 }

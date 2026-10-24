@@ -516,7 +516,8 @@ struct PlanArgs {
 async fn layout_plan(app: tauri::State<'_, App>, args: PlanArgs) -> Res<serde_json::Value> {
     let (_, client) = app.connected()?;
     let m = manifest::fetch(&client, &args.shoot, None).await.map_err(err)?;
-    let csv = client.get_bytes(&format!("/api/v1/shoots/{}/manifest?format=csv", args.shoot)).await.map_err(err)?;
+    let csv =
+        client.get_bytes_retrying(&format!("/api/v1/shoots/{}/manifest?format=csv", args.shoot)).await.map_err(err)?;
     let source = scan::canonical(&args.source).map_err(|e| format!("{}: {e}", args.source.display()))?;
     let (_, root_name) = cards::source_identity(&source);
     let mut options = Options {

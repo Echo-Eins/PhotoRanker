@@ -348,7 +348,7 @@ async fn make_plan(data: &Option<PathBuf>, a: &LayoutArgs) -> Result<(Arc<State>
         ..Options::default()
     };
     let csv = client
-        .get_bytes(&format!("/api/v1/shoots/{}/manifest?format=csv", a.shoot))
+        .get_bytes_retrying(&format!("/api/v1/shoots/{}/manifest?format=csv", a.shoot))
         .await
         .map_err(|e| e.to_string())?;
     let plan = layout::plan(&manifest, &source, &a.target, &options, Some(csv)).map_err(|e| e.to_string())?;

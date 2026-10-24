@@ -1,7 +1,8 @@
 """Ранжирование v0 (analysis.ranking, RankingStage): порядок в серии, брак, спорные серии,
 объяснение вкладами."""
 
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar
@@ -9,9 +10,10 @@ from typing import Any, ClassVar
 import numpy as np
 import pytest
 
+from photoranker.analysis.findings import FrameFacts
 from photoranker.analysis.ranking import RankingParams, rank_series
 from photoranker.domain.findings import FindingCode
-from photoranker.domain.geometry import Box
+from photoranker.domain.geometry import Box, Point
 from photoranker.domain.photo import PhotoId
 from photoranker.domain.ranking import ShootRanking
 from photoranker.domain.series import Embedding
@@ -220,3 +222,65 @@ def test_analyzed_without_measurements_is_still_analyzed() -> None:
     first, second = r.verdicts
     assert first.analyzed and first.contributions == () and first.rank == 1
     assert not second.analyzed
+
+
+def test_expression_of_the_group() -> None:
+    """Выражение — по лицам группы не мельче eye_min_face: средняя улыбка и обращённость к
+    камере, открытость глаз — у самого «закрытого» лица; в профиль — по ближнему глазу."""
+    from photoranker.analysis.findings import expression
+    from photoranker.domain.subjects import EyeObservation, Face, HeadPose
+
+    def eye(openness: float) -> EyeObservation:
+        return EyeObservation(Point(0, 0), 5, openness, 1.0, 0.3)
+
+    def one(box: Box, smile: float, pose: HeadPose, left: float, right: float) -> Face:
+        return Face(box, 0.9, None, eye(left), eye(right), pose, smile)
+
+    big = Box(0, 0, 100, 100)
+    a = one(big, 0.8, HeadPose(0, 0, 0), 0.9, 0.9)
+    b = one(big, 0.4, HeadPose(60, 0, 0), 0.3, 0.9)  # профиль: ближний — правый глаз (0,9)
+    c = one(big, 0.6, HeadPose(20, 0, 0), 0.3, 0.5)
+    tiny = one(Box(0, 0, 30, 30), 0.0, HeadPose(0, 0, 0), 0.0, 0.0)  # мелкое — не судится
+    e = expression([person(i, 0.5, f) for i, f in enumerate([a, b, c, tiny])], P)
+    assert e is not None
+    assert e.smile == pytest.approx(0.6)
+    assert e.facing == pytest.approx((1.0 + 0.5 + math.cos(math.radians(20))) / 3)
+    assert e.eyes_open == pytest.approx(0.4)  # c: (0,3 + 0,5) / 2; у b дальний глаз не в счёт
+    assert expression([person(0, 0.5, tiny)], P) is None
+
+
+def test_exposure_offset_from_the_series() -> None:
+    """Отклонение от медианы серии — в ступенях по модулю (Y′ гамма-кодирована: 2,2 · log2
+    отношения); почти чёрный тон и кадр без тонов не сравниваются."""
+    from photoranker.analysis.ranking import GAMMA, ev_offsets
+    from photoranker.domain.exposure import Tones
+
+    def lit(p50: float | None) -> FrameFacts:
+        tones = None if p50 is None else Tones(100, p50 / 2, p50, min(1.0, p50 * 2), 0.0, 0.0)
+        return replace(facts(SHARP, MAN), main_tones=tones, frame_tones=tones)
+
+    got = ev_offsets([lit(0.4), lit(0.4), lit(0.2), lit(None), lit(0.001), None])
+    assert got[:3] == [pytest.approx(0.0), pytest.approx(0.0), pytest.approx(GAMMA)]
+    assert got[3:] == [None, None, None]
+
+
+def test_weightless_features_do_not_rank_or_explain() -> None:
+    """Признаки без веса (выражение, экспозиция в серии) измеряются для калибровки, но в
+    rules-v0 не меняют порядок и не входят в объяснение; с весом — меняют."""
+    from photoranker.analysis.findings import Expression
+    from photoranker.analysis.ranking import WEIGHTS, measure_series
+
+    def smiling(smile: float) -> FrameFacts:
+        return replace(facts(SHARP, MAN), expression=Expression(smile, 1.0, 0.9))
+
+    frames = [smiling(0.1), smiling(0.9)]
+    m = measure_series(frames, RankingParams())
+    assert [v.values["face.smile"] for v in m.vectors if v is not None] == [0.1, 0.9]
+    plain = rank_series(0, IDS[:2], frames)
+    assert [v.photo for v in plain.verdicts] == IDS[:2]  # равны: порядок съёмки
+    assert all(c.feature != "face.smile" for v in plain.verdicts for c in v.contributions)
+    tuned = RankingParams(weights=(*WEIGHTS, ("face.smile", 0.5), ("face.facing", 0.0)))
+    r = rank_series(0, IDS[:2], frames, tuned)
+    assert [v.photo for v in r.verdicts] == [IDS[1], IDS[0]]
+    assert {c.feature for c in r.verdicts[0].contributions} >= {"face.smile"}
+    assert all(c.feature != "face.facing" for v in r.verdicts for c in v.contributions)

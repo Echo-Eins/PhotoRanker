@@ -347,6 +347,42 @@ def _angle_diff(a: float, b: float) -> float:
     return min(d, 180.0 - d)
 
 
+@dataclass(frozen=True, slots=True)
+class Expression:
+    """По лицам группы не мельче eye_min_face: те же лица, по которым судятся глаза."""
+
+    smile: float | None  # средняя улыбка (Blendshape, 0..1)
+    facing: float | None  # средняя обращённость к камере: cos рыскания × cos тангажа, 0..1
+    eyes_open: float | None  # открытость глаз у самого «закрытого» лица (модель, 0..1)
+
+
+def expression(people: Sequence[Subject], p: FindingParams) -> Expression | None:
+    """Выражение по лицам людей; в профиль — по ближнему глазу, как и состояние глаз."""
+    faces = [s.face for s in people if s.face is not None and s.face.box.height >= p.eye_min_face]
+    if not faces:
+        return None
+    smiles = [f.smile for f in faces if f.smile is not None]
+    poses = [f.head_pose for f in faces if f.head_pose is not None]
+    facing = [
+        max(0.0, math.cos(math.radians(h.yaw)) * math.cos(math.radians(h.pitch))) for h in poses
+    ]
+    opened = []
+    for f in faces:
+        near = near_side(f, p)
+        own = [
+            e.openness
+            for side, e in (("right", f.eye_right), ("left", f.eye_left))
+            if e is not None and e.openness is not None and near in (None, side)
+        ]
+        if own:
+            opened.append(sum(own) / len(own))
+    return Expression(
+        sum(smiles) / len(smiles) if smiles else None,
+        sum(facing) / len(facing) if facing else None,
+        min(opened) if opened else None,
+    )
+
+
 # ---- кадр ---------------------------------------------------------------------------------
 
 
@@ -372,6 +408,10 @@ class FrameFacts:
     # Вид кадра — нормированный эмбеддинг (как у серий): σ самой резкой части сравнивается
     # только с кадрами того же вида. None — вид неизвестен, сравнивается со всеми.
     view: npt.NDArray[np.float32] | None = field(default=None, compare=False)
+    # Выражение людей главного объекта (группы) — признаки ранжирования, не находки: из
+    # двух резких кадров выбирают тот, где улыбаются, смотрят в камеру и не щурятся.
+    # None — у главного объекта нет лиц, на которых это можно судить.
+    expression: Expression | None = None
 
 
 def frame_facts(
@@ -447,6 +487,11 @@ def frame_facts(
         else _main_tones(exposure, subject),
         frame_tones=None if exposure is None else exposure.frame,
         targets=targets,
+        expression=None
+        if subject is None or subject.category is not SubjectCategory.PERSON
+        else expression(
+            members if any(s.index == subject.index for s in members) else [subject], p
+        ),
     )
 
 

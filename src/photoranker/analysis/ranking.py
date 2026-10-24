@@ -6,11 +6,13 @@
 по оценкам кадров внутри серий (docs/ROADMAP.md, раздел 7).
 """
 
+import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from photoranker.analysis.findings import (
+    Expression,
     FindingParams,
     FrameFacts,
     at_level,
@@ -59,7 +61,15 @@ class RankingParams:
     findings: FindingParams = FindingParams()
 
 
-def features(found: Sequence[Finding], target: float | None, frame: float | None) -> FeatureVector:
+def features(
+    found: Sequence[Finding],
+    target: float | None,
+    frame: float | None,
+    expression: Expression | None = None,
+    ev_off: float | None = None,
+) -> FeatureVector:
+    """Признаки кадра в серии. Выражение и экспозиция относительно серии — признаки без веса в
+    rules-v0: их вес — дело калибровки по разметке (photoranker calibrate), а не догадки."""
     values: dict[str, float] = {}
     if target is not None and target > 0:
         values["focus.target_rel"] = 1.0 / target
@@ -68,15 +78,80 @@ def features(found: Sequence[Finding], target: float | None, frame: float | None
     for x in found:
         key = x.code.value
         values[key] = values.get(key, 0.0) + x.severity  # закрытые глаза у двоих — вдвое
+    if expression is not None:
+        measured = {
+            "face.smile": expression.smile,
+            "face.facing": expression.facing,
+            "eyes.open_min": expression.eyes_open,
+        }
+        values |= {k: v for k, v in measured.items() if v is not None}
+    if ev_off is not None:
+        values["exposure.ev_off"] = ev_off
     return FeatureVector(values)
 
 
-NEUTRAL = ("focus.target_rel", "focus.frame_rel")
+# Признаки-измерения: не измерен у кадра — медиана серии. Находки сюда не входят.
+NEUTRAL = (
+    "focus.target_rel",
+    "focus.frame_rel",
+    "face.smile",
+    "face.facing",
+    "eyes.open_min",
+    "exposure.ev_off",
+)
+# Y′ — гамма-кодированная яркость: разница в ступенях экспозиции ≈ 2,2 · log2 отношения Y′
+GAMMA = 2.2
+MIN_TONE = 0.01  # темнее — тон не сравнивается: log2 у почти чёрного — шум
+
+
+def ev_offsets(facts: Sequence[FrameFacts | None]) -> list[float | None]:
+    """Насколько (в ступенях, по модулю) кадр темнее или светлее медианы серии — по
+    середине тонов главного объекта, без него — кадра. В серии выбирают лучшую экспозицию
+    (docs/ROADMAP.md, раздел 6.2); у серии из одного кадра — 0."""
+
+    def tone(f: FrameFacts | None) -> float | None:
+        if f is None:
+            return None
+        t = f.main_tones if f.main_tones is not None else f.frame_tones
+        return None if t is None or t.p50 < MIN_TONE else t.p50
+
+    tones = [tone(f) for f in facts]
+    known = [t for t in tones if t is not None]
+    if not known:
+        return [None] * len(facts)
+    median = statistics.median(known)
+    return [None if t is None else GAMMA * abs(math.log2(t / median)) for t in tones]
+
+
+@dataclass(frozen=True, slots=True)
+class SeriesMeasure:
+    """Находки и признаки кадров серии — общие для ранжирования и калибровки весов."""
+
+    facts: tuple[FrameFacts | None, ...]  # на общем для серии уровне цели
+    found: tuple[tuple[Finding, ...] | None, ...]
+    vectors: tuple[FeatureVector | None, ...]
+
+
+def measure_series(facts: Sequence[FrameFacts | None], p: RankingParams) -> SeriesMeasure:
+    """Резкость сравнивается на общем для серии уровне цели (common_level)."""
+    level = common_level(facts)
+    at = [None if f is None else at_level(f, level) for f in facts]
+    ctx = series_context([f for f in at if f is not None], p.findings)
+    found_all = [None if f is None else findings(f, ctx, p.findings) for f in at]
+    offsets = ev_offsets(at)
+    vectors = _neutral_fill(
+        [
+            None if f is None or found is None else
+            features(found, target_ratio(f, ctx), frame_ratio(f, ctx), f.expression, off)
+            for f, found, off in zip(at, found_all, offsets, strict=True)
+        ]
+    )  # fmt: skip
+    return SeriesMeasure(tuple(at), tuple(found_all), tuple(vectors))
 
 
 def _neutral_fill(vectors: Sequence[FeatureVector | None]) -> list[FeatureVector | None]:
-    """Признак резкости, не измеренный у кадра, — медиана серии: отсутствие измерения не
-    даёт ни преимущества, ни штрафа. Находки не заполняются: нет находки — нет дефекта."""
+    """Измерение, которого у кадра нет, — медиана серии: отсутствие измерения не даёт ни
+    преимущества, ни штрафа. Находки не заполняются: нет находки — нет дефекта."""
     out = list(vectors)
     for name in NEUTRAL:
         known = [v.values[name] for v in vectors if v is not None and name in v.values]
@@ -91,7 +166,12 @@ def _neutral_fill(vectors: Sequence[FeatureVector | None]) -> list[FeatureVector
 
 
 def contributions(v: FeatureVector, p: RankingParams) -> tuple[Contribution, ...]:
-    out = [Contribution(name, v.values[name], w) for name, w in p.weights if name in v.values]
+    """Вклады признаков с ненулевым весом: признак без веса в объяснение не входит."""
+    out = [
+        Contribution(name, v.values[name], w)
+        for name, w in p.weights
+        if w != 0 and name in v.values
+    ]
     return tuple(sorted(out, key=lambda c: -abs(c.amount)))
 
 
@@ -109,20 +189,10 @@ def rank_series(
     Резкость сравнивается на общем для серии уровне цели (common_level). Порядок:
     проанализированные без брака по баллу, затем отсеянные, затем без анализа — о них
     выводов нет, и браком они не помечаются; при равном балле — порядок съёмки."""
-    level = common_level(facts)
-    facts = [None if f is None else at_level(f, level) for f in facts]
-    ctx = series_context([f for f in facts if f is not None], p.findings)
-    found_all = [None if f is None else findings(f, ctx, p.findings) for f in facts]
-    vectors = _neutral_fill(
-        [
-            None if f is None or found is None else
-            features(found, target_ratio(f, ctx), frame_ratio(f, ctx))
-            for f, found in zip(facts, found_all, strict=True)
-        ]
-    )  # fmt: skip
+    m = measure_series(facts, p)
     rows: list[tuple[tuple[int, float, int], PhotoVerdict]] = []
     for order, (photo, f, found, vec) in enumerate(
-        zip(photos, facts, found_all, vectors, strict=True)
+        zip(photos, m.facts, m.found, m.vectors, strict=True)
     ):
         if f is None or found is None or vec is None:
             empty = PhotoVerdict(photo, 0, 0.0, False, (), (), None, None, analyzed=False)

@@ -64,19 +64,21 @@ pub fn fixture(dir: &Path, photos: &[Photo], groups: &[(&str, &str, &str)]) -> (
     let source = dir.join("card");
     let mut items = vec![];
     for (i, p) in photos.iter().enumerate() {
-        let path = source.join("DCIM/100CANON").join(p.name);
+        // имя с папкой («101CANON/IMG_0001.JPG») — в своей папке DCIM, иначе — в 100CANON
+        let rel = if p.name.contains('/') { p.name.to_string() } else { format!("100CANON/{}", p.name) };
+        let path = crate::scan::absolute(&source.join("DCIM"), &rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let data = jpeg(i as u8);
         fs::write(&path, &data).unwrap();
         let id = crate::hash::hash_bytes(&data);
         let mut files = vec![
-            serde_json::json!({"path": format!("card/DCIM/100CANON/{}", p.name), "role": "primary", "size": data.len(), "mtime": null}),
+            serde_json::json!({"path": format!("card/DCIM/{rel}"), "role": "primary", "size": data.len(), "mtime": null}),
         ];
         if p.raw {
-            let raw_name = p.name.replace(".JPG", ".CR3");
+            let raw_rel = rel.replace(".JPG", ".CR3");
             let raw = format!("RAW{i}").into_bytes();
-            fs::write(source.join("DCIM/100CANON").join(&raw_name), &raw).unwrap();
-            files.push(serde_json::json!({"path": format!("card/DCIM/100CANON/{raw_name}"), "role": "raw", "size": raw.len(), "mtime": null}));
+            fs::write(crate::scan::absolute(&source.join("DCIM"), &raw_rel), &raw).unwrap();
+            files.push(serde_json::json!({"path": format!("card/DCIM/{raw_rel}"), "role": "raw", "size": raw.len(), "mtime": null}));
         }
         let series =
             p.series.map(|(id, pos, size)| serde_json::json!({"id": id, "position": pos, "size": size, "best": []}));
@@ -373,7 +375,9 @@ fn names_and_template() {
                 color: None,
             },
             Photo {
-                name: "img_0001.jpg",
+                // в другой папке карты: в одной папке NTFS и APFS не держат имён, разных только
+                // регистром, а в «Оригиналах» эти два имени всё равно совпадают
+                name: "101CANON/img_0001.jpg",
                 value: "keep",
                 rating: 2,
                 series: Some(("ser_a", 2, 2)),

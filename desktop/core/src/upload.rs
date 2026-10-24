@@ -684,7 +684,7 @@ async fn upload_object(shared: &Arc<Shared>, decl: &Declared, mut offset: u64, s
                 shared.sent.fetch_add(accepted.saturating_sub(offset), Ordering::Relaxed);
                 offset = accepted;
                 delay = Duration::from_millis(500);
-                let _ = shared.chunk.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| Some((c * 2).min(CHUNK)));
+                update_chunk(&shared.chunk, |c| (c * 2).min(CHUNK));
                 shared.update(|p| {
                     if p.waiting.is_some() {
                         p.waiting = None;
@@ -720,8 +720,7 @@ async fn upload_object(shared: &Arc<Shared>, decl: &Declared, mut offset: u64, s
                 shared.control.pause();
             }
             Err(e) if e.transient() => {
-                let _ =
-                    shared.chunk.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |c| Some((c / 4).max(MIN_CHUNK)));
+                update_chunk(&shared.chunk, |c| (c / 4).max(MIN_CHUNK));
                 let text = format!("загрузка: {e} — повтор через {:.1} с", delay.as_secs_f64());
                 shared.update(|p| {
                     p.waiting = Some(text);
@@ -742,6 +741,15 @@ async fn upload_object(shared: &Arc<Shared>, decl: &Declared, mut offset: u64, s
             }
             Err(e) => return Err(e.into()),
         }
+    }
+}
+
+/// Новый размер куска (общий на все объекты: связь одна). Свой цикл, а не `fetch_update`: в
+/// Rust 1.99 он устарел (теперь `try_update`), а `try_update` нет в 1.95 — rust-version проекта.
+fn update_chunk(chunk: &std::sync::atomic::AtomicUsize, f: impl Fn(usize) -> usize) {
+    let mut current = chunk.load(Ordering::Relaxed);
+    while let Err(seen) = chunk.compare_exchange_weak(current, f(current), Ordering::Relaxed, Ordering::Relaxed) {
+        current = seen;
     }
 }
 

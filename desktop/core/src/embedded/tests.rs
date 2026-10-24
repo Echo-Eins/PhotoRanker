@@ -4,11 +4,15 @@ use super::*;
 
 /// Python проекта (.venv рядом с исходниками): обёртка-сценарий на месте `runtime/python/python`
 /// (символическая ссылка не годится — venv узнаётся по пути запуска).
+#[cfg(unix)]
 fn repo_python() -> Option<PathBuf> {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.venv/bin/python");
     p.is_file().then(|| std::path::absolute(&p).unwrap())
 }
 
+/// Среда сервера с заглушкой интерпретатора там, где его ищет `Spec::python()` (в Windows —
+/// `python.exe`). Сценарий исполняется только в Unix (`/bin/sh`); в Windows заглушка — просто
+/// файл: проверки описи (`verify`) запуска не требуют.
 fn runtime_with(root: &Path, script: &str) -> Spec {
     let runtime = root.join("runtime");
     let python = runtime.join("python");
@@ -18,14 +22,15 @@ fn runtime_with(root: &Path, script: &str) -> Spec {
     fs::create_dir_all(python.join("Lib/site-packages/onnxruntime")).unwrap();
     fs::create_dir_all(runtime.join("app/photoranker")).unwrap();
     fs::write(runtime.join("app/photoranker/__init__.py"), "").unwrap();
-    let exe = python.join("python");
+    let spec = Spec { runtime, data: root.join("data"), components: root.join("components") };
+    let exe = spec.python();
     fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    Spec { runtime, data: root.join("data"), components: root.join("components") }
+    spec
 }
 
 fn env_of(c: &Command) -> Vec<(String, Option<String>)> {
@@ -88,6 +93,8 @@ fn port_falls_back_when_the_usual_one_is_taken() {
     assert_ne!(pick_port(0).unwrap(), 0, "«любой» — настоящий номер порта");
 }
 
+#[cfg(unix)]
+// заглушка-сценарий /bin/sh; в Windows интерпретатор — только настоящий .exe
 #[tokio::test]
 async fn a_server_that_dies_reports_its_log() {
     let tmp = tempfile::tempdir().unwrap();
@@ -97,6 +104,9 @@ async fn a_server_that_dies_reports_its_log() {
     assert!(err.to_string().contains("нет модуля photoranker"), "{err}");
 }
 
+// обёртка-сценарий вокруг Python проекта; остановку закрытием stdin в Windows проверяет
+// tests/test_server_jobs.py::test_server_stops_when_its_stdin_closes
+#[cfg(unix)]
 #[tokio::test]
 async fn real_server_starts_and_stops_gracefully_by_closing_stdin() {
     let Some(python) = repo_python() else {

@@ -19,6 +19,9 @@ from typing import Literal
 
 type CopyOutcome = Literal["copied", "same", "conflict"]
 _CHUNK = 1 << 20
+# Windows не умеет utime(follow_symlinks=False) — NotImplementedError. Там это и не нужно:
+# временный файл создан здесь же (O_EXCL, случайное имя) в папке, проверенной на ссылки.
+_UTIME_NOFOLLOW = os.utime in os.supports_follow_symlinks
 
 
 @contextlib.contextmanager
@@ -140,7 +143,7 @@ def copy_verified(source: Path, root: Path, name: str, expected: str | None) -> 
                 tmp,
                 ns=(before.st_atime_ns, before.st_mtime_ns),
                 dir_fd=directory,
-                follow_symlinks=False,
+                follow_symlinks=not _UTIME_NOFOLLOW,
             )
             existing = _existing(target, directory, hashed, size)
             if existing is not None:

@@ -1,5 +1,6 @@
 """Настройки службы (docs/SERVER.md): слушатели, сеть, пределы загрузки, анализ."""
 
+import ipaddress
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +11,16 @@ from photoranker.server.datadir import DataDir, default_data_dir
 
 LOCAL_PORT = 8766
 NETWORK_PORT = 8767
+
+
+def is_loopback(host: str) -> bool:
+    """Адрес петли: 127.0.0.0/8, ::1 или localhost."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,3 +60,14 @@ class ServerConfig:
     # остановиться, когда закроется stdin: так останавливает сервер приложение на ПК (в
     # Windows нет SIGTERM), и так же он уходит, если приложение упало
     stop_on_stdin_eof: bool = False
+
+    def __post_init__(self) -> None:
+        # Запрос на локальный слушатель — владелец без сопряжения, а заголовок Host (защита от
+        # подмены DNS в браузере) подделает любой клиент: слушатель на сетевом адресе отдал бы
+        # всей сети коды сопряжения, пути и решения.
+        if not is_loopback(self.host):
+            raise ValueError(
+                f"локальный слушатель — только этот компьютер (127.0.0.1, ::1, localhost), а не "
+                f"{self.host}: на нём входят без сопряжения. Устройствам сети — --network "
+                "(HTTPS и вход кодом сопряжения)"
+            )

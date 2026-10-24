@@ -340,7 +340,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if getattr(args, "models_python", None):
         os.environ["PHOTORANKER_MODELS_PYTHON"] = str(args.models_python)
     network = bool(getattr(args, "network", False))
-    config = server_config(args, network=network)
+    try:
+        config = server_config(args, network=network)
+    except ValueError as e:
+        print(e, file=sys.stderr)
+        return 2
     for host, port in [(config.host, config.port)] + (
         [(config.network_host, config.network_port)] if network else []
     ):
@@ -535,7 +539,11 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(
             "--data", type=Path, help="каталог данных сервера (по умолчанию рядом с --library)"
         )
-        p.add_argument("--host", default="127.0.0.1", help="локальный слушатель — этот компьютер")
+        p.add_argument(
+            "--host",
+            default="127.0.0.1",
+            help="локальный слушатель — только адрес петли этого компьютера; сеть — --network",
+        )
         p.add_argument("--port", type=int, default=8766)
         if command == "serve":
             p.add_argument(

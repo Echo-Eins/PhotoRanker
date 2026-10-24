@@ -67,6 +67,36 @@ def test_revoked_token_stops_working_at_once(catalog: Catalog) -> None:
         auth.revoke(catalog, "dev_нет")
 
 
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20", "pc.local", ""])
+def test_local_listener_refuses_network_addresses(
+    host: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Локальный слушатель — владелец без сопряжения, а Host подделает любой клиент: с
+    `serve --host 0.0.0.0` из сети с заголовком «Host: 127.0.0.1:8766» отдавались список
+    устройств и новые коды сопряжения. Такой адрес не принимается вовсе; сети — --network."""
+    from photoranker import cli
+    from photoranker.server import main as server_main
+    from photoranker.server.config import ServerConfig
+
+    with pytest.raises(ValueError, match="--network"):
+        ServerConfig(data=DataDir(tmp_path / "data"), host=host)
+
+    def must_not_start(_: object) -> None:
+        raise AssertionError("сервер не должен запускаться на сетевом адресе")
+
+    monkeypatch.setattr(server_main, "serve", must_not_start)
+    library = str(tmp_path / "library.db")
+    code = cli.main(["--library", library, "serve", "--host", host, "--port", "0", "--no-browser"])
+    assert code == 2
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost"])
+def test_local_listener_accepts_loopback(host: str, tmp_path: Path) -> None:
+    from photoranker.server.config import ServerConfig
+
+    assert ServerConfig(data=DataDir(tmp_path / "data"), host=host).host == host
+
+
 def test_certificate_is_stable_and_private(tmp_path: Path) -> None:
     data = DataDir(tmp_path / "data").ensure()
     first = ensure_certificate(data.tls, "Дом-ПК")

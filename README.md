@@ -177,8 +177,9 @@ desktop/target-docker/release/bundle`.
 .venv/bin/photoranker eval s01_wedding data/labels/s01_wedding/final.csv --details
 ```
 
-Каталог хранится в `~/.local/share/photoranker/library.db`; другой путь задаётся через
-`--library` или `$PHOTORANKER_LIBRARY`.
+Каталог хранится в `~/.local/share/photoranker/library.db` (Windows —
+`%LOCALAPPDATA%\PhotoRanker\library.db`, как у сервера приложения на ПК); другой путь
+задаётся через `--library` или `$PHOTORANKER_LIBRARY`.
 
 ## Структура
 

@@ -26,6 +26,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from photoranker import paths
 from photoranker.domain.photo import Orientation, PhotoRecord
 from photoranker.imaging.decode import has_foreign_profile, load_rgb
 from photoranker.imaging.sniff import Kind, kind_of
@@ -55,8 +56,7 @@ _TRANSPOSE = {
 
 
 def default_cache_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "photoranker" / "previews"
+    return paths.cache_dir("previews")
 
 
 def snap_size(requested: int) -> int:

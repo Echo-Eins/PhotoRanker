@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from photoranker import paths
 from photoranker.analysis.sharpness import (
     DEFAULT_MAX_MEGAPIXELS,
     SharpnessParams,
@@ -41,10 +42,11 @@ from photoranker.storage.catalog import Catalog
 
 
 def default_library() -> Path:
+    """$PHOTORANKER_LIBRARY, иначе library.db в каталоге данных — том же, что у сервера
+    приложения на ПК (photoranker.paths)."""
     if env := os.environ.get("PHOTORANKER_LIBRARY"):
         return Path(env)
-    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(data_home) / "photoranker" / "library.db"
+    return paths.data_dir() / "library.db"
 
 
 def megapixels(value: str) -> float | None:
@@ -462,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="файл каталога (по умолчанию $PHOTORANKER_LIBRARY или "
-        "~/.local/share/photoranker/library.db)",
+        "~/.local/share/photoranker/library.db, Windows — %%LOCALAPPDATA%%\\PhotoRanker)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -487,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
         f"(по умолчанию {DEFAULT_MAX_MEGAPIXELS:g})",
     )
     p.add_argument(
-        "--models-dir", type=Path, help="каталог весов (по умолчанию ~/.cache/photoranker/models)"
+        "--models-dir", type=Path, help="каталог весов (по умолчанию models в кэше программы)"
     )
     p.add_argument("--device", default="auto", help="auto, cpu, cuda[:N] или dml[:N] (Windows)")
     p.add_argument(
@@ -499,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         "fetch-models", help="установить закреплённые версии всех моделей (сверка sha256)"
     )
     p.add_argument(
-        "--models-dir", type=Path, help="каталог моделей (по умолчанию ~/.cache/photoranker/models)"
+        "--models-dir", type=Path, help="каталог моделей (по умолчанию models в кэше программы)"
     )
     p.add_argument(
         "--from",
@@ -536,7 +538,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--file", type=Path, help="по умолчанию data/labels/СЪЁМКА/РАЗМЕТЧИК.csv")
     p.add_argument("--host", default="127.0.0.1", help="по умолчанию только этот компьютер")
     p.add_argument("--port", type=int, default=8765)
-    p.add_argument("--cache", type=Path, help="кэш превью (по умолчанию ~/.cache/photoranker)")
+    p.add_argument("--cache", type=Path, help="кэш превью (по умолчанию previews в кэше)")
     p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
     p.set_defaults(func=cmd_label)
 
@@ -605,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
         p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("fetch-geo", help="справочник мест GeoNames (имена мест без интернета)")
-    p.add_argument("--dir", type=Path, help="куда (по умолчанию ~/.cache/photoranker/geo)")
+    p.add_argument("--dir", type=Path, help="куда (по умолчанию geo в кэше: ~/.cache/photoranker)")
     p.add_argument("--source", help="папка с выгрузками GeoNames вместо скачивания")
     p.set_defaults(func=cmd_fetch_geo)
 

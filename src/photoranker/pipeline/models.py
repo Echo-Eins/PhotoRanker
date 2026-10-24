@@ -36,6 +36,7 @@ import numpy as np
 import numpy.typing as npt
 
 import photoranker_models
+from photoranker import paths
 from photoranker.pipeline.context import LocalPhotoContext
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoContext, PhotoStage, Resource
@@ -65,8 +66,7 @@ _BOOTSTRAP = (
 def default_models_dir() -> Path:
     if env := os.environ.get("PHOTORANKER_MODELS_DIR"):
         return Path(env)
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "photoranker" / "models"
+    return paths.cache_dir("models")
 
 
 class ModelsUnavailableError(RuntimeError):

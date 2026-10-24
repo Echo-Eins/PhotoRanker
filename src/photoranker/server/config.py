@@ -51,7 +51,7 @@ class ServerConfig:
     workers: int = 2
     sharpness_mp: float | None = DEFAULT_MAX_MEGAPIXELS
     models_dir: Path | None = None
-    geo_dir: Path | None = None  # справочник мест (fetch-geo); None — ~/.cache/photoranker/geo
+    geo_dir: Path | None = None  # справочник мест (fetch-geo); None — geo в кэше (paths)
     device: str = "auto"
     no_models: bool = False
     # интерпретатор среды с torch для OSEDiff («Улучшить детали», docs/RESTORE.md); None —

@@ -53,14 +53,15 @@ DISTRICT_RADIUS_M = 2_000
 
 
 def default_geo_dir() -> Path:
-    """$PHOTORANKER_GEO_DIR (приложение на ПК — справочник в своей установке), иначе
-    ~/.cache/photoranker/geo."""
+    """$PHOTORANKER_GEO_DIR (приложение на ПК — справочник в своей установке), иначе geo в
+    кэше (photoranker.paths: ~/.cache/photoranker/geo, Windows — %LOCALAPPDATA%)."""
     import os
+
+    from photoranker import paths
 
     if env := os.environ.get("PHOTORANKER_GEO_DIR"):
         return Path(env)
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
-    return Path(base) / "photoranker" / "geo"
+    return paths.cache_dir("geo")
 
 
 def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

@@ -5,16 +5,13 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from photoranker import paths
+
 
 def default_data_dir() -> Path:
     """$PHOTORANKER_DATA, иначе $XDG_DATA_HOME/photoranker (~/.local/share/photoranker);
-    в Windows — %LOCALAPPDATA%\\PhotoRanker."""
-    if env := os.environ.get("PHOTORANKER_DATA"):
-        return Path(env)
-    if os.name == "nt" and (local := os.environ.get("LOCALAPPDATA")):
-        return Path(local) / "PhotoRanker"
-    base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "photoranker"
+    в Windows — %LOCALAPPDATA%\\PhotoRanker (photoranker.paths)."""
+    return paths.data_dir()
 
 
 @dataclass(frozen=True, slots=True)

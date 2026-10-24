@@ -561,13 +561,25 @@ s = ort.InferenceSession(model, providers=["CUDAExecutionProvider", "CPUExecutio
 print(json.dumps({"providers": s.get_providers(), "version": ort.__version__}))
 "#;
 
-/// Проверка OSEDiff: torch видит видеокарту.
+/// Проверка OSEDiff: torch не только видит видеокарту, но и считает на ней. `is_available()`
+/// истинно и там, где в сборке torch нет ядер под эту видеокарту (torch 2.6 и RTX 50xx, sm_120):
+/// первая же операция — «no kernel image is available».
 pub const OSEDIFF_CHECK: &str = r#"
 import json
 import torch
-ok = torch.cuda.is_available()
-print(json.dumps({"cuda": ok, "torch": torch.__version__,
-                  "device": torch.cuda.get_device_name(0) if ok else None}))
+out = {"torch": torch.__version__, "cuda": False, "device": None, "arch": None,
+       "built": [], "error": None}
+if torch.cuda.is_available():
+    major, minor = torch.cuda.get_device_capability(0)
+    out["device"] = torch.cuda.get_device_name(0)
+    out["arch"] = f"sm_{major}{minor}"
+    out["built"] = torch.cuda.get_arch_list()
+    try:
+        x = torch.ones(256, device="cuda")
+        out["cuda"] = float((x * 2).sum().item()) == 512.0
+    except Exception as e:
+        out["error"] = (str(e).strip().splitlines() or [type(e).__name__])[0]
+print(json.dumps(out))
 "#;
 
 /// Запустить проверку компонента его же Python; итог — JSON из последней строки вывода.
@@ -763,25 +775,40 @@ fn unpack_pack(
     Ok(())
 }
 
-/// Проверить OSEDiff: torch поднялся; без видеокарты NVIDIA — работает, но очень медленно.
+/// Проверить OSEDiff: torch поднялся и считает на видеокарте; без видеокарты NVIDIA — работает,
+/// но очень медленно.
 pub fn check_osediff(layout: &Layout) -> Result<Installed> {
-    match run_check(&layout.python(OSEDIFF), OSEDIFF_CHECK, &[], Duration::from_secs(180)) {
-        Ok(v) if v["cuda"].as_bool() == Some(true) => record_check(
-            layout,
-            OSEDIFF,
-            true,
-            Some(format!("torch {} на {}", v["torch"].as_str().unwrap_or("?"), v["device"].as_str().unwrap_or("CUDA"))),
-        ),
-        Ok(v) => record_check(
-            layout,
-            OSEDIFF,
-            true,
-            Some(format!(
-                "torch {} без видеокарты NVIDIA — будет считаться на процессоре, минуты на область",
-                v["torch"].as_str().unwrap_or("?")
-            )),
-        ),
-        Err(e) => record_check(layout, OSEDIFF, false, Some(format!("torch не поднялся: {e}"))),
+    let (ok, detail) = match run_check(&layout.python(OSEDIFF), OSEDIFF_CHECK, &[], Duration::from_secs(180)) {
+        Ok(v) => osediff_verdict(&v),
+        Err(e) => (false, format!("torch не поднялся: {e}")),
+    };
+    record_check(layout, OSEDIFF, ok, Some(detail))
+}
+
+/// Итог проверки OSEDiff по выводу OSEDIFF_CHECK: (работает ли, что сказать человеку).
+/// Видеокарта есть, а считать на ней torch не может — компонент непригоден: сервер выбрал бы
+/// её и падал на каждой задаче.
+pub fn osediff_verdict(v: &serde_json::Value) -> (bool, String) {
+    let torch = v["torch"].as_str().unwrap_or("?");
+    let device = v["device"].as_str();
+    match (v["cuda"].as_bool() == Some(true), device) {
+        (true, Some(name)) => (true, format!("torch {torch} на {name}")),
+        (_, Some(name)) => {
+            let arch = v["arch"].as_str().unwrap_or("?");
+            let built: Vec<&str> = v["built"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
+            let error = v["error"].as_str().unwrap_or("операция на видеокарте не выполнилась");
+            (
+                false,
+                format!(
+                    "torch {torch} не считает на {name} ({arch}; сборка — для {}): {error}. Нужен пакет \
+                     компонента с torch новее",
+                    if built.is_empty() { "?".to_string() } else { built.join(", ") }
+                ),
+            )
+        }
+        (_, None) => {
+            (true, format!("torch {torch} без видеокарты NVIDIA — будет считаться на процессоре, минуты на область"))
+        }
     }
 }
 

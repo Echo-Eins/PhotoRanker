@@ -17,8 +17,9 @@
 (~/.cache/photoranker/desktop/windows).
 
     .venv/bin/python tools/windows_bundle.py lock          # закрепить версии (сеть)
+    .venv/bin/python tools/windows_bundle.py lock --only osediff  # только компонент OSEDiff
     .venv/bin/python tools/windows_bundle.py runtime       # среда → target-docker/windows-runtime
-    .venv/bin/python tools/windows_bundle.py osediff-pack  # пакет компонента OSEDiff (~6 ГБ)
+    .venv/bin/python tools/windows_bundle.py osediff-pack  # пакет компонента OSEDiff (~7 ГБ)
     desktop/build.sh windows                               # установщик NSIS с этой средой
 
 Среда сервера собирается кросс-платформенно: pip ставит колёса win_amd64 в каталог
@@ -57,9 +58,10 @@ CACHE = (
 )
 
 PYTHON_VERSION = "3.14.8"  # embeddable; минорная версия — как у Python хоста (.pyc)
-OSEDIFF_PYTHON_VERSION = "3.12.10"  # последняя 3.12 с embeddable (torch 2.6 — до 3.13)
+OSEDIFF_PYTHON_VERSION = "3.12.10"  # последняя 3.12 с embeddable
 PYPI = "https://pypi.org/simple"
-TORCH_INDEX = "https://download.pytorch.org/whl/cu124"
+# CUDA 12.8: первая сборка torch с ядрами для RTX 50xx (Blackwell, sm_120); драйвер ≥ 570
+TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
 # Распространяемый пакет Visual C++ 2015–2022: msvcp140.dll для ONNX Runtime, OpenCV и torch
 # (в embeddable Python — только vcruntime140). Адрес Microsoft не закреплён за версией —
 # закрепляется хэш скачанного при lock файла.
@@ -69,8 +71,9 @@ VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 # onnxruntime-gpu заслоняет onnxruntime-directml (одно имя модуля), остальное — общее.
 CUDA_REQUIREMENTS = ["onnxruntime-gpu[cuda,cudnn]==1.31.0"]
 OSEDIFF_REQUIREMENTS = [
-    # как .venv-models на Linux (tools/models_env.py), где OSEDiff собрана и проверена
-    "torch==2.6.0+cu124",
+    # как .venv-models на Linux (tools/models_env.py), где OSEDiff собрана и проверена, но torch
+    # 2.7: в 2.6 нет ядер для RTX 50xx — видит видеокарту и падает на первой операции
+    "torch==2.7.1+cu128",
     "diffusers==0.35.2",
     "transformers==4.57.6",
     "tokenizers==0.22.2",
@@ -186,9 +189,19 @@ def embeddable(version: str) -> dict[str, Any]:
     return {"version": version, "url": url, "sha256": sha256_of(path), "size": path.stat().st_size}
 
 
-def cmd_lock(_: argparse.Namespace) -> None:
+def cmd_lock(args: argparse.Namespace) -> None:
+    if args.only == "osediff":
+        # только компонент «Улучшить детали»: основная среда и CUDA остаются как закреплены
+        current = lock()
+        if current["osediff"]["python"]["version"] != OSEDIFF_PYTHON_VERSION:
+            current["osediff"]["python"] = embeddable(OSEDIFF_PYTHON_VERSION)
+        current["osediff"]["wheels"] = resolve(
+            OSEDIFF_REQUIREMENTS, "3.12", index=TORCH_INDEX, extra=PYPI
+        )
+        write_lock(current)
+        return
     vc = download(VC_REDIST_URL, None, name="vc_redist.x64.exe", fresh=True)
-    lock = {
+    pins = {
         "comment": "tools/windows_bundle.py lock — не править руками",
         "python": embeddable(PYTHON_VERSION),
         "runtime": resolve(runtime_requirements(), "3.14"),
@@ -205,19 +218,23 @@ def cmd_lock(_: argparse.Namespace) -> None:
         },
     }
     # CUDA: только то, чего нет в основной среде; общие зависимости — ровно тех же версий
-    base = {w["name"].lower(): w["version"] for w in lock["runtime"]}
+    base = {w["name"].lower(): w["version"] for w in pins["runtime"]}
     for w in resolve(CUDA_REQUIREMENTS, "3.14"):
         have = base.get(w["name"].lower())
         if have is None:
-            lock["cuda"].append(w)
+            pins["cuda"].append(w)
         elif have != w["version"]:
             raise SystemExit(f"CUDA: {w['name']} {w['version']}, а в основной среде {have}")
+    write_lock(pins)
+
+
+def write_lock(pins: dict[str, Any]) -> None:
     LOCK.parent.mkdir(parents=True, exist_ok=True)
-    LOCK.write_text(json.dumps(lock, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    LOCK.write_text(json.dumps(pins, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     sizes = {
-        "runtime": sum(w["size"] for w in lock["runtime"]),
-        "cuda": sum(w["size"] for w in lock["cuda"]),
-        "osediff": sum(w["size"] for w in lock["osediff"]["wheels"]),
+        "runtime": sum(w["size"] for w in pins["runtime"]),
+        "cuda": sum(w["size"] for w in pins["cuda"]),
+        "osediff": sum(w["size"] for w in pins["osediff"]["wheels"]),
     }
     print(
         f"{LOCK.relative_to(REPO)}: "
@@ -541,9 +558,11 @@ def cmd_osediff_pack(args: argparse.Namespace) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("lock", help="закрепить версии, адреса и sha256 (нужна сеть)").set_defaults(
-        func=cmd_lock
+    p = sub.add_parser("lock", help="закрепить версии, адреса и sha256 (нужна сеть)")
+    p.add_argument(
+        "--only", choices=["osediff"], help="только компонент; остальное — как уже закреплено"
     )
+    p.set_defaults(func=cmd_lock)
     sub.add_parser("runtime", help="среда сервера для установщика").set_defaults(func=cmd_runtime)
     p = sub.add_parser("osediff-pack", help="пакет компонента «Улучшить детали»")
     p.add_argument("--out", type=Path, default=REPO / "desktop" / "target-docker" / "components")

@@ -386,3 +386,28 @@ fn percent_encoded_wheel_names() {
     );
     assert!(file_name("https://x/..").is_err() && file_name("https://x/a%2Fb.whl").is_err());
 }
+
+/// «Видит видеокарту» — ещё не «работает»: torch 2.6 видит RTX 5090 (sm_120), но ядер под неё
+/// в сборке нет, и первая же операция падает. Прежняя проверка (`is_available`) такой компонент
+/// принимала, и «Улучшить детали» падало на каждой задаче.
+#[test]
+fn osediff_check_requires_a_working_gpu_kernel() {
+    let blackwell_on_old_torch = serde_json::json!({
+        "torch": "2.6.0+cu124", "cuda": false, "device": "NVIDIA GeForce RTX 5090 Laptop GPU",
+        "arch": "sm_120", "built": ["sm_50", "sm_60", "sm_70", "sm_75", "sm_80", "sm_86", "sm_90"],
+        "error": "CUDA error: no kernel image is available for execution on the device",
+    });
+    let (ok, detail) = osediff_verdict(&blackwell_on_old_torch);
+    assert!(!ok, "{detail}");
+    assert!(detail.contains("sm_120") && detail.contains("sm_90") && detail.contains("no kernel image"), "{detail}");
+
+    let working = serde_json::json!({
+        "torch": "2.7.1+cu128", "cuda": true, "device": "NVIDIA GeForce RTX 5090 Laptop GPU",
+        "arch": "sm_120", "built": ["sm_120"], "error": null,
+    });
+    assert_eq!(osediff_verdict(&working), (true, "torch 2.7.1+cu128 на NVIDIA GeForce RTX 5090 Laptop GPU".into()));
+
+    let no_gpu = serde_json::json!({"torch": "2.7.1+cu128", "cuda": false, "device": null});
+    let (ok, detail) = osediff_verdict(&no_gpu);
+    assert!(ok && detail.contains("на процессоре"), "{detail}");
+}

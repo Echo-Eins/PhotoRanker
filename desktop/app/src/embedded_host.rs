@@ -263,7 +263,7 @@ pub fn status(host: &Host) -> Status {
                 id: OSEDIFF,
                 title: "Улучшить детали (ИИ)",
                 description: "OSEDiff: резкость мягким областям и увеличение до ×4 (детали дорисовывает \
-                              нейросеть). Ставится из файла пакета PhotoRanker-osediff-*.zip, около 6 ГБ; \
+                              нейросеть). Ставится из файла пакета PhotoRanker-osediff-*.zip, около 7 ГБ; \
                               нужна видеокарта NVIDIA.",
                 source: "file",
                 size: 0,

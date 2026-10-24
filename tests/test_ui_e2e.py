@@ -167,7 +167,8 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     assert report["afterKeys"] == expected
     assert "выделено 2" in report["status"]
     assert report["picksShown"] == ["astro_1.jpg"]
-    assert "σ" in report["mainMetric"]
+    # резкость — относительно лучшего в серии, а не пиксели (σ — в строке «σ края»)
+    assert "лучший" in report["mainMetric"] or "%" in report["mainMetric"]
     assert report["layersTargets"] > 0 and report["layersEyes"] >= 2
     assert report["zoomed"] == ["100 %"] and report["zoomedNext"] == ["100 %"]  # место сохранилось
     assert report["position"] == "2 из 6" and report["fitBack"] != ["100 %"]

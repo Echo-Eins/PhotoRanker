@@ -3,10 +3,12 @@ import { api } from './api.js';
 import { DecisionJournal } from './decisions.js';
 import { icon } from './icons.js';
 import {
-  GRADE_LIMITS, arrange, findingText, formatNumber, formatTime, gridLayout, keyAction,
-  levelName, moveFocus, pickCandidates, plural, rangeSelect, visibleRows,
+  GRADE_LIMITS, arrange, boundaryText, findingText, formatTime, gridLayout, keyAction,
+  levelName, moveFocus, nextSeriesTarget, pickCandidates, plural, rangeSelect, seriesAcceptPlan, seriesTail,
+  sharpnessPercent, sharpnessText, visibleRows,
 } from './core.js';
 import { escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { adviceOn, applyAdvice } from './workbench.js';
 
 // ---- состояние съёмки ----
 
@@ -60,7 +62,8 @@ export class ShootState {
       },
       refresh: () => this.reload({ force: true }),
     });
-    this.filter = { flag: prefs.get('flag'), closedEyes: false, soft: false, best: false, rejected: false, unanalyzed: false };
+    this.filter = { flag: prefs.get('flag'), closedEyes: false, soft: false, best: false, rejected: false, unanalyzed: false, boundaries: false };
+    this.seriesInfo = new Map();
     this.listeners = new Set();
     this._arranged = null;
     this._details = new Map();
@@ -103,6 +106,8 @@ export class ShootState {
         this.revision = data.shoot.revision ?? 0;
         this.thresholds = data.thresholds;
         this.hasSeries = data.series !== null && data.series !== undefined;
+        this.seriesInfo = new Map((data.series?.items ?? []).map((i) => [i.index, i]));
+        this._seriesGroups = null; // id групп серий — заново: состав мог измениться
         this.ranking = data.ranking ?? null;
         this.photos = data.photos;
         this.byPath = new Map(this.photos.map((p) => [p.path, p]));
@@ -178,7 +183,9 @@ export class ShootState {
   /** Группы на показ и оценки резкости — пересчитываются при изменении данных и фильтров. */
   arranged() {
     if (!this._arranged) {
-      this._arranged = arrange(this.photos, { grouping: this.grouping, gap: prefs.get('gap'), sort: prefs.get('sort'), filter: this.filter });
+      // без подсказок порядок «по оценке» системы не применяется
+      const sort = !adviceOn() && prefs.get('sort') === 'rank' ? 'time' : prefs.get('sort');
+      this._arranged = arrange(this.photos, { grouping: this.grouping, gap: prefs.get('gap'), sort, filter: this.filter, series: this.seriesInfo });
       this._order = this._arranged.groups.flatMap((g) => g.photos);
     }
     return this._arranged;
@@ -221,11 +228,114 @@ export class ShootState {
     finally { this.invalidate(); }
   }
 
+  /** A: кадр — лучший в своей серии (как она показана), остальные без решения — в брак;
+   *  одним шагом истории (Ctrl+Z). → путь, куда идти дальше (предложение следующей серии
+   *  без решения), или null. Следующая серия выбирается до записи: фильтр «без решения»
+   *  уберёт из показа решённые кадры, а со следующими сериями запись ничего не делает. */
+  async acceptSeries(path) {
+    if (this.arranged().kind === 'none') {
+      // без серий вся съёмка — одна группа: «остальные в брак» отклонило бы всё
+      toast('Серии скрыты — B: показать серии, затем A', 'info', 3000);
+      return null;
+    }
+    const g = this.burstOf(path);
+    if (!g || g.photos.length < 2) {
+      toast('Кадр один в серии: P — оставить, X — отклонить', 'info', 2500);
+      return null;
+    }
+    const next = nextSeriesTarget(this.arranged().groups, path, false, adviceOn());
+    const plan = seriesAcceptPlan(g.photos, path);
+    const keys = [plan.best, ...plan.reject].filter(Boolean);
+    if (keys.length) {
+      await this.history.execute(keys, (old) => ({ choice: old.id === plan.best ? 'best' : 'reject' }))
+        .finally(() => this.invalidate());
+    }
+    const name = path.split('/').at(-1);
+    const rest = plan.reject.length ? `, в брак — ${plural(plan.reject.length, 'кадр', 'кадра', 'кадров')}` : '';
+    toast(`Лучший в серии — ${name}${rest}${keys.length ? ' · Ctrl+Z — отменить' : ''}`, 'info', 3500);
+    if (!next) toast('Серий без решения дальше нет', 'info', 3000);
+    return next;
+  }
+
+  // -- правки серий (docs/GROUPS.md, раздел 3): сервер записывает их связями кадров и
+  //    пересчитывает серии и выбор лучшего; новый состав приходит событием revision --
+
+  /** id группы серии, в которой кадр; null — групп ещё нет (серии синхронизируются). */
+  async seriesGroupOf(photoId) {
+    if (!this._seriesGroups) {
+      this._seriesGroups = api.seriesGroups(this.id).then((r) => {
+        const map = new Map();
+        for (const g of r.groups) for (const pid of g.photos) map.set(pid, g.id);
+        return map;
+      }).catch((e) => { this._seriesGroups = null; throw e; });
+    }
+    return (await this._seriesGroups).get(photoId) ?? null;
+  }
+
+  /** Кадры с path и дальше — отдельной серией. */
+  async splitSeriesAt(path) {
+    const tail = seriesTail(this.photos, path);
+    if (!tail) return seriesToast(this.byPath.get(path)?.series == null ? 'Серий ещё нет — нужен анализ' : 'Кадр первый в серии: делить нечего');
+    return this.editSeries(tail[0], (group) => api.splitGroup(group, tail),
+      `С этого кадра — новая серия (${plural(tail.length, 'кадр', 'кадра', 'кадров')})`);
+  }
+
+  /** Выделенные кадры одной серии — отдельной серией. */
+  async seriesFromSelection(paths) {
+    const ps = paths.map((x) => this.byPath.get(x)).filter(Boolean);
+    const series = new Set(ps.map((x) => x.series));
+    if (!ps.length || series.has(null) || series.has(undefined)) return seriesToast('Выделите кадры серии (нужен анализ)');
+    if (series.size > 1) return seriesToast('Выделены кадры разных серий: отдельной серией — только кадры одной');
+    const all = this.photos.filter((x) => x.series === ps[0].series);
+    if (all.length === ps.length) return seriesToast('Выделена вся серия: она и так отдельная');
+    const ids = ps.map((x) => x.id);
+    return this.editSeries(ids[0], (group) => api.splitGroup(group, ids),
+      `${plural(ids.length, 'кадр', 'кадра', 'кадров')} — отдельной серией`);
+  }
+
+  /** Серию кадра — в предыдущую (по времени первого кадра). */
+  async mergeSeriesBefore(path) {
+    const p = this.byPath.get(path);
+    if (p?.series == null) return seriesToast('Серий ещё нет — нужен анализ');
+    if (p.series === 0) return seriesToast('Это первая серия съёмки: объединять не с чем');
+    const prev = this.photos.find((x) => x.series === p.series - 1);
+    if (!prev) return seriesToast('Предыдущей серии нет');
+    const into = await this.seriesGroupOf(prev.id);
+    return this.editSeries(p.id, (group) => {
+      if (!into) throw new Error('серии ещё обновляются — повторите через несколько секунд');
+      return api.mergeGroup(group, into);
+    }, 'Серия объединена с предыдущей');
+  }
+
+  async editSeries(photoId, run, done) {
+    const group = await this.seriesGroupOf(photoId);
+    if (!group) return seriesToast('Серии ещё обновляются — повторите через несколько секунд');
+    const r = await run(group);
+    this._seriesGroups = null;
+    const edits = r?.edits ?? [];
+    toast(`${done}. Серии и выбор лучшего пересчитываются…`, 'info', 10000, {
+      actions: edits.length ? [{
+        label: 'Отменить',
+        run: async () => {
+          for (const id of edits) await api.undoEdit(id);
+          this._seriesGroups = null;
+          toast('Правка серий отменена — пересчёт…', 'info', 4000);
+        },
+      }] : [],
+    });
+    return r;
+  }
+
   async redo() {
     try { if (!await this.history.redo()) toast('Возвращать нечего', 'info', 1500); }
     finally { this.invalidate(); }
   }
 
+}
+
+function seriesToast(text) {
+  toast(text, 'info', 3500);
+  return null;
 }
 
 /** Выбор API для флага страницы: pick — «оставить», но «лучший» остаётся лучшим. */
@@ -252,15 +362,16 @@ export function photoTitle(p, grade) {
   const parts = [p.path];
   if (p.time) parts.push(formatTime(p.time));
   if (p.exposure) parts.push(p.exposure);
-  const v = p.verdict;
+  const v = adviceOn() ? p.verdict : null;
   if (v && v.analyzed) {
     const place = v.of > 1 ? `место ${v.rank} из ${v.of} в серии` : 'одиночный кадр';
     parts.push(v.rejected ? `${place} · брак${v.leastBad ? ', лучший из брака' : ''}` : v.best && v.of > 1 ? 'лучший в серии' : place);
     if (v.findings.length) parts.push(v.findings.map(([code]) => findingText(code)).join(', '));
   }
-  if (p.main) {
-    const best = grade ? ` (лучший в серии ${formatNumber(grade.best)})` : '';
-    parts.push(`${levelName(p.main.level)}: σ ${formatNumber(p.main.sigma)} px${best}`);
+  if (p.main && adviceOn()) {
+    parts.push(`${levelName(p.main.level)}: ${sharpnessText(grade)}`);
+  } else if (p.main) {
+    // без подсказок — без сравнения с лучшим
   } else if (p.analysis !== 'done') {
     parts.push(p.analysis === 'error' ? 'анализ: ошибка' : 'не проанализирован');
   }
@@ -285,20 +396,20 @@ export function badgesHtml(p, grade) {
       if (!found.length) continue;
       const text = found.map(([code]) => findingText(code)).join(', ');
       bits.push(kind === 'eyes'
-        ? `<span class="eyes-closed" title="${text}">${EYE_SVG}${found.length > 1 ? found.length : ''}</span>`
-        : `<span class="finding ${kind}" title="${text}">${{ blur: '≋', focus: '◌', cut: '⌗', exposure: '◐' }[kind]}</span>`);
+        ? `<span class="eyes-closed advice" title="${text}">${EYE_SVG}${found.length > 1 ? found.length : ''}</span>`
+        : `<span class="finding ${kind} advice" title="${text}">${{ blur: '≋', focus: '◌', cut: '⌗', exposure: '◐' }[kind]}</span>`);
     }
     const defects = v.findings.map(([c]) => findingText(c)).join(', ');
-    if (v.leastBad) bits.push(`<span class="verdict least" title="в серии брак у всех кадров, у этого — наименьший: ${defects}">лучший из брака</span>`);
-    else if (v.rejected) bits.push(`<span class="verdict bad" title="брак: ${defects}">брак</span>`);
-    else if (v.best && v.of > 1) bits.push(`<span class="verdict best" title="лучший в серии из ${v.of}${v.disputed ? '; серия спорная — два лучших почти равны' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
+    if (v.leastBad) bits.push(`<span class="verdict least advice" title="в серии брак у всех кадров, у этого — наименьший: ${defects}">лучший из брака</span>`);
+    else if (v.rejected) bits.push(`<span class="verdict bad advice" title="брак: ${defects}">брак</span>`);
+    else if (v.best && v.of > 1) bits.push(`<span class="verdict best advice" title="лучший в серии из ${v.of}${v.disputed ? '; серия спорная — два лучших почти равны' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
   } else if (p.closed > 0) {
-    bits.push(`<span class="eyes-closed" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
+    bits.push(`<span class="eyes-closed advice" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
   }
   if (p.analysis === 'none' || p.analysis === 'partial') bits.push('<span class="no-analysis" title="не проанализирован">…</span>');
   if (p.analysis === 'error') bits.push('<span class="warn" title="ошибка анализа">⚠</span>');
-  if (grade) bits.push(`<span class="dot ${grade.grade}" title="σ в ${formatNumber(grade.ratio)} раза больше лучшего в серии"></span>`);
-  else if (p.main) bits.push('<span class="dot none" title="не с чем сравнить в серии"></span>');
+  if (grade) bits.push(`<span class="dot ${grade.grade} advice" title="${levelName(p.main.level)}: ${sharpnessText(grade)}"></span>`);
+  else if (p.main) bits.push('<span class="dot none advice" title="не с чем сравнить в серии"></span>');
   return bits.join('');
 }
 
@@ -330,12 +441,14 @@ export class ShootView {
       <button type="button" class="btn quiet reject" data-action="reject">${icon('close')}<span>Отклонить</span><kbd>X</kbd></button>
       <button type="button" class="btn quiet" data-action="none" title="Снять решение (U)">${icon('undo')}<span>Снять</span></button>
       <button type="button" class="btn" data-action="compare">${icon('compare')}<span>Сравнить</span><kbd>C</kbd></button>
+      <button type="button" class="btn quiet" data-action="series" title="Выделенные кадры одной серии — отдельной серией">${icon('split')}<span>Отдельной серией</span></button>
       <button type="button" class="icon-btn" data-action="clear" title="Снять выделение (Esc)" aria-label="Снять выделение">${icon('close')}</button>`;
     this.selectionBar.onclick = (e) => {
       const action = e.target.closest('[data-action]')?.dataset.action;
       if (!action) return;
       if (action === 'clear') { this.st.selection.clear(); this.repaint(); }
       else if (action === 'compare') this.compare();
+      else if (action === 'series') this.st.seriesFromSelection(this.targets()).catch(reportError);
       else this.st.decide(this.targets(), { type: 'flag', flag: action }).catch(reportError);
     };
     root.append(this.scroll, this.status, this.selectionBar);
@@ -391,8 +504,8 @@ export class ShootView {
       this.flagButtons[key] = b;
       seg.append(b);
     }
-    const chip = (text, key, title) => {
-      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'chip', textContent: text, title });
+    const chip = (text, key, title, advice = true) => {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: advice ? 'chip advice' : 'chip', textContent: text, title });
       b.onclick = () => {
         this.st.filter[key] = !this.st.filter[key];
         this.st.invalidate();
@@ -403,8 +516,9 @@ export class ShootView {
       best: chip('Лучшие', 'best', 'лучший кадр каждой серии и одиночные кадры без брака'),
       rejected: chip('Брак', 'rejected', 'кадры с тяжёлыми находками: шевелёнка, фокус мимо, смаз, закрытые глаза'),
       closedEyes: chip('Глаза закрыты', 'closedEyes', 'у кого-то из группы закрыты глаза'),
-      soft: chip('Нерезкие', 'soft', `фокус мимо, мягко, смаз; без оценок — σ главной цели больше лучшего в серии в ${formatNumber(GRADE_LIMITS.ok, 1)} раза`),
+      soft: chip('Нерезкие', 'soft', `фокус мимо, мягко, смаз; без оценок — резкость главной цели ниже ${sharpnessPercent(GRADE_LIMITS.ok)} % от лучшего кадра серии`),
       disputed: chip('Проверить выбор', 'disputed', 'близкие оценки лучших кадров или лучший из серии, где у всех найдены дефекты'),
+      boundaries: chip('Границы серий', 'boundaries', 'серии, где граница сомнительна (возможно, это одна серия с предыдущей) или внутри есть кадр, мало похожий на остальные; S — разделить с кадра, M — объединить с предыдущей', false),
     };
     const sort = document.createElement('select');
     sort.setAttribute('aria-label', 'Порядок');
@@ -450,6 +564,7 @@ export class ShootView {
     this.pickBestBtn.classList.add('mobile-icon-action');
     this.pickBestBtn.innerHTML = `${icon('star')}<span>Отобрать лучшие</span>`;
     this.pickBestBtn.setAttribute('aria-label', 'Отобрать лучшие');
+    this.pickBestBtn.classList.add('advice');
     const primary = Object.assign(document.createElement('div'), { className: 'shoot-primary' });
     const actions = Object.assign(document.createElement('div'), { className: 'shoot-actions' });
     this.undoBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', title: 'Отменить решение (Ctrl+Z)' });
@@ -471,10 +586,21 @@ export class ShootView {
     };
     const recommendations = Object.assign(document.createElement('span'), { className: 'filter-label', textContent: 'Рекомендации' });
     recommendations.title = 'Предварительная оценка системы; ваши решения показаны отдельно';
+    recommendations.classList.add('advice');
     const geometry = Object.assign(document.createElement('details'), { className: 'view-options' });
     geometry.innerHTML = `<summary>${icon('sliders')}<span>Вид сетки</span></summary><div class="view-options-body"></div>`;
-    geometry.querySelector('div').append(bursts, sizeLabel);
-    secondary.append(recommendations, this.chips.best, this.chips.disputed, this.chips.rejected, this.chips.closedEyes, this.chips.soft, sort, geometry);
+    // слепой отбор: подсказки системы скрыты — для замера их пользы (docs/CALIBRATION.md)
+    const advice = Object.assign(document.createElement('label'), { className: 'inline', title: 'Выключите, чтобы отбирать без влияния системы: скрыты лучший, брак, находки, резкость относительно серии, «Отобрать лучшие» и рекомендации' });
+    const adviceBox = Object.assign(document.createElement('input'), { type: 'checkbox', checked: adviceOn() });
+    adviceBox.onchange = () => {
+      prefs.set('advice', adviceBox.checked);
+      applyAdvice();
+      if (!adviceBox.checked) for (const k of ['best', 'disputed', 'rejected', 'closedEyes', 'soft']) this.st.filter[k] = false;
+      this.st.invalidate();
+    };
+    advice.append(adviceBox, 'Подсказки системы');
+    geometry.querySelector('div').append(bursts, sizeLabel, advice);
+    secondary.append(recommendations, this.chips.best, this.chips.disputed, this.chips.boundaries, this.chips.rejected, this.chips.closedEyes, this.chips.soft, sort, geometry);
     tb.append(primary, this.filtersToggle, secondary);
   }
 
@@ -493,6 +619,7 @@ export class ShootView {
     this.analyzeBtn.setAttribute('aria-label', analysisText);
     this.analyzeBtn.disabled = running;
     this.analyzeBtn.title = missing ? `не проанализировано: ${missing}` : 'всё посчитано; запуск проверит новые файлы';
+    this.chips.boundaries.hidden = !this.st.hasSeries;
     this.pickBestBtn.disabled = !this.st.ranking;
     this.pickBestBtn.title = this.st.ranking ? 'лучший кадр каждой серии и одиночные кадры без брака — «оставить»' : 'нужен анализ с оценками';
     this.undoBtn.disabled = !this.st.history.done.length;
@@ -635,10 +762,24 @@ export class ShootView {
     const count = `${plural(g.total, 'кадр', 'кадра', 'кадров')}${shown < g.total ? ` (показано ${shown})` : ''}`;
     const title = g.title ?? (g.key === 'all' ? 'Все кадры' : null);
     el.innerHTML = `${title ? `<b>${escapeHtml(title)}</b><span>${count}</span>` : `<b>${count}</b>`}<span class="faint time">${span}</span>`;
-    el.title = [title, count, span].filter(Boolean).join(' · ');
+    const why = boundaryText(g.info);
+    el.title = [title, count, span, why && `отдельно от предыдущей: ${why}`].filter(Boolean).join(' · ');
+    if (g.info?.joinDoubt || g.info?.splitDoubt) {
+      const mark = Object.assign(document.createElement('span'), { className: 'series-doubt', textContent: g.info.joinDoubt ? 'граница?' : 'две?' });
+      mark.title = g.info.joinDoubt
+        ? `Граница сомнительна: ${why || 'решение близко к порогу'}. Возможно, это одна серия с предыдущей — M или «объединить»`
+        : 'В серии есть кадр, мало похожий на остальные: возможно, серий две — S на первом кадре второй';
+      el.append(mark);
+    }
     if (shown >= 2) {
       const b = Object.assign(document.createElement('button'), { type: 'button', className: 'compare-link', textContent: 'сравнить' });
       b.onclick = () => go(routes.compare(this.st.id, pickForCompare(this.st, g, g.photos[0].path)));
+      el.append(b);
+    }
+    if (g.index > 0) {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'compare-link series-merge', textContent: 'объединить' });
+      b.title = 'Объединить с предыдущей серией (M)';
+      b.onclick = () => this.st.mergeSeriesBefore(g.photos[0].path).catch(reportError);
       el.append(b);
     }
     this.grid.append(el);
@@ -679,7 +820,7 @@ export class ShootView {
     const parts = [`${flat.length.toLocaleString('ru')} / ${this.st.photos.length.toLocaleString('ru')} кадров`];
     if (sel > 1) parts.push(`<span class="status-selected">выделено ${sel}</span>`);
     if (focused) parts.push(`<span class="status-filename">${escapeHtml(focused.path)}</span>`);
-    parts.push('<span class="status-keys"><kbd>Enter</kbd> просмотр <kbd>P</kbd> оставить <kbd>X</kbd> отклонить <kbd>?</kbd> клавиши</span>');
+    parts.push('<span class="status-keys"><kbd>Enter</kbd> просмотр <kbd>P</kbd> оставить <kbd>X</kbd> отклонить <kbd>A</kbd> лучший в серии <kbd>N</kbd> следующая <kbd>?</kbd> клавиши</span>');
     this.status.innerHTML = parts.map((x) => `<span>${x}</span>`).join('');
   }
 
@@ -734,7 +875,7 @@ export class ShootView {
     if (!a || !this.layout) return;
     const st = this.st;
     const flat = this.layout.flat;
-    if (['flag', 'rate', 'undo', 'redo', 'selectAll', 'open', 'compare', 'move', 'back', 'bursts'].includes(a.type)) e.preventDefault();
+    if (['flag', 'rate', 'undo', 'redo', 'selectAll', 'open', 'compare', 'move', 'back', 'bursts', 'split', 'merge', 'accept', 'nextSeries'].includes(a.type)) e.preventDefault();
     switch (a.type) {
       case 'move': {
         if (!flat.length) return;
@@ -770,6 +911,25 @@ export class ShootView {
         if (st.focus) go(routes.photo(st.id, st.focus));
         return;
       case 'compare': return this.compare();
+      case 'accept': {
+        if (!st.focus) return toast('Встаньте на кадр, который лучший в серии', 'info', 2000);
+        const next = await st.acceptSeries(st.focus).catch(reportError);
+        if (next) this.setFocus(next);
+        return;
+      }
+      case 'nextSeries': {
+        const next = nextSeriesTarget(st.arranged().groups, st.focus, a.back);
+        if (next) this.setFocus(next);
+        else toast(a.back ? 'Раньше серий без решения нет' : 'Дальше серий без решения нет', 'info', 2000);
+        return;
+      }
+      case 'split':
+      case 'merge': {
+        if (this.st.arranged().kind !== 'similar') return toast('Правка серий — при сериях по сходству (Вид сетки)', 'info', 3000);
+        if (!st.focus) return toast('Встаньте на кадр (щелчок или стрелки)', 'info', 2000);
+        if (a.type === 'split') return st.splitSeriesAt(st.focus).catch(reportError);
+        return st.mergeSeriesBefore(st.focus).catch(reportError);
+      }
       case 'bursts': {
         prefs.set('bursts', !prefs.get('bursts'));
         this.syncGroupingSelect();

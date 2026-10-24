@@ -27,7 +27,7 @@ export function groupBursts(photos, gapSeconds) {
 /** Серии по сходству (номер серии считает сервер). Группа — в порядке её первого кадра,
  *  кадры внутри — как пришли (по времени). Кадры без номера (импортированы после анализа
  *  или анализ не дошёл) — отдельной группой в конце. */
-export function groupSeries(photos) {
+export function groupSeries(photos, info = new Map()) {
   const byIndex = new Map();
   const groups = [];
   const outside = [];
@@ -38,7 +38,7 @@ export function groupSeries(photos) {
     }
     let g = byIndex.get(p.series);
     if (!g) {
-      g = { key: `s${p.series}`, title: null, photos: [] };
+      g = { key: `s${p.series}`, title: null, photos: [], index: p.series, info: info.get(p.series) ?? null };
       byIndex.set(p.series, g);
       groups.push(g);
     }
@@ -50,18 +50,38 @@ export function groupSeries(photos) {
 
 /** Как группировать: grouping — 'similar' (по сходству; если серий нет — по паузам),
  *  'gap' (пауза ≤ gap секунд), 'none'. → {kind: 'similar'|'gap'|'none', groups}. */
-export function groupPhotos(photos, { grouping, gap }) {
+export function groupPhotos(photos, { grouping, gap, series }) {
   if (grouping === 'none' || !(gap > 0 || grouping === 'similar')) {
     return { kind: 'none', groups: groupBursts(photos, 0) };
   }
   if (grouping === 'similar' && photos.some((p) => p.series !== null && p.series !== undefined)) {
-    return { kind: 'similar', groups: groupSeries(photos) };
+    return { kind: 'similar', groups: groupSeries(photos, series) };
   }
   return { kind: 'gap', groups: groupBursts(photos, gap > 0 ? gap : 3) };
 }
 
 export const GRADES = ['sharp', 'ok', 'soft'];
 export const GRADE_LIMITS = { sharp: 1.15, ok: 1.4 }; // σ / лучший σ той же цели в серии
+
+/** Резкость относительно лучшего кадра серии в процентах (σ — ширина края: вдвое шире —
+ *  50 %); фотографу понятнее, чем пиксели. */
+export function sharpnessPercent(ratio) {
+  return Math.round(100 / ratio);
+}
+
+/** Резкость главной цели словами: «резче всех в серии», «резкость 77 % от лучшего в
+ *  серии»; grade — из gradeSharpness, без него — сравнить не с чем. */
+export function sharpnessText(grade) {
+  if (!grade) return 'в серии не с чем сравнить';
+  if (grade.ratio <= 1.0001) return 'резче всех в серии';
+  return `резкость ${sharpnessPercent(grade.ratio)} % от лучшего в серии`;
+}
+
+/** Коротко — для шапки панели сравнения: «97 %», у лучшего — «лучший». */
+export function sharpnessShort(grade) {
+  if (!grade) return '';
+  return grade.ratio <= 1.0001 ? 'лучший' : `${sharpnessPercent(grade.ratio)} %`;
+}
 
 /** Резкость главной цели относительно лучших кадров серии. Сравниваются только кадры с
  *  целью одного уровня (глаз с глазом): σ глаза и σ тела — разные величины. Кадр, которому
@@ -117,11 +137,72 @@ export const FINDING_TEXT = {
 export const FEATURE_TEXT = {
   'focus.target_rel': 'резкость главного (от лучшего в серии)',
   'focus.frame_rel': 'резкость кадра (от лучшего в серии)',
+  // признаки выражения и экспозиции: в объяснении — когда калибровка даст им вес
+  'face.smile': 'улыбка',
+  'face.facing': 'лица к камере',
+  'eyes.open_min': 'глаза открыты',
+  'exposure.ev_off': 'экспозиция не как у серии (ступеней)',
   ...FINDING_TEXT,
 };
 
 export const findingText = (code) => FINDING_TEXT[code] ?? code;
 export const featureText = (name) => FEATURE_TEXT[name] ?? name;
+
+/** Почему кадр a выше или ниже b в одной серии (оценки — из сведений кадра): порядок
+ *  (брак ниже любого без брака, иначе — место) и вклады признаков, которые различаются
+ *  сильнее всего. → {order: 1 — a выше, −1 — ниже, 0 — наравне; reasons: [{feature, diff}]}
+ *  или null — оценок нет. diff > 0 — у a этот вклад больше (в его пользу). */
+export function compareVerdicts(a, b, limit = 3) {
+  if (!a?.analyzed || !b?.analyzed) return null;
+  const order = a.rejected !== b.rejected ? (a.rejected ? -1 : 1) : Math.sign(b.rank - a.rank);
+  const amounts = (v) => new Map((v.contributions ?? []).map((c) => [c.feature, c.amount]));
+  const weights = new Map([...(a.contributions ?? []), ...(b.contributions ?? [])].map((c) => [c.feature, c.weight]));
+  const ma = amounts(a);
+  const mb = amounts(b);
+  const reasons = [...new Set([...ma.keys(), ...mb.keys()])]
+    .map((feature) => ({ feature, diff: (ma.get(feature) ?? 0) - (mb.get(feature) ?? 0), bad: (weights.get(feature) ?? 0) < 0 }))
+    .filter((r) => Math.abs(r.diff) >= 0.01)
+    .sort((x, y) => Math.abs(y.diff) - Math.abs(x.diff))
+    .slice(0, limit);
+  return { order, reasons };
+}
+
+// Достоинство кадра коротко — для «резкость главного ниже»
+const MERIT = {
+  'focus.target_rel': 'резкость главного',
+  'focus.frame_rel': 'резкость кадра',
+  'face.smile': 'улыбка',
+  'face.facing': 'обращённость к камере',
+  'eyes.open_min': 'открытость глаз',
+};
+
+const AGAINST = {
+  pinned: ['выше опорного', 'ниже опорного', 'наравне с опорным', 'опорного'],
+  best: ['выше лучшего', 'ниже лучшего', 'наравне с лучшим', 'лучшего'],
+};
+
+/** Та же разница словами — у кого что: «ниже лучшего: фокус мимо, резкость главного ниже;
+ *  зато у лучшего — пересвет». Дефект (вес < 0) называется у того, у кого он; достоинство
+ *  (вес > 0) — «выше» или «ниже». against — с чем сравнивали: закреплённый кадр (pinned)
+ *  или лучший из сравниваемых (best). */
+export function compareText(cmp, against = 'pinned') {
+  if (!cmp) return '';
+  const [above, below, level, other] = AGAINST[against];
+  const head = cmp.order > 0 ? above : cmp.order < 0 ? below : level;
+  const merit = (f) => MERIT[f] ?? featureText(f);
+  // diff < 0 — против этого кадра: его дефект или его достоинство меньше
+  const minus = cmp.reasons.filter((r) => r.diff < 0).map((r) => (r.bad ? featureText(r.feature) : `${merit(r.feature)} ниже`));
+  const plus = cmp.reasons.filter((r) => r.diff > 0).map((r) => (r.bad ? `у ${other} — ${featureText(r.feature)}` : `${merit(r.feature)} выше`));
+  const lead = minus.length ? 'зато ' : '';
+  const parts = [minus.join(', '), plus.length ? lead + plus.join(', ') : ''].filter(Boolean);
+  return parts.length ? `${head}: ${parts.join('; ')}` : head;
+}
+
+/** Числа той же разницы — для подсказки: вклады признаков в балл. */
+export function compareNumbers(cmp) {
+  if (!cmp) return '';
+  return cmp.reasons.map((r) => `${featureText(r.feature)} ${r.diff > 0 ? '+' : '−'}${formatNumber(Math.abs(r.diff))}`).join(' · ');
+}
 
 /** Есть ли у кадра находка с кодом, начинающимся с prefix ('eyes.', 'focus.', …). */
 export function hasFinding(p, prefix) {
@@ -176,15 +257,87 @@ export function sortPhotos(photos, sort, grades) {
 
 /** Группы, готовые к показу: отфильтрованы, отсортированы, пустые убраны.
  *  kind — какая группировка на деле применилась (см. groupPhotos). */
-export function arrange(photos, { grouping = 'gap', gap, sort, filter }) {
-  const { kind, groups } = groupPhotos(photos, { grouping, gap });
+export function arrange(photos, { grouping = 'gap', gap, sort, filter, series }) {
+  const { kind, groups } = groupPhotos(photos, { grouping, gap, series });
   const grades = gradeSharpness(groups);
+  const doubtful = filter.boundaries ? doubtfulGroups(groups) : null;
   const shown = [];
-  for (const g of groups) {
+  for (const [i, g] of groups.entries()) {
+    if (doubtful && !doubtful.has(i)) continue;
     const kept = sortPhotos(g.photos.filter((p) => matches(p, filter, grades)), sort, grades);
     if (kept.length) shown.push({ ...g, photos: kept, total: g.photos.length });
   }
   return { kind, groups: shown, grades };
+}
+
+/** Серии, которые стоит проверить: граница сомнительна (тогда и предыдущая — сравнить с
+ *  ней) или внутри есть кадр, едва похожий на серию. → Set номеров групп. */
+export function doubtfulGroups(groups) {
+  const out = new Set();
+  groups.forEach((g, i) => {
+    if (g.info?.splitDoubt) out.add(i);
+    if (g.info?.joinDoubt) {
+      out.add(i);
+      if (i > 0) out.add(i - 1);
+    }
+  });
+  return out;
+}
+
+/** Почему серия отдельно от предыдущей — словами (info из сводки серий). */
+export function boundaryText(info) {
+  if (!info?.cut) return '';
+  const sim = info.similarity === null || info.similarity === undefined ? '' : ` (сходство ${formatNumber(info.similarity, 2)})`;
+  switch (info.cut) {
+    case 'orientation': return 'другая ориентация кадра';
+    case 'similarity': return `другой сюжет, план или место${sim}`;
+    case 'scale': {
+      const s = info.scale;
+      if (!s) return 'сменилась крупность людей';
+      return s > 1 ? `люди крупнее в ${formatNumber(s, 1)} раза` : `люди мельче в ${formatNumber(1 / s, 1)} раза`;
+    }
+    case 'composition': return 'сменился состав группы';
+    case 'edit': return 'так разделили вы';
+    default: return '';
+  }
+}
+
+/** «Лучший в серии» (A): кадр best — лучший, остальные кадры показанной серии без
+ *  решения — в брак; кадры с решением (оставленные запасными, уже отклонённые) не
+ *  трогаются. → {best: id | null (уже лучший), reject: [id]}. */
+export function seriesAcceptPlan(photos, bestPath) {
+  const best = photos.find((p) => p.path === bestPath);
+  return {
+    best: best && best.choice !== 'best' ? best.id : null,
+    reject: photos.filter((p) => p.path !== bestPath && p.flag === 'none').map((p) => p.id),
+  };
+}
+
+/** Куда дальше (N, после A): первая серия после текущей (back — до неё), где есть кадры
+ *  без решения, — её предложение системы, если оно не решено, иначе первый нерешённый.
+ *  Одиночки пропускаются: их решают P и X. null — таких серий нет. */
+export function nextSeriesTarget(groups, fromPath, back = false, proposal = true) {
+  const at = groups.findIndex((g) => g.photos.some((p) => p.path === fromPath));
+  const order = back ? groups.slice(0, Math.max(at, 0)).reverse() : groups.slice(at + 1);
+  for (const g of order) {
+    if (g.photos.length < 2) continue;
+    const free = g.photos.filter((p) => p.flag === 'none');
+    if (!free.length) continue;
+    // без подсказок (слепой отбор) — первый нерешённый, а не предложение системы
+    const proposed = proposal ? free.find((p) => p.verdict?.best) : null;
+    return (proposed ?? free[0]).path;
+  }
+  return null;
+}
+
+/** Кадры серии с этого и дальше (по времени) — то, что станет отдельной серией; null —
+ *  кадр первый в серии или не в серии. */
+export function seriesTail(photos, path) {
+  const p = photos.find((x) => x.path === path);
+  if (!p || p.series === null || p.series === undefined) return null;
+  const members = photos.filter((x) => x.series === p.series);
+  const at = members.findIndex((x) => x.path === path);
+  return at > 0 ? members.slice(at).map((x) => x.id) : null;
 }
 
 /** Раскладка виртуальной сетки. Столбцы равные; короткие группы (не длиннее строки)
@@ -289,6 +442,7 @@ export function keyAction(e) {
     return null;
   }
   if (mod || e.altKey) return null;
+  if (code === 'KeyN') return { type: 'nextSeries', back: Boolean(e.shiftKey) };
   const digit = /^(?:Digit|Numpad)([0-5])$/.exec(code);
   if (digit) return { type: 'rate', rating: Number(digit[1]) };
   const byCode = {
@@ -305,6 +459,9 @@ export function keyAction(e) {
     KeyI: { type: 'panel' },
     KeyG: { type: 'grid' },
     KeyB: { type: 'bursts' },
+    KeyS: { type: 'split' },
+    KeyA: { type: 'accept' },
+    KeyM: { type: 'merge' },
     Enter: { type: 'open' },
     NumpadEnter: { type: 'open' },
     Space: { type: 'open' },

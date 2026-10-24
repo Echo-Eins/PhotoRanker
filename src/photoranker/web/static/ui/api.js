@@ -53,6 +53,11 @@ export const api = {
   readDecisions: (items) => request('POST', '/api/v1/decisions/read', { items }),
   decideMany: (items) => request('PUT', '/api/v1/decisions', { items }),
   analyze: (shoot, force = false) => request('POST', `/api/v1/shoots/${enc(shoot)}/analyze`, { force }),
+  // серии — группы съёмки: правка (разделить, объединить) пересчитывает серии и выбор лучшего
+  seriesGroups: (shoot) => request('GET', `/api/v1/groups?shoot_id=${enc(shoot)}&kind=series`),
+  splitGroup: (group, photos) => request('POST', `/api/v1/groups/${enc(group)}/split`, { photos }),
+  mergeGroup: (group, into) => request('POST', `/api/v1/groups/${enc(group)}/merge`, { into }),
+  undoEdit: (id) => request('DELETE', `/api/v1/edits/${id}`),
   exportCopy: (shoot, folder, which, minRating) =>
     request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating }),
   exportListUrl: (shoot, which, minRating) =>

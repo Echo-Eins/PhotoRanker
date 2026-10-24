@@ -228,6 +228,12 @@ label.inline { display: inline-flex; align-items: center; gap: 6px; color: var(-
 .group-head b { color: var(--text); font-weight: 600; flex: none; }
 .group-head .time { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .group-head .compare-link { flex: none; margin-left: auto; background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
+/* второе действие заголовка — сразу за первым, а не у правого края */
+.group-head .compare-link + .series-merge { margin-left: 0; }
+.group-head .series-merge { color: var(--muted); }
+.group-head .series-merge:hover { color: var(--text); }
+/* сомнительная граница серии: проверить, не одна ли это серия с предыдущей */
+.group-head .series-doubt { flex: none; color: var(--warn); border: 1px solid rgba(245, 185, 66, .45); border-radius: 5px; padding: 1px 6px; font-size: 11px; cursor: help; }
 .cell {
   position: absolute;
   border-radius: var(--radius);
@@ -388,6 +394,10 @@ table.targets td.num, table.targets th.num { text-align: right; }
   white-space: nowrap; overflow: hidden;
 }
 .pane-head .name { overflow: hidden; text-overflow: ellipsis; }
+/* слепой отбор: всё, что предлагает система, скрыто */
+body[data-advice=off] .advice { display: none !important; }
+/* почему кадр выше или ниже опорного — поверх кадра внизу, не мешая масштабу */
+.pane-why { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 3; pointer-events: none; font-size: 12px; color: var(--text); background: rgba(12, 13, 14, .78); border-radius: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pane-head .spacer { flex: 1; }
 .pane-head .flag-mark { font-weight: 700; }
 .pane-head .flag-mark.pick { color: var(--pick); }

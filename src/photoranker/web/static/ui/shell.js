@@ -7,7 +7,7 @@ const $ = (sel) => document.querySelector(sel);
 // ---- настройки (в браузере; недоступное хранилище — не беда) ----
 const PREFS_KEY = 'photoranker.ui.v1';
 const DEFAULT_PREFS = {
-  cell: 260, gap: 3, grouping: 'similar', sort: 'time', flag: 'all', bursts: true, advance: true,
+  cell: 260, gap: 3, grouping: 'similar', sort: 'time', flag: 'all', bursts: true, advance: true, advice: true,
   layers: { heat: false, objects: false, faces: false, targets: true, pose: false }, panel: true,
 };
 export const prefs = (() => {
@@ -385,6 +385,8 @@ export function showHelp() {
       <span><kbd>X</kbd></span><span>отклонить</span>
       <span><kbd>U</kbd></span><span>снять флаг</span>
       <span><kbd>1</kbd>…<kbd>5</kbd>, <kbd>0</kbd></span><span>звёзды, убрать звёзды</span>
+      <span><kbd>A</kbd></span><span>лучший в серии — кадр в фокусе; остальные без решения — в брак (оставленные <kbd>P</kbd> запасные не трогаются); затем — следующая серия</span>
+      <span><kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd></span><span>к предложению системы в следующей / предыдущей серии без решения; спорные первыми — фильтр «Проверить выбор»</span>
       <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></span><span>отменить / вернуть</span>
       <h4>Сетка</h4>
       <span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></span><span>по кадрам; с <kbd>Shift</kbd> — выделять</span>
@@ -392,6 +394,8 @@ export function showHelp() {
       <span><kbd>Enter</kbd> / двойной щелчок</span><span>открыть кадр</span>
       <span><kbd>C</kbd></span><span>сравнить выделенные (2–4) или серию</span>
       <span><kbd>B</kbd></span><span>серии: показать / скрыть</span>
+      <span><kbd>S</kbd></span><span>серия: с кадра в фокусе — новая серия</span>
+      <span><kbd>M</kbd></span><span>серия: объединить с предыдущей; отмена — в уведомлении</span>
       <span><kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Esc</kbd></span><span>выделить все, снять выделение</span>
       <h4>Просмотр и сравнение</h4>
       <span><kbd>←</kbd><kbd>→</kbd></span><span>предыдущий / следующий кадр (в сравнении — панель)</span>

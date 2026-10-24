@@ -2,9 +2,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  History, arrange, centerOn, relativeSync, viewCenter, clampView, decide, fitView, formatNumber, gradeSharpness,
+  History, arrange, boundaryText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
   featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
-  rangeSelect, sortPhotos, syncView,
+  nextSeriesTarget, rangeSelect, seriesAcceptPlan, seriesTail, sharpnessPercent, sharpnessShort, sharpnessText, sortPhotos, syncView,
   visibleRows, zoomAround,
 } from '../../src/photoranker/web/static/ui/core.js';
 
@@ -125,6 +125,12 @@ test('клавиши — по физической клавише, в любой
   assert.deepEqual(k('ArrowDown', { shiftKey: true }), { type: 'move', key: 'ArrowDown', extend: true });
   assert.equal(k('KeyP', { altKey: true }), null);
   assert.equal(k('KeyQ', { ctrlKey: true }), null);
+  assert.deepEqual(k('KeyS', { key: 'ы' }), { type: 'split' });
+  assert.deepEqual(k('KeyM', { key: 'ь' }), { type: 'merge' });
+  assert.deepEqual(k('KeyA', { key: 'ф' }), { type: 'accept' });
+  assert.deepEqual(k('KeyA', { ctrlKey: true }), { type: 'selectAll' });
+  assert.deepEqual(k('KeyN'), { type: 'nextSeries', back: false });
+  assert.deepEqual(k('KeyN', { shiftKey: true }), { type: 'nextSeries', back: true });
 });
 
 test('история: пустые изменения не пишутся, отмена и повтор', () => {
@@ -234,4 +240,81 @@ test('отбор лучших: лучшие серий и одиночные б�
   const { best, least } = pickCandidates(ps);
   assert.deepEqual(best.map((p) => p.path), ['series', 'single']);
   assert.deepEqual(least.map((p) => p.path), ['blinks']);
+});
+
+test('исправление серий: описание серии в группе, сомнительные границы, причина словами, хвост серии', () => {
+  const ps = [
+    { path: 'a', ts: 0, series: 0, id: 'A' }, { path: 'b', ts: 1, series: 0, id: 'B' },
+    { path: 'c', ts: 2, series: 1, id: 'C' }, { path: 'd', ts: 3, series: 2, id: 'D' },
+    { path: 'e', ts: 4, series: 2, id: 'E' }, { path: 'f', ts: 5, series: 3, id: 'F' },
+  ].map((p) => ({ flag: 'none', analysis: 'done', ...p }));
+  const info = new Map([
+    [1, { index: 1, cut: 'similarity', similarity: 0.73, joinDoubt: true, splitDoubt: false }],
+    [2, { index: 2, cut: 'scale', scale: 1.5, joinDoubt: false, splitDoubt: true }],
+    [3, { index: 3, cut: 'orientation', similarity: 0.9, joinDoubt: false, splitDoubt: false }],
+  ]);
+  const { groups } = groupPhotos(ps, { grouping: 'similar', gap: 3, series: info });
+  assert.deepEqual(groups.map((g) => [g.index, g.info?.cut ?? null]), [[0, null], [1, 'similarity'], [2, 'scale'], [3, 'orientation']]);
+  // сомнительная граница — эта серия и предыдущая (сравнить); две в одной — только эта
+  assert.deepEqual([...doubtfulGroups(groups)].sort(), [0, 1, 2]);
+  const filtered = arrange(ps, { grouping: 'similar', gap: 3, sort: 'time', filter: { flag: 'all', boundaries: true }, series: info });
+  assert.deepEqual(filtered.groups.map((g) => g.index), [0, 1, 2]);
+  assert.equal(boundaryText(info.get(1)), 'другой сюжет, план или место (сходство 0,73)');
+  assert.equal(boundaryText(info.get(2)), 'люди крупнее в 1,5 раза');
+  assert.equal(boundaryText({ cut: 'scale', scale: 0.5 }), 'люди мельче в 2,0 раза');
+  assert.equal(boundaryText({ cut: 'edit' }), 'так разделили вы');
+  assert.equal(boundaryText(null), '');
+  assert.deepEqual(seriesTail(ps, 'e'), ['E']);
+  assert.deepEqual(seriesTail(ps, 'b'), ['B']);
+  assert.equal(seriesTail(ps, 'a'), null); // первый в серии — делить нечего
+  assert.equal(seriesTail([{ path: 'z', series: null }], 'z'), null);
+});
+
+test('резкость — словами фотографа: проценты от лучшего кадра серии, а не σ в пикселях', () => {
+  assert.equal(sharpnessPercent(1.3), 77);
+  assert.equal(sharpnessPercent(2), 50);
+  assert.equal(sharpnessText({ ratio: 1 }), 'резче всех в серии');
+  assert.equal(sharpnessText({ ratio: 1.3 }), 'резкость 77 % от лучшего в серии');
+  assert.equal(sharpnessText(null), 'в серии не с чем сравнить');
+  assert.equal(sharpnessShort({ ratio: 1 }), 'лучший');
+  assert.equal(sharpnessShort({ ratio: 1.03 }), '97 %');
+  assert.equal(sharpnessShort(null), '');
+});
+
+test('отбор по сериям: лучший — кадр в фокусе, нерешённые — в брак, решённые не трогаются; дальше — предложение следующей', () => {
+  const ph = (path, extra = {}) => ({ path, id: path.toUpperCase(), flag: 'none', choice: null, verdict: null, ...extra });
+  const g1 = [ph('a'), ph('b', { flag: 'pick', choice: 'keep' }), ph('c'), ph('d', { flag: 'reject', choice: 'reject' })];
+  assert.deepEqual(seriesAcceptPlan(g1, 'c'), { best: 'C', reject: ['A'] });
+  // уже лучший — лучшим не переписывается, остальные нерешённые — всё равно в брак
+  assert.deepEqual(seriesAcceptPlan([ph('x', { flag: 'pick', choice: 'best' }), ph('y')], 'x'), { best: null, reject: ['Y'] });
+  const groups = [
+    { photos: g1 },
+    { photos: [ph('solo')] }, // одиночка — пропускается
+    { photos: [ph('e', { flag: 'pick', choice: 'keep' }), ph('f', { flag: 'reject', choice: 'reject' })] }, // решена
+    { photos: [ph('g'), ph('h', { verdict: { best: true } })] },
+    { photos: [ph('i'), ph('j')] },
+  ];
+  assert.equal(nextSeriesTarget(groups, 'c'), 'h'); // предложение системы
+  assert.equal(nextSeriesTarget(groups, 'h'), 'i'); // без предложения — первый нерешённый
+  assert.equal(nextSeriesTarget(groups, 'j'), null);
+  assert.equal(nextSeriesTarget(groups, 'i', true), 'h');
+  assert.equal(nextSeriesTarget(groups, 'a', true), null);
+});
+
+test('сравнение: почему кадр ниже опорного — брак, место и самые разные вклады признаков', () => {
+  const v = (rank, contributions, rejected = false) => ({ analyzed: true, rank, rejected,
+    contributions: contributions.map(([feature, amount, weight]) => ({ feature, amount, weight })) });
+  const best = v(1, [['focus.target_rel', 1.0, 1], ['focus.frame_rel', 0.3, 0.3], ['exposure.subject_over', -0.3, -0.6]]);
+  const blink = v(2, [['focus.target_rel', 0.95, 1], ['focus.frame_rel', 0.3, 0.3], ['eyes.closed', -0.8, -0.8]], true);
+  const cmp = compareVerdicts(blink, best);
+  assert.equal(cmp.order, -1);
+  // равные вклады не в счёт; самые разные — первыми
+  assert.deepEqual(cmp.reasons.map((r) => r.feature), ['eyes.closed', 'exposure.subject_over', 'focus.target_rel']);
+  // дефект — у того, у кого он; достоинство — выше или ниже
+  assert.equal(compareText(cmp), 'ниже опорного: закрыты глаза, резкость главного ниже; зато у опорного — пересвет');
+  assert.equal(compareText(compareVerdicts(best, blink), 'best'), 'выше лучшего: пересвет; зато у лучшего — закрыты глаза, резкость главного выше');
+  assert.ok(compareNumbers(cmp).startsWith('закрыты глаза −0,80'));
+  assert.equal(compareText(compareVerdicts(best, best), 'best'), 'наравне с лучшим');
+  assert.equal(compareVerdicts(best, { analyzed: false }), null);
+  assert.equal(compareText(null), '');
 });

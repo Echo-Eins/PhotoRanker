@@ -8,9 +8,18 @@ function applyPreferences() {
   document.body.dataset.density = prefs.get('density') ?? 'comfortable';
   document.body.dataset.motion = motionReduced() ? 'reduce' : 'full';
   document.body.classList.toggle('rail-expanded', Boolean(prefs.get('railExpanded')));
+  applyAdvice();
   const b = document.querySelector('#rail-toggle');
   b?.setAttribute('aria-expanded', String(Boolean(prefs.get('railExpanded'))));
 }
+
+/** Подсказки системы на экране или нет (слепой отбор): всё, что предлагает система, —
+ *  с классом advice и скрывается одним правилом стилей. */
+export function applyAdvice() {
+  document.body.dataset.advice = prefs.get('advice') === false ? 'off' : 'on';
+}
+
+export const adviceOn = () => prefs.get('advice') !== false;
 
 export function setScreen(name) {
   document.body.dataset.screen = name;

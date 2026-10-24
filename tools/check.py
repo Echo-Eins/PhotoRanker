@@ -64,6 +64,7 @@ def main() -> None:
             "tests/test_ui_regressions.py",
             "tests/test_ui_design.py",
             "tests/test_ui_e2e.py",
+            "tests/test_series_edit_e2e.py",
             "tests/test_web_e2e.py",
             "tests/test_atlas_e2e.py",
             "tests/test_atlas_live.py",

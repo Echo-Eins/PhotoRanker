@@ -1,14 +1,15 @@
 // Просмотр кадра и сравнение: масштаб до 100 %, слои анализа, панель сведений.
 import { api } from './api.js';
 import {
-  centerOn, clampView, featureText, findingText, fitView, formatNumber, keyAction, levelName, relativeSync,
-  syncView, zoomAround,
+  centerOn, clampView, compareNumbers, compareText, compareVerdicts, featureText, findingText, fitView, formatNumber, keyAction,
+  levelName, nextSeriesTarget, relativeSync,
+  sharpnessPercent, sharpnessShort, sharpnessText, syncView, zoomAround,
 } from './core.js';
 import { atlasReturn, escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { RestoreTool } from './restore-ui.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
 import { icon } from './icons.js';
-import { rememberView, resizePanel } from './workbench.js';
+import { adviceOn, rememberView, resizePanel } from './workbench.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const PREVIEWS = [1280, 1920, 2560, 3840];
@@ -398,7 +399,8 @@ export function findingDetail(f, mainSubject) {
   const e = f.evidence ?? {};
   if (f.code.startsWith('focus.')) {
     const rel = e.ratio ? `мягче лучшего в серии в ${formatNumber(e.ratio)} раза` : '';
-    const where = f.code === 'focus.missed' && e.frame_sigma ? `; резче всего другая часть кадра (σ ${formatNumber(e.frame_sigma)} px против ${formatNumber(e.sigma)})` : '';
+    const where = f.code === 'focus.missed' && e.frame_sigma && e.sigma
+      ? `; резче всего другая часть кадра — в ${formatNumber(e.sigma / e.frame_sigma, 1)} раза резче главной цели` : '';
     return rel + where;
   }
   if (f.code.startsWith('blur.')) {
@@ -444,7 +446,7 @@ export function verdictHtml(v) {
     : '';
   const disputed = v.leastBad ? '<div class="warn">в серии брак у всех кадров, у этого — наименьший; оставить ли его, решать вам</div>'
     : v.disputed ? '<div class="warn">два лучших кадра серии почти равны — выбор за вами</div>' : '';
-  return `<section class="recommendation"><div class="eyebrow">Рекомендация системы</div><h3>Оценка в серии</h3>
+  return `<section class="recommendation advice"><div class="eyebrow">Рекомендация системы</div><h3>Оценка в серии</h3>
     <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}
     ${findings}${why ? `<details class="panel-fold" data-fold="reasons"><summary>Почему такая оценка</summary>${why}<div class="sub">балл ${formatNumber(v.score)}</div></details>` : ''}
     <p class="note">Оценка предварительная: правила и веса ручные, до обучения на разметке.</p></section>`;
@@ -472,16 +474,14 @@ function panelHtml(p, d, st) {
   if (d.exposure) parts.push(exposureHtml(d.exposure, d.verdict?.mainSubject ?? null));
   if (d.main) {
     const m = d.main;
-    const rel = grade
-      ? grade.ratio <= 1.0001 ? 'лучший в серии' : `мягче лучшего в серии в ${formatNumber(grade.ratio)} раза`
-      : 'в серии не с чем сравнить';
+    const rel = sharpnessText(grade);
     const mo = d.motion;
     const motion = mo ? `<div class="warn">похоже на смаз (${levelName(mo.level)}): направление ${formatNumber(mo.angle, 0)}°, края вдоль шире в ${formatNumber(mo.ratio)} раза — предварительно</div>` : '';
     parts.push(`<section><h3>Резкость главной цели</h3>
-      <div class="big-metric"><span class="value">σ ${formatNumber(m.sigma)} px</span><span class="muted">${levelName(m.level)} · объект #${m.subject}</span></div>
+      <div class="big-metric"><span class="value">${grade ? (grade.ratio <= 1.0001 ? 'лучший' : `${sharpnessPercent(grade.ratio)} %`) : '—'}</span><span class="muted">${levelName(m.level)} · объект #${m.subject}</span></div>
       <div class="sub">${rel}</div>${motion}
-      ${kv([['log₂ отношения', formatNumber(m.logRatio)], ['опора', `${formatNumber(m.support, 0)} краёв`], ['мерили', m.probe ? 'проба, полное разрешение' : `карта кадра (×${formatNumber(m.scale)})`]])}
-      <p class="note">σ — ширина края в пикселях кадра: меньше — резче.</p></section>`);
+      ${kv([['σ края', `${formatNumber(m.sigma)} px`], ['log₂ отношения', formatNumber(m.logRatio)], ['опора', `${formatNumber(m.support, 0)} краёв`], ['мерили', m.probe ? 'проба, полное разрешение' : `карта кадра (×${formatNumber(m.scale)})`]])}
+      <p class="note">Резкость — относительно лучшего кадра серии по той же цели: вдвое более широкий край — 50 %. σ — ширина края в пикселях кадра: меньше — резче.</p></section>`);
   } else if (d.roles.focus?.status !== 'ok') {
     parts.push(`<section><h3>Резкость</h3><div class="muted">${d.roles.sharpness_map ? 'цели фокуса не посчитаны (нужны модели GPU)' : 'кадр не проанализирован'}</div></section>`);
   }
@@ -814,6 +814,18 @@ export class LoupeView {
       case 'flag':
       case 'rate':
         return this.decide(a);
+      case 'accept': {
+        // лучший в серии — этот кадр; дальше — предложение следующей серии без решения
+        const next = await this.st.acceptSeries(this.path).catch(reportError);
+        if (next) this.show(next);
+        return;
+      }
+      case 'nextSeries': {
+        const next = nextSeriesTarget(this.st.arranged().groups, this.path, a.back, adviceOn());
+        if (next) this.show(next);
+        else toast(a.back ? 'Раньше серий без решения нет' : 'Дальше серий без решения нет', 'info', 2000);
+        return;
+      }
       case 'undo': return this.st.undo();
       case 'redo': return this.st.redo();
       case 'zoom': return this.zoomToMain();
@@ -876,13 +888,14 @@ export class CompareView {
     const head = document.createElement('div');
     head.className = 'pane-head';
     const stageEl = document.createElement('div');
-    pane.append(head, stageEl);
+    const why = Object.assign(document.createElement('div'), { className: 'pane-why advice', hidden: true });
+    pane.append(head, stageEl, why);
     this.box.append(pane);
     const p = this.st.byPath.get(path);
     const stage = new Stage(stageEl, { onUserView: (before, after) => this.sync(i, before, after) });
     stage.setPhoto(p);
     pane.addEventListener('pointerdown', () => this.activate(i));
-    const entry = { path, pane, head, stage, details: null };
+    const entry = { path, pane, head, stage, why, details: null };
     pane.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) go(routes.photo(this.st.id, entry.path)); });
     head.addEventListener('click', (e) => {
       const action = e.target.closest('[data-action]')?.dataset.action;
@@ -963,8 +976,37 @@ export class CompareView {
     }
   }
 
+  /** Опорный кадр для «почему ниже»: закреплённый, иначе лучший по месту в серии. */
+  reference() {
+    if (this.pinned !== null) return this.panes[this.pinned];
+    const ranked = this.panes.filter((e) => e.details?.verdict?.analyzed);
+    return ranked.sort((a, b) => (a.details.verdict.rejected - b.details.verdict.rejected) || (a.details.verdict.rank - b.details.verdict.rank))[0] ?? null;
+  }
+
+  /** Подпись внизу панели: чем кадр отличается от опорного (вклады признаков); у кадров
+   *  разных серий места не сравниваются. */
+  explain() {
+    const ref = this.reference();
+    const refP = ref && this.st.byPath.get(ref.path);
+    for (const entry of this.panes) {
+      const p = this.st.byPath.get(entry.path);
+      let text = '';
+      let numbers = '';
+      if (ref && entry === ref) text = this.pinned !== null ? 'опорный кадр' : 'лучший из сравниваемых';
+      else if (ref && p && refP && p.series !== null && p.series !== undefined && p.series === refP.series) {
+        const cmp = compareVerdicts(entry.details?.verdict, ref.details?.verdict);
+        text = compareText(cmp, this.pinned !== null ? 'pinned' : 'best');
+        numbers = compareNumbers(cmp);
+      } else if (ref && p && refP) text = 'другая серия — места не сравниваются';
+      entry.why.textContent = text;
+      entry.why.title = numbers ? `вклады в балл: ${numbers}` : '';
+      entry.why.hidden = !text;
+    }
+  }
+
   refresh() {
     if (this.destroyed) return;
+    this.explain();
     const layers = prefs.get('layers');
     for (const [k, entry] of this.panes.entries()) {
       const p = this.st.byPath.get(entry.path);
@@ -981,10 +1023,11 @@ export class CompareView {
       if (entry.stage.photo.id !== p.id) entry.stage.setPhoto(p, { keepView: true });
 
       const grade = this.st.grade(p.path);
-      const sigma = p.main ? `${levelName(p.main.level)} σ ${formatNumber(p.main.sigma)}` : '';
+      const sharp = sharpnessShort(grade);
+      const sigma = p.main && sharp ? `<span title="${levelName(p.main.level)}: ${sharpnessText(grade)}">${levelName(p.main.level)} ${sharp}</span>` : '';
       const eyes = p.faces ? (p.closed ? `<span class="warn">глаза закрыты у ${p.closed}</span>` : '<span class="muted">глаза открыты</span>') : '';
       entry.head.innerHTML = `<span class="flag-mark ${p.flag}">${flagMark(p.flag) || '○'}</span><span class="name" title="${escapeHtml(p.path)}">${escapeHtml(p.path.split('/').at(-1))}</span>
-        ${starsHtml(p.rating)}<span class="spacer"></span><span class="compare-metric">${eyes}<span>${sigma}</span>${grade ? `<span class="dot ${grade.grade}"></span>` : ''}</span>
+        ${starsHtml(p.rating)}<span class="spacer"></span><span class="compare-metric advice">${eyes}<span>${sigma}</span>${grade ? `<span class="dot ${grade.grade}"></span>` : ''}</span>
         <button type="button" class="icon-btn" data-action="pick" aria-label="Оставить кадр" aria-pressed="${p.flag === 'pick'}">${icon('check')}</button>
         <button type="button" class="icon-btn" data-action="reject" aria-label="Отклонить кадр" aria-pressed="${p.flag === 'reject'}">${icon('close')}</button>
         <button type="button" class="icon-btn pin-button" data-action="pin" aria-label="${k === this.pinned ? 'Открепить опорный кадр' : 'Закрепить опорный кадр'}" aria-pressed="${k === this.pinned}" title="${k === this.pinned ? 'Опорный кадр' : 'Закрепить для сравнения'}">${icon('pin')}</button>`;

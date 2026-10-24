@@ -182,6 +182,8 @@ body[data-motion=reduce] *, body[data-motion=reduce] *::before, body[data-motion
 .group-head b { font-size: 12px; font-weight: 550; }
 .group-head .compare-link { font-size: 11px; padding: 6px 10px; border-radius: 6px; background: #9bbfff0a; }
 .group-head .compare-link:hover { background: #9bbfff20; }
+.group-head .series-merge { background: none; }
+.group-head .series-doubt { border-color: #e8c48866; font-weight: 550; }
 .cell { border-radius: 9px; background: #0b0d0f; transition: border-color var(--fast), box-shadow var(--fast); }
 .cell:hover { border-color: #ffffff4a; }
 .cell.selected { border-color: var(--accent); box-shadow: inset 0 0 0 2px var(--accent); }

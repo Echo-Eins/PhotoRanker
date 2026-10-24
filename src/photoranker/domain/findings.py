@@ -43,6 +43,10 @@ FINDING_TEXT: Mapping[FindingCode, str] = {
 FEATURE_TEXT: Mapping[str, str] = {
     "focus.target_rel": "резкость главного (от лучшего в серии)",
     "focus.frame_rel": "резкость кадра (от лучшего в серии)",
+    "face.smile": "улыбка",
+    "face.facing": "лица к камере",
+    "eyes.open_min": "глаза открыты",
+    "exposure.ev_off": "экспозиция не как у серии",
     **{code.value: text for code, text in FINDING_TEXT.items()},
 }
 

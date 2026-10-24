@@ -344,13 +344,17 @@ def test_effects_and_texts(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_page_and_manifest_use_the_same_words() -> None:
-    """Тексты находок страницы (core.js) и манифеста (domain/findings.py) совпадают."""
+    """Тексты находок и признаков страницы (core.js) и манифеста (domain/findings.py)
+    совпадают."""
     import re
 
     core = Path(mf.__file__).parents[1] / "web" / "static" / "ui" / "core.js"
     block = core.read_text(encoding="utf-8").split("export const FINDING_TEXT = {", 1)[1]
     pairs = dict(re.findall(r"'([a-z_.]+)': '([^']+)'", block.split("};", 1)[0]))
     assert pairs == {code.value: text for code, text in FINDING_TEXT.items()}
+    features = core.read_text(encoding="utf-8").split("export const FEATURE_TEXT = {", 1)[1]
+    own = dict(re.findall(r"'([a-z_.]+)': '([^']+)'", features.split("};", 1)[0]))
+    assert own | pairs == dict(FEATURE_TEXT)  # признаки ранжирования — те же слова
 
 
 def test_jaccard_matching() -> None:

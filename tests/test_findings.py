@@ -217,6 +217,27 @@ def test_focus_missed_versus_soft_overall() -> None:
     assert codes(missed) == []
 
 
+def test_softness_invisible_on_screen_is_level_one() -> None:
+    """Вдвое мягче соседа, но на экране (1920 px) σ меньше 1,1 px — целиком этого не видно:
+    тяжесть не выше 0,45 (уровень 1, не брак). Кадр 4000 px: σ 2 px — 0,96 на экране; σ 3 px
+    — 1,44, видно. Снимок меньше экрана не растягивается."""
+    big = Size(4000, 3000)
+
+    def found(sigma: float, best: float, size: Size = big) -> tuple[FindingCode, float]:
+        def f(s: float) -> FrameFacts:
+            return frame_facts(report(ts(TargetLevel.FACE, s), frame_sigma=0.4),
+                               Subjects((MAN,)), size, P)  # fmt: skip
+
+        a = f(sigma)
+        ((x,),) = [findings(a, series_context([a, f(best)]), P)]
+        return x.code, x.severity
+
+    assert found(2.0, 1.0) == (FindingCode.FOCUS_MISSED, pytest.approx(0.45))
+    assert found(3.0, 1.5) == (FindingCode.FOCUS_MISSED, pytest.approx(1.0))
+    assert found(1.2, 0.6, Size(1200, 900)) == (FindingCode.FOCUS_MISSED, pytest.approx(1.0))
+    assert found(1.0, 0.5, Size(1200, 900)) == (FindingCode.FOCUS_MISSED, pytest.approx(0.45))
+
+
 def test_shake_panning_and_subject_motion() -> None:
     """Смазан кадр и лицо в одном направлении — шевелёнка; смазан только фон при резком
     лице — проводка (не дефект); смазано лицо при резком фоне — смаз объекта."""

@@ -116,8 +116,7 @@ def test_series_edits_from_the_grid(tmp_path: Path) -> None:
     assert report["focusAfterNext"] == "08.jpg"  # N: следующая серия — 07 и 08
     why = dict(report["compareWhy"])
     assert why["08.jpg"] == "лучший из сравниваемых"
-    # у 07 — свои дефекты (мягче лучшего); пересвет у 08 (яркость 245) — у порога доли
-    # выбитого, и зависит от декодера JPEG: в Windows он есть, в Linux — нет
+    # у 07 — свои дефекты (мягче лучшего); у 08 (яркость 240) пересвета нет: выбито — от 245
     assert why["07.jpg"].startswith("ниже лучшего: ") and "резкость главного ниже" in why["07.jpg"]
     # слепой отбор: подсказки скрыты целиком, серии и их границы — остаются
     assert report["adviceBefore"] > 0

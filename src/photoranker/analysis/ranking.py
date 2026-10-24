@@ -40,10 +40,17 @@ WEIGHTS: tuple[tuple[str, float], ...] = (
     (FindingCode.EYES_HALF_CLOSED.value, -0.8),  # тяжесть вдвое меньше: 0,5 у главного
     (FindingCode.SUBJECT_MOTION.value, -0.7),
     (FindingCode.SOFT_OVERALL.value, -0.6),
-    (FindingCode.SUBJECT_OVEREXPOSED.value, -0.6),
-    (FindingCode.SUBJECT_UNDEREXPOSED.value, -0.6),
-    (FindingCode.HIGHLIGHTS_CLIPPED.value, -0.6),  # то же у сцены: в сравнении с серией
-    (FindingCode.SHADOWS_CRUSHED.value, -0.6),
+    # Экспозиция. Замер 2026-10-24 (eval/calibrate: 4 съёмки телефона, сведённая разметка
+    # двух разметчиков, и 4 съёмки с подмешанными дефектами; остальные веса — эти же): сетка
+    # по весу находок экспозиции (−0,6…−3) и ev_off (0…−1,5), подбор без одной съёмки и
+    # замер на ней — во всех 8 прогонах находки −1,5, ev_off −0,25…−0,5; совпадение
+    # предпочтений на переносе 0,622 → 0,712, лучший кадр серии 0,526 → 0,576. С весом
+    # −0,6 пересвеченный на +2 EV кадр выходил лучшим: выбитое белое — резкие края.
+    (FindingCode.SUBJECT_OVEREXPOSED.value, -1.5),
+    (FindingCode.SUBJECT_UNDEREXPOSED.value, -1.5),
+    (FindingCode.HIGHLIGHTS_CLIPPED.value, -1.5),  # то же у сцены: в сравнении с серией
+    (FindingCode.SHADOWS_CRUSHED.value, -1.5),
+    ("exposure.ev_off", -0.25),  # ступени от медианы серии, по модулю
     (FindingCode.SUBJECT_CUT.value, -0.5),
     (FindingCode.CUT_AT_JOINT.value, -0.15),
 )
@@ -72,8 +79,9 @@ def features(
     expression: Expression | None = None,
     ev_off: float | None = None,
 ) -> FeatureVector:
-    """Признаки кадра в серии. Выражение и экспозиция относительно серии — признаки без веса в
-    rules-v0: их вес — дело калибровки по разметке (photoranker calibrate), а не догадки."""
+    """Признаки кадра в серии. Выражение — признак без веса в rules-v0: его вес — дело
+    калибровки по разметке (photoranker calibrate), а не догадки; у экспозиции
+    относительно серии вес подобран (WEIGHTS)."""
     values: dict[str, float] = {}
     if target is not None and target > 0:
         values["focus.target_rel"] = 1.0 / target
@@ -160,11 +168,12 @@ def _neutral_fill(vectors: Sequence[FeatureVector | None]) -> list[FeatureVector
 
 
 def contributions(v: FeatureVector, p: RankingParams) -> tuple[Contribution, ...]:
-    """Вклады признаков с ненулевым весом: признак без веса в объяснение не входит."""
+    """Вклады признаков с ненулевым весом и значением: признак без веса и нулевой вклад
+    (экспозиция ровно как у серии) в объяснение не входят."""
     out = [
         Contribution(name, v.values[name], w)
         for name, w in p.weights
-        if w != 0 and name in v.values
+        if w != 0 and v.values.get(name, 0.0) != 0
     ]
     return tuple(sorted(out, key=lambda c: -abs(c.amount)))
 

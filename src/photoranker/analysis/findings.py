@@ -161,6 +161,18 @@ class FindingParams:
     # Фокус мимо: при этом главная цель мягче самой резкой части кадра во столько раз —
     # резко что-то другое.
     elsewhere_ratio: float = 1.5
+    # Видна ли мягкость. LABELING: уровень 2 — дефект виден на экране целиком (длинная
+    # сторона screen_px), 1 — только при 100 %. Отношение к лучшему в серии говорит, что кадр
+    # мягче, но не что это видно: σ 2 px у снимка 4000 px — 1 px на экране. Мягкость цели на
+    # экране меньше visible_sigma px — целиком её не видно: тяжесть «фокус мимо» и «мягко
+    # всё» — не выше below_visible (уровень 1, не брак). Снимки меньше экрана не растягиваются.
+    # Замер 2026-10-24 (снимки телефона 12 Мп): ложные «фокус мимо» на чистых кадрах —
+    # 0,35–1,06 px на экране (5 из 28 уходили в брак), на настоящих кадрах тех же съёмок —
+    # 0,48–1,27 (медиана 0,76, при 100 % разницы с соседями не видно), а подмешанный
+    # расфокус и размытый человек, заметные на экране, — 1,08–2,40.
+    screen_px: float = 1920.0
+    visible_sigma: float = 1.1
+    below_visible: float = 0.45
     face_edge: float = 0.005  # лицо ближе к краю кадра (доли высоты) — срезано
     # Лицо выше этой доли кадра — крупный план, край режет его по замыслу (оригиналы NRW:
     # лицо во всю высоту кадра, у края подбородок или нос — портретное кадрирование).
@@ -899,9 +911,8 @@ def _focus_findings(
         fr = frame_ratio(f, ctx)
         if fr is None or fr < p.soft_ratio:
             return []
-        return [
-            Finding(FindingCode.SOFT_OVERALL, _soft_severity(fr), 0.4, None, None, {"ratio": fr})
-        ]
+        severity = _visible(_soft_severity(fr), f.frame_sigma, f.size, p)
+        return [Finding(FindingCode.SOFT_OVERALL, severity, 0.4, None, None, {"ratio": fr})]
     rel = target_ratio(f, ctx)
     sigma = f.main.edge_sigma_frame
     if rel is None or sigma is None or rel < p.soft_ratio:
@@ -909,7 +920,20 @@ def _focus_findings(
     elsewhere = f.frame_sigma is not None and sigma >= p.elsewhere_ratio * f.frame_sigma
     code = FindingCode.FOCUS_MISSED if elsewhere else FindingCode.SOFT_OVERALL
     evidence = {"ratio": rel, "sigma": sigma, "frame_sigma": f.frame_sigma or 0.0}
-    return [Finding(code, _soft_severity(rel), 0.5, subject, region, evidence)]
+    return [Finding(code, _visible(_soft_severity(rel), sigma, f.size, p), 0.5, subject, region,
+                    evidence)]  # fmt: skip
+
+
+def screen_sigma(sigma: float, size: Size, p: FindingParams) -> float:
+    """σ в пикселях кадра — на экране (длинная сторона screen_px; меньший снимок — как есть)."""
+    return sigma * min(1.0, p.screen_px / max(size.width, size.height, 1))
+
+
+def _visible(severity: float, sigma: float | None, size: Size, p: FindingParams) -> float:
+    """Мягкость, которой на экране целиком не видно, — не выше below_visible."""
+    if sigma is not None and screen_sigma(sigma, size, p) < p.visible_sigma:
+        return min(severity, p.below_visible)
+    return severity
 
 
 def _region_box(f: FrameFacts) -> Box | None:

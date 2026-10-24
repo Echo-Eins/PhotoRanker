@@ -61,7 +61,8 @@ PIPELINE = Pipeline(
 )
 # Сцены: угол угла кадра (яркость) и яркость кадра (резкость по GrayFocus) каждого кадра.
 # A и B похожи на 0,80 — порог 0,75 их склеивает, а по разметке это разные серии; C далеко.
-SCENES = ((20, (200, 240, 170)), (125, (230, 180, 210)), (250, (190, 245)))
+# Не светлее 240: от 245 кадр выбит (exposure.CLIP), и самый светлый — уже не лучший.
+SCENES = ((20, (200, 240, 170)), (125, (230, 180, 210)), (250, (190, 240)))
 
 
 def make_shoot(root: Path, name: str) -> Path:
@@ -393,7 +394,11 @@ def test_disputed_series_measure(bench: Bench) -> None:
     разная (спорных нет), а лучший системы — самый резкий, как и у разметки."""
     from photoranker.eval.calibrate import Disputed, disputed_of
 
-    d = sum((disputed_of(bench, s, Profile()) for s in bench.shoots), Disputed(0, 0, 0, 0))
+    # яркость здесь подделывает резкость (GrayFocus): самый резкий — и дальше всех от
+    # экспозиции серии, — поэтому вес ev_off убран, иначе он съедает разницу двух лучших
+    weights = tuple((k, w) for k, w in RankingParams().weights if k != "exposure.ev_off")
+    profile = Profile(ranking=replace(RankingParams(), weights=weights))
+    d = sum((disputed_of(bench, s, profile) for s in bench.shoots), Disputed(0, 0, 0, 0))
     assert (d.series, d.disputed) == (4, 0)  # на съёмку: A+B (склеены) и C
     assert d.share == 0 and d.rate(True) is None and d.rate(False) == 1.0
     assert Disputed(4, 2, 1, 2).rate(True) == 0.5 and Disputed(4, 2, 1, 2).share == 0.5

@@ -110,6 +110,43 @@ pub fn absolute(root: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part))
 }
 
+/// Полный путь источника. `fs::canonicalize` в Windows отдаёт `\\?\E:\DCIM` — он не начинается
+/// с корня тома `E:\` (карта не узнаётся, `cards::mount_of`), а у корня карты нет имени, и
+/// съёмка звалась бы `\\?\E:\`. Поэтому `\\?\` снимается, где путь без него значит то же:
+/// буква диска, короче MAX_PATH, без имён, доступных только через `\\?\` (`CON`, конечные
+/// точки и пробелы).
+pub fn canonical(path: &Path) -> io::Result<PathBuf> {
+    let full = fs::canonicalize(path)?;
+    #[cfg(windows)]
+    let full = plain_windows_path(full);
+    Ok(full)
+}
+
+#[cfg(windows)]
+fn plain_windows_path(verbatim: PathBuf) -> PathBuf {
+    use std::path::{Component, Prefix};
+    let mut parts = verbatim.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { return verbatim };
+    let Prefix::VerbatimDisk(letter) = prefix.kind() else { return verbatim };
+    let mut plain = PathBuf::from(format!("{}:\\", letter as char));
+    for part in parts {
+        match part {
+            Component::RootDir => {}
+            Component::Normal(name) => {
+                let s = name.to_string_lossy();
+                if s.ends_with(['.', ' ']) || crate::names::reserved(&s) {
+                    return verbatim;
+                }
+                plain.push(name);
+            }
+            _ => return verbatim,
+        }
+    }
+    // MAX_PATH = 260 знаков UTF-16 с завершающим нулём
+    use std::os::windows::ffi::OsStrExt;
+    if plain.as_os_str().encode_wide().count() >= 260 { verbatim } else { plain }
+}
+
 /// RAW рядом с JPEG (HEIC, PNG) того же имени в той же папке — спутник этого файла, а не
 /// отдельный кадр. Возвращает RAW → его основной файл.
 pub fn raw_companions(files: &[SourceFile]) -> BTreeMap<String, String> {
@@ -240,6 +277,27 @@ mod tests {
         std::os::unix::fs::symlink(root.join("DCIM"), root.join("loop")).unwrap();
         let rels: Vec<String> = scan(root).unwrap().into_iter().map(|f| f.rel).collect();
         assert_eq!(rels, ["DCIM/100CANON/IMG_0001.CR3", "DCIM/100CANON/IMG_0001.JPG"]);
+    }
+
+    /// Источник импорта и раскладки узнаётся по тому (`cards::mount_of`): в Windows
+    /// `fs::canonicalize` отдавал `\\?\C:\…`, который не начинается с `C:\`, — карта памяти не
+    /// узнавалась, а съёмка с корня карты получала имя `\\?\E:\`.
+    #[test]
+    fn canonical_source_is_a_plain_path_under_its_volume() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("Съёмка").join("DCIM");
+        fs::create_dir_all(&sub).unwrap();
+        let c = canonical(&dir.path().join("Съёмка").join(".").join("DCIM")).unwrap();
+        assert!(!c.to_string_lossy().starts_with(r"\\?\"), "{c:?}");
+        assert!(c.ends_with(Path::new("Съёмка").join("DCIM")), "{c:?}");
+        let mount = crate::cards::mount_of(&c).expect("том источника");
+        assert!(c.starts_with(&mount.mount), "{c:?} вне {:?}", mount.mount);
+        #[cfg(windows)]
+        {
+            let root = canonical(Path::new(r"C:\")).unwrap();
+            assert_eq!(root, Path::new(r"C:\"));
+            assert_eq!(crate::cards::source_identity(&root).1, r"C:\");
+        }
     }
 
     #[test]

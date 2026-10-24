@@ -237,7 +237,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             let (secrets, _) = Secrets::system();
             let s = find_server(&state, &server)?;
             let client = pair::client_for(&s, &secrets).map_err(|e| e.to_string())?;
-            let source = std::fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let source = scan::canonical(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let (volume, root_name) = cards::source_identity(&source);
             let spec = ImportSpec {
                 shoot_name: shoot.unwrap_or_else(|| root_name.clone()),
@@ -338,7 +338,7 @@ async fn make_plan(data: &Option<PathBuf>, a: &LayoutArgs) -> Result<(Arc<State>
     let s = find_server(&state, &a.server)?;
     let client = pair::client_for(&s, &secrets).map_err(|e| e.to_string())?;
     let manifest = manifest::fetch(&client, &a.shoot, None).await.map_err(|e| e.to_string())?;
-    let source = std::fs::canonicalize(&a.source).map_err(|e| format!("{}: {e}", a.source.display()))?;
+    let source = scan::canonical(&a.source).map_err(|e| format!("{}: {e}", a.source.display()))?;
     let (_, root_name) = cards::source_identity(&source);
     let options = Options {
         mode: a.mode,

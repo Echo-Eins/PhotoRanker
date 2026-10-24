@@ -40,11 +40,16 @@ pub fn clean_name(raw: &str, fallback: &str) -> String {
     if s.is_empty() || s.chars().all(|c| c == '.') {
         return fallback.to_string();
     }
-    let stem = s.split('.').next().unwrap_or("").trim_end();
-    if RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+    if reserved(&s) {
         s.insert(0, '_');
     }
     s
+}
+
+/// Зарезервированное имя устройства Windows (`CON`, `COM1`…), и с расширением: `CON.txt`.
+pub fn reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem))
 }
 
 /// Обрезка по границе символа.

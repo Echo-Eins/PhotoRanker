@@ -415,7 +415,7 @@ async fn import_start(handle: AppHandle, app: tauri::State<'_, App>, args: Impor
     if app.import.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
         return Err("импорт уже идёт".into());
     }
-    let source = std::fs::canonicalize(&args.path).map_err(|e| format!("{}: {e}", args.path.display()))?;
+    let source = scan::canonical(&args.path).map_err(|e| format!("{}: {e}", args.path.display()))?;
     let (volume, root_name) = cards::source_identity(&source);
     if volume.is_empty() {
         remember_folder(&app, &source);
@@ -517,7 +517,7 @@ async fn layout_plan(app: tauri::State<'_, App>, args: PlanArgs) -> Res<serde_js
     let (_, client) = app.connected()?;
     let m = manifest::fetch(&client, &args.shoot, None).await.map_err(err)?;
     let csv = client.get_bytes(&format!("/api/v1/shoots/{}/manifest?format=csv", args.shoot)).await.map_err(err)?;
-    let source = std::fs::canonicalize(&args.source).map_err(|e| format!("{}: {e}", args.source.display()))?;
+    let source = scan::canonical(&args.source).map_err(|e| format!("{}: {e}", args.source.display()))?;
     let (_, root_name) = cards::source_identity(&source);
     let mut options = Options {
         mode: args.mode,

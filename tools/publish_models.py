@@ -28,7 +28,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from photoranker.assets import ALL_ASSETS, Asset, AssetError, check_own_build, sha256_of  # noqa: E402
+from photoranker.assets import (  # noqa: E402
+    ALL_ASSETS,
+    Asset,
+    AssetError,
+    check_own_build,
+    sha256_of,
+)
 
 ASSETS_PY = ROOT / "src" / "photoranker" / "assets.py"
 

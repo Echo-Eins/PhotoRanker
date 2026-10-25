@@ -753,6 +753,8 @@ class Runner:
         try:
             while cpu_queue or running or gpu_running():
                 while cpu_queue and len(running) < window:
+                    if not running:  # пул простаивал (ждал видеокарту) — отсчёт зависания заново
+                        last_done = time.monotonic()
                     task = heapq.heappop(cpu_queue)[3]
                     running[pool.submit(_worker_run, task)] = task
                 broken = False

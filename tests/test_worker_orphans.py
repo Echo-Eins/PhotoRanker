@@ -39,7 +39,7 @@ def test_pool_worker_exits_when_the_main_process_is_killed(tmp_path: Path) -> No
     main.write_text(
         textwrap.dedent(
             f"""
-            import sys, time
+            import os, sys, time
             from concurrent.futures import ProcessPoolExecutor
             from photoranker.pipeline.pipeline import Pipeline
             from photoranker.pipeline.runner import _worker_init, _worker_ping
@@ -47,7 +47,7 @@ def test_pool_worker_exits_when_the_main_process_is_killed(tmp_path: Path) -> No
             if __name__ == "__main__":
                 pool = ProcessPoolExecutor(
                     1, initializer=_worker_init,
-                    initargs=(Pipeline(()), {str(tmp_path / "lib.db")!r}, None),
+                    initargs=(Pipeline(()), {str(tmp_path / "lib.db")!r}, None, os.getpid()),
                 )
                 print(pool.submit(_worker_ping).result(timeout=120), flush=True)
                 time.sleep(600)

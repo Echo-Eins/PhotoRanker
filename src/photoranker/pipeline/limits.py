@@ -14,6 +14,7 @@ import importlib
 import mmap
 import os
 import re
+import select
 import sys
 import threading
 import time
@@ -59,19 +60,22 @@ def limit_memory(max_bytes: int | None) -> None:
     resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
 
 
-def watch_parent() -> None:
-    """Рабочий процесс (анализ, импорт, проверка загрузок, миниатюры) завершается
-    вместе с главным: в Windows дочерние процессы не умирают с
-    родителем, а очередь пула держит у ребёнка и пишущий конец канала — конца канала он не
+def watch_parent(main: int | None = None) -> None:
+    """Рабочий процесс (анализ, импорт, проверка загрузок, миниатюры) завершается вместе с
+    главным процессом main (по умолчанию — родителем): в Windows дочерние процессы не умирают
+    с родителем, а очередь пула держит у ребёнка и пишущий конец канала — конца канала он не
     дождётся, и рабочие процессы убитого сервера жили бы вечно (так копились сироты после
-    аварийной остановки). Поток ждёт смерти родителя и завершает процесс."""
-    ppid = os.getppid()
+    аварийной остановки). Пул передаёт PID главного процесса явно: в Linux с Python 3.14 пулы
+    запускаются через forkserver, и родитель рабочего — он, а не главный. Поток ждёт смерти
+    главного (описатель процесса в Windows, pidfd в Linux, иначе — опрос раз в секунду) и
+    завершает процесс."""
+    pid = os.getppid() if main is None else main
     if sys.platform == "win32":
         import ctypes
 
         synchronize, infinite = 0x00100000, 0xFFFFFFFF
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        handle = kernel32.OpenProcess(synchronize, False, ppid)
+        handle = kernel32.OpenProcess(synchronize, False, pid)
         if not handle:
             return
 
@@ -80,16 +84,30 @@ def watch_parent() -> None:
             os._exit(1)
 
     else:
+        fd: int | None = None
+        if hasattr(os, "pidfd_open"):
+            try:
+                fd = os.pidfd_open(pid)
+            except OSError:  # старое ядро или процесса уже нет
+                fd = None
 
         def wait() -> None:
-            while os.getppid() == ppid:  # родитель умер — процесс усыновил init
+            if fd is not None:
+                select.select([fd], [], [])  # готов к чтению — процесс завершился
+                os._exit(1)
+            while True:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    os._exit(1)
+                except PermissionError:  # процесс есть, но чужой — PID занял другой
+                    os._exit(1)
                 time.sleep(1.0)
-            os._exit(1)
 
     threading.Thread(target=wait, name="parent-watch", daemon=True).start()
 
 
-def sandbox_init(max_bytes: int | None) -> None:
+def sandbox_init(max_bytes: int | None, main: int | None = None) -> None:
     """Инициализатор процесса проверки загрузок: предел памяти и смерть вместе с главным."""
     limit_memory(max_bytes)
-    watch_parent()
+    watch_parent(main)

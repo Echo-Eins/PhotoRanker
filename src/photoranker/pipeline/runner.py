@@ -214,14 +214,19 @@ def execute_photo_task(task: PhotoTask, pipeline: Pipeline, catalog: Catalog) ->
 _worker_state: tuple[Pipeline, Catalog] | None = None
 
 
-def _worker_init(pipeline: Pipeline, catalog_path: str, memory_limit: int | None = None) -> None:
+def _worker_init(
+    pipeline: Pipeline,
+    catalog_path: str,
+    memory_limit: int | None = None,
+    main: int | None = None,
+) -> None:
     # Ctrl+C обрабатывает главный процесс: он отменяет очередь, а начатые кадры дорабатываются
     # и сохраняются, а не теряются посередине.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     limit_memory(memory_limit)
     cv2.setNumThreads(1)  # параллелизм — процессами; потоки OpenCV внутри только мешали бы
     scheduler.lower_priority()  # компьютер отзывчив, пока идёт анализ
-    watch_parent()
+    watch_parent(main)
     global _worker_state
     _worker_state = (pipeline, Catalog(Path(catalog_path), readonly=True))
 
@@ -730,7 +735,7 @@ class Runner:
         return ProcessPoolExecutor(
             max_workers=workers,
             initializer=_worker_init,
-            initargs=(self.pipeline, str(self.catalog.path), self.memory_limit),
+            initargs=(self.pipeline, str(self.catalog.path), self.memory_limit, os.getpid()),
         )
 
     def _pool_loop(

@@ -7,6 +7,7 @@
 
 import contextlib
 import logging
+import os
 import threading
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
@@ -32,7 +33,7 @@ class Sandbox:
     def _ensure(self) -> ProcessPoolExecutor:
         if self._pool is None:
             self._pool = ProcessPoolExecutor(
-                max_workers=1, initializer=sandbox_init, initargs=(self.max_memory,)
+                max_workers=1, initializer=sandbox_init, initargs=(self.max_memory, os.getpid())
             )
         return self._pool
 

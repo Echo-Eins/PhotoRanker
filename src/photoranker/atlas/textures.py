@@ -206,7 +206,9 @@ def ensure_thumbs(
 
     from photoranker.pipeline.limits import watch_parent
 
-    with ProcessPoolExecutor(max_workers=workers, initializer=watch_parent) as pool:
+    with ProcessPoolExecutor(
+        max_workers=workers, initializer=watch_parent, initargs=(os.getpid(),)
+    ) as pool:
         futures = [
             pool.submit(make_thumb, src, orient, w, h, str(thumb_path(root, pid)))
             for pid, src, orient, w, h in todo

@@ -163,7 +163,7 @@ def _read_raws(
     if not items:
         return
     count = max(1, min(workers, len(items)))
-    pool = ProcessPoolExecutor(max_workers=count, initializer=watch_parent)
+    pool = ProcessPoolExecutor(max_workers=count, initializer=watch_parent, initargs=(os.getpid(),))
     remaining = iter(items)
     pending: deque[tuple[_Todo, Future[_Result]]] = deque()
     crashed: list[_Todo] = []

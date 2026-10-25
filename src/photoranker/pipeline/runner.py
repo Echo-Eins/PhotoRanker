@@ -661,6 +661,10 @@ class Runner:
                     raise value  # type: ignore[misc]
                 else:
                     thread = None
+                    if gpu_running:  # иначе ждали бы эти кадры вечно
+                        raise RuntimeError(
+                            f"исполнитель моделей остановился, не отдав кадров: {gpu_running}"
+                        )
             return got
 
         def close_inbox_if_idle() -> None:
@@ -678,8 +682,8 @@ class Runner:
                         task = heapq.heappop(cpu_queue)[3]
                         collect(execute_photo_task(task, self.pipeline, self.catalog))
                         drain()
-                    elif not drain(block=True) and thread is None and gpu_running:
-                        raise RuntimeError("исполнитель моделей остановился, не отдав кадры")
+                    else:
+                        drain(block=True)
                     dispatch()
                     close_inbox_if_idle()
             else:

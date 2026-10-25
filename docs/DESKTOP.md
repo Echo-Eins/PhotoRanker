@@ -407,3 +407,11 @@ Windows 11 и обновлённой 10 уже есть), хук `app/windows/ho
 desktop/build.sh windows                               # установщик → target-docker/…/nsis
 .venv/bin/python tools/windows_bundle.py osediff-pack  # пакет «Улучшить детали»
 ```
+
+Собирается и в самой Windows (2026-10-25: Windows 11, Rust 1.99, `cargo install tauri-cli`):
+`tools/windows_bundle.py runtime` (символьные ссылки заменены жёсткими — в Windows ссылки
+требуют прав), затем в `desktop/app` — `cargo tauri build --bundles nsis --config
+'{"bundle":{"createUpdaterArtifacts":false}}'`; NSIS и загрузчик WebView2 Tauri скачивает сам.
+Если окно из `target/release` открыто, файл занят — собирать в другой каталог
+(`CARGO_TARGET_DIR=desktop/target-installer`). Итог — `PhotoRanker_0.1.0_x64-setup.exe`,
+1,52 ГБ; модели своей сборки едут с записями `own-builds.json` (MODELS.md, «Своя сборка»).

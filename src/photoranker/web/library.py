@@ -55,6 +55,7 @@ from photoranker.domain.subjects import (
     TargetLevel,
 )
 from photoranker.pipeline.pipeline import Pipeline
+from photoranker.pipeline.stage import PhotoStage
 from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
 from photoranker.storage.files import copy_verified
@@ -76,6 +77,7 @@ DISPLAY_ROLES = (
 STATUS_ROLES = ("sharpness_map", "faces", "detections", "focus")  # «проанализирован ли кадр»
 
 type Which = Literal["picks", "not_rejected", "rated"]
+type Assessment = Literal["ok", "stale", "analysis", "error", "none"]
 
 
 def decision_json(d: Decision) -> dict[str, Any]:
@@ -527,6 +529,7 @@ class Library:
                     "rejects": sum(flag_of(d) == "reject" for d in decisions.values()),
                     "rated": sum(d.rating > 0 for d in decisions.values()),
                     "cover": items[len(items) // 2].record.id if items else None,
+                    "assessment": self.assessment(shoot.id),
                 }
             )
         return out
@@ -573,6 +576,7 @@ class Library:
             "ranking": None
             if ranked is None
             else {"model": ranked.model, "disputed": ranked.disputed},
+            "assessment": "ok" if ranked is not None else self.assessment(shoot.id),
             "thresholds": {
                 "eyeClosedOpenness": RULES.eye_closed_openness,
                 "eyeClosedAperture": RULES.eye_closed_aperture,
@@ -660,6 +664,46 @@ class Library:
                     }
         self._summaries[key] = summary
         return summary
+
+    def assessment(self, shoot_id: ShootId) -> Assessment:
+        """Оценка съёмки: ok — посчитана этой версией конвейера; stale — устарела (новая
+        версия оценки или серий), но все результаты кадров на месте — пересчёт без моделей,
+        секунды; analysis — для оценки нужен анализ кадров; error — оценка упала; none —
+        оценивать нечего (нет кадров или оценки в конвейере)."""
+        if self._ranking_fp is None:
+            return "none"
+        stages = [s for s in self.display.closure(["ranking"]) if isinstance(s, PhotoStage)]
+        with self._lock:
+            own = self._catalog.artifact_statuses(
+                "ranking", self._ranking_fp, [shoot_scope(shoot_id)]
+            )
+            if own:
+                return "ok" if "ok" in own.values() else "error"
+            photos = [
+                PhotoId(r["photo_id"])
+                for r in self._catalog.fetch(
+                    "SELECT DISTINCT photo_id FROM photo_locations WHERE shoot_id = ?", (shoot_id,)
+                )
+            ]
+            done = self._catalog.shoot_statuses(
+                shoot_id,
+                [(s.provides.name, self.display.fingerprint(s.provides.name)) for s in stages],
+            )
+        if not photos:
+            return "none"
+        for pid in photos:
+            # как исполнитель: роль, вход которой упал, не считается и не ждёт
+            state: dict[str, str] = {}
+            for s in stages:
+                name = s.provides.name
+                if any(state.get(d.name) in ("error", "blocked") for d in s.requires):
+                    state[name] = "blocked"
+                    continue
+                have = done[name].get(pid)
+                if have is None:
+                    return "analysis"
+                state[name] = have.status
+        return "stale"
 
     def _series(self, shoot_id: ShootId) -> SeriesView | None:
         """Серии по сходству: номер серии каждого кадра и описание серий; None — серий нет

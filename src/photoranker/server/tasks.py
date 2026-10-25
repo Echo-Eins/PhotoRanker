@@ -202,6 +202,57 @@ def analyze(
     return run
 
 
+def assess(library: Library) -> Handler:
+    """Серии и оценка съёмки устарели (новая версия стадий), а результаты кадров все на
+    месте: пересчёт стадий съёмки в этом процессе, без моделей и рабочих процессов —
+    секунды. Если к заданию кадрам уже снова нужен анализ, оно ничего не делает."""
+
+    def run(ctx: JobContext) -> Mapping[str, Any]:
+        started = time.monotonic()
+        shoot_id = ShootId(str(ctx.job.shoot_id))
+        shoot = ctx.catalog.shoot_by_id(shoot_id)
+        if shoot is None:
+            raise ValueError("съёмка удалена")
+        state = library.assessment(shoot_id)
+        if state != "stale":
+            return {"skipped": state}
+        ctx.say("пересчёт оценки")
+        with Runner(ctx.catalog, library.display, workers=0) as r:
+            report = r.run(shoot, ["ranking"], cancel=ctx.cancel_event)
+        refresh_shoot(ctx.catalog, shoot_id, library.display)
+        followup = after_change(ctx.catalog)
+        return {
+            "seconds": round(time.monotonic() - started, 2),
+            "computed": report.computed,
+            "failed": report.failed,
+            "followup_job_id": followup.id,
+        }
+
+    return run
+
+
+def queue_assessment(catalog: Catalog, library: Library, shoot: ShootId) -> jobs.Job | None:
+    """Поставить пересчёт оценки, если она устарела и пересчитывается без анализа кадров;
+    анализ съёмки, уже стоящий в очереди, посчитает её и сам."""
+    if jobs.active(catalog, JobKind.ANALYZE, shoot) is not None:
+        return None
+    if library.assessment(shoot) != "stale":
+        return None
+    return jobs.submit(catalog, JobKind.ASSESS, shoot, {})
+
+
+def queue_stale_assessments(catalog: Catalog, library: Library) -> list[jobs.Job]:
+    """При запуске сервера: оценки всех съёмок, устаревшие после обновления, — в очередь.
+    Иначе страница и манифест показывали бы съёмку без рекомендаций, пока её не
+    проанализируют заново."""
+    queued = []
+    for shoot in catalog.shoots():
+        job = queue_assessment(catalog, library, shoot.id)
+        if job is not None:
+            queued.append(job)
+    return queued
+
+
 def others_waiting(catalog: Catalog, job_id: int) -> bool:
     """В очереди есть другое задание: ожидающий кадров анализ ему уступает."""
     row = catalog.fetch_one(
@@ -344,6 +395,7 @@ def handlers(
             task_timeout_s=task_timeout_s,
             relieve_memory=relieve_memory,
         ),
+        JobKind.ASSESS: assess(library),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
         JobKind.GROUPS: regroup(library.display, sandbox, geo_dir, models_dir),

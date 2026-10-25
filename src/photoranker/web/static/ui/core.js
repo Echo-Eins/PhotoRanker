@@ -601,6 +601,16 @@ export function relativeSync(other, otherDims, before, after, dims) {
 const LEVEL_NAMES = { eye: 'глаз', face: 'лицо', head: 'голова', body: 'тело', object: 'предмет', frame: 'кадр' };
 export const levelName = (level) => LEVEL_NAMES[level] ?? level;
 
+/** Почему у съёмки нет рекомендаций, хотя кадры посчитаны: оценку посчитала прежняя версия.
+ *  stale сервер пересчитывает сам (секунды, без моделей), analysis ждёт анализа кадров. */
+export function assessmentNote(state) {
+  return {
+    stale: 'оценка устарела — пересчитывается',
+    analysis: 'оценка устарела — нужен анализ кадров',
+    error: 'оценка не посчитана: ошибка',
+  }[state] ?? '';
+}
+
 export function formatNumber(v, digits = 2) {
   return v === null || v === undefined ? '—' : v.toFixed(digits).replace('.', ',');
 }

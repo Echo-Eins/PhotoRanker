@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  History, arrange, boundaryText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
+  History, arrange, assessmentNote, boundaryText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
   featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
   nextSeriesTarget, rangeSelect, seriesAcceptPlan, seriesTail, shiftText, sharpnessPercent, sharpnessShort, sharpnessText, sortPhotos, syncView,
   visibleRows, zoomAround,
@@ -329,4 +329,11 @@ test('часы камер: серии — по номеру (поправлен�
   assert.equal(shiftText(3595), '+59 мин 55 с');
   assert.equal(shiftText(-3720), '−1 ч 2 мин');
   assert.equal(shiftText(7200), '+2 ч');
+});
+
+test('устаревшая оценка: что пишет карточка съёмки', () => {
+  assert.equal(assessmentNote('stale'), 'оценка устарела — пересчитывается');
+  assert.equal(assessmentNote('analysis'), 'оценка устарела — нужен анализ кадров');
+  assert.equal(assessmentNote('ok'), '');
+  assert.equal(assessmentNote(undefined), '');
 });

@@ -433,7 +433,13 @@ class Runner:
             frames = self._frames(shoot, items, photo_stages, report, force, retry_failed)
             self._plan = self._make_plan(photo_stages, records, frames)
             report.plan = self._plan.describe()
-            if self.models is None and any(self._resource(s) is Resource.GPU for s in photo_stages):
+            # модели нужны, только если модельной стадии есть что считать: пересчёт оценки
+            # поверх готовых результатов кадров идёт и без них
+            if self.models is None and any(
+                self._resource(s) is Resource.GPU
+                and any(f.state.get(s.provides.name) == TODO for f in frames)
+                for s in photo_stages
+            ):
                 raise ModelsUnavailableError(
                     "в конвейере есть модельные стадии, но среда моделей не задана "
                     "(см. docs/MODELS.md или выберите роли без моделей)"

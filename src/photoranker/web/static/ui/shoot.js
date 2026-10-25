@@ -3,7 +3,7 @@ import { api } from './api.js';
 import { DecisionJournal } from './decisions.js';
 import { icon } from './icons.js';
 import {
-  GRADE_LIMITS, arrange, boundaryText, findingText, formatTime, gridLayout, keyAction,
+  GRADE_LIMITS, arrange, assessmentNote, boundaryText, findingText, formatTime, gridLayout, keyAction,
   levelName, moveFocus, nextSeriesTarget, pickCandidates, plural, rangeSelect, seriesAcceptPlan, seriesTail, shiftText,
   sharpnessPercent, sharpnessText, visibleRows,
 } from './core.js';
@@ -109,6 +109,7 @@ export class ShootState {
         this.seriesInfo = new Map((data.series?.items ?? []).map((i) => [i.index, i]));
         this._seriesGroups = null; // id групп серий — заново: состав мог измениться
         this.ranking = data.ranking ?? null;
+        this.assessment = data.assessment ?? 'none';
         this.photos = data.photos;
         this.byPath = new Map(this.photos.map((p) => [p.path, p]));
         this.byId = new Map();
@@ -615,14 +616,15 @@ export class ShootView {
     for (const [key, b] of Object.entries(this.chips)) b.setAttribute('aria-pressed', String(Boolean(this.st.filter[key])));
     const running = jobs.list().some((j) => j.kind === 'analyze' && j.shoot_id === this.st.id && (j.state === 'running' || j.state === 'queued'));
     const missing = this.st.photos.filter((p) => p.analysis !== 'done').length;
-    const analysisText = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : 'Анализ';
+    const outdated = !missing && this.st.assessment === 'analysis';
+    const analysisText = running ? 'Анализ идёт…' : missing ? `Анализ (${missing})` : outdated ? 'Обновить анализ' : 'Анализ';
     this.analyzeBtn.innerHTML = `${icon('spark')}<span>${analysisText}</span>`;
     this.analyzeBtn.setAttribute('aria-label', analysisText);
     this.analyzeBtn.disabled = running;
-    this.analyzeBtn.title = missing ? `не проанализировано: ${missing}` : 'всё посчитано; запуск проверит новые файлы';
+    this.analyzeBtn.title = missing ? `не проанализировано: ${missing}` : outdated ? assessmentNote('analysis') : 'всё посчитано; запуск проверит новые файлы';
     this.chips.boundaries.hidden = !this.st.hasSeries;
     this.pickBestBtn.disabled = !this.st.ranking;
-    this.pickBestBtn.title = this.st.ranking ? 'лучший кадр каждой серии и одиночные кадры без брака — «оставить»' : 'нужен анализ с оценками';
+    this.pickBestBtn.title = this.st.ranking ? 'лучший кадр каждой серии и одиночные кадры без брака — «оставить»' : assessmentNote(this.st.assessment) || 'нужен анализ с оценками';
     this.undoBtn.disabled = !this.st.history.done.length;
     this.redoBtn.disabled = !this.st.history.undone.length;
     const activeFilters = Object.keys(this.chips).filter((k) => this.st.filter[k]).length;

@@ -2,7 +2,7 @@
 import { ViewLifetime } from './lifetime.js';
 import { api } from './api.js';
 import { icon } from './icons.js';
-import { formatDate, plural } from './core.js';
+import { assessmentNote, formatDate, plural } from './core.js';
 import { escapeHtml, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 
 export async function renderLibrary(view, scope = new ViewLifetime()) {
@@ -165,7 +165,7 @@ function showProgress(list) {
       bar.querySelector('i').style.width = `${s.pct}%`;
       bar.querySelector('.num').textContent = `${s.done}/${s.photos}`;
       bar.title = 'кадры, у которых посчитано всё';
-      stage.textContent = job?.state === 'queued' ? 'анализ в очереди' : '';
+      stage.textContent = job?.state === 'queued' ? 'анализ в очереди' : s.note;
       stage.hidden = !stage.textContent;
     }
   }
@@ -185,7 +185,7 @@ function shootCard(s, env) {
   const dates = s.first ? (formatDate(s.first) === formatDate(s.last) ? formatDate(s.first) : `${formatDate(s.first)} — ${formatDate(s.last)}`) : 'без даты';
   const undecided = s.photos - s.picks - s.rejects;
   const recent = (prefs.get('recentViews') ?? []).find((x) => x.id === s.id);
-  const state = running ? 'Обработка' : s.photos && !undecided ? 'Отбор завершён' : done < s.photos ? 'Готова к анализу' : 'Готова к отбору';
+  const state = running ? 'Обработка' : s.photos && !undecided ? 'Отбор завершён' : done < s.photos || s.assessment === 'analysis' ? 'Готова к анализу' : 'Готова к отбору';
   card.innerHTML = `
     <button type="button" class="cover" aria-label="Открыть ${escapeHtml(s.name)}">
       ${s.cover ? `<img src="${api.previewUrl(s.cover, 640)}" alt="" loading="lazy" decoding="async">` : icon('image')}
@@ -205,7 +205,7 @@ function shootCard(s, env) {
       </div>
       <div class="actions"></div>
     </div>`;
-  card.summary = { id: s.id, done, pct, photos: s.photos };
+  card.summary = { id: s.id, done, pct, photos: s.photos, note: assessmentNote(s.assessment) };
   card.querySelector('.cover').onclick = () => { location.hash = routes.shoot(s.id); };
   const actions = card.querySelector('.actions');
   const open = Object.assign(document.createElement('a'), { className: 'btn primary', href: routes.shoot(s.id), textContent: 'Отбирать' });
@@ -217,9 +217,9 @@ function shootCard(s, env) {
     stop.onclick = () => api.cancelJob(running.id).then(() => jobs.poll()).catch(reportError);
     actions.append(stop);
   } else {
-    const label = s.errors ? 'Повторить ошибки' : done === 0 ? 'Анализировать' : done < s.photos ? 'Продолжить анализ' : 'Проверить новые';
+    const label = s.errors ? 'Повторить ошибки' : done === 0 ? 'Анализировать' : done < s.photos ? 'Продолжить анализ' : s.assessment === 'analysis' ? 'Обновить анализ' : 'Проверить новые';
     const go = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: label });
-    go.title = s.errors ? 'повторить неудачные этапы и посчитать недостающее; успешные результаты берутся из кэша' : done >= s.photos ? 'посчитать только недостающее (например, после импорта новых файлов)' : 'посчитанное берётся из кэша';
+    go.title = s.errors ? 'повторить неудачные этапы и посчитать недостающее; успешные результаты берутся из кэша' : s.assessment === 'analysis' ? 'новая версия анализа: посчитать изменившиеся стадии; остальное берётся из кэша' : done >= s.photos ? 'посчитать только недостающее (например, после импорта новых файлов)' : 'посчитанное берётся из кэша';
     go.onclick = async () => {
       try {
         const { job } = await api.analyze(s.id);

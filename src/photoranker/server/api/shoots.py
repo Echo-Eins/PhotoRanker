@@ -13,6 +13,7 @@ from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
 from photoranker.server.jobs import JobKind
+from photoranker.server.tasks import queue_assessment
 from photoranker.storage.catalog import DecisionConflict
 
 GRID_THUMB = 320  # миниатюра сетки отбора (shoot.js) — её и прогревать
@@ -127,6 +128,13 @@ def photos(shoot_id: str, request: Request, warm: bool = True) -> dict[str, Any]
     s = services(request)
     data = s.library.photos(shoot_id)
     data["shoot"] = _visible(request, data["shoot"])
+    # оценка устарела после обновления — пересчёт без моделей; страница перечитает съёмку,
+    # когда задание закончится
+    if (
+        data["assessment"] == "stale"
+        and queue_assessment(s.db.catalog(), s.library, data["shoot"]["id"]) is not None
+    ):
+        s.runner.wake()
     if warm and s.warmer is not None:
         s.warmer.submit([p["id"] for p in data["photos"]], [GRID_THUMB])
     return data
@@ -240,6 +248,7 @@ def job_json(request: Request, job: jobs.Job) -> dict[str, Any]:
 _KIND = {
     JobKind.INGEST: "импорт",
     JobKind.ANALYZE: "анализ",
+    JobKind.ASSESS: "пересчёт оценки",
     JobKind.EXPORT: "экспорт",
     JobKind.GC: "очистка хранилища",
     JobKind.GROUPS: "пересчёт групп",

@@ -2,6 +2,7 @@
 
 import logging
 import os
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,7 +23,7 @@ from photoranker.server.jobs import JobKind, JobRunner
 from photoranker.server.objects import ObjectStore
 from photoranker.server.regroup import people_enabled
 from photoranker.server.restore import RestoreService
-from photoranker.server.tasks import handlers
+from photoranker.server.tasks import handlers, queue_stale_assessments
 from photoranker.server.tls import Certificate, ensure_certificate
 from photoranker.server.uploads import Uploads
 from photoranker.server.warm import PreviewWarmer
@@ -222,4 +223,15 @@ def start(
     atlas.start(db.catalog, shown, photo_source(library), events.publish, atlas_job)
     if run_jobs:
         runner.start()
+
+        def stale() -> None:
+            """Оценки, устаревшие после обновления, — в очередь (каталог большой — потоком,
+            чтобы не задерживать запуск)."""
+            try:
+                if queue_stale_assessments(db.catalog(), library):
+                    runner.wake()
+            except Exception:  # подсказка, а не условие работы сервера
+                log.exception("проверка устаревших оценок")
+
+        threading.Thread(target=stale, name="stale-assessments", daemon=True).start()
     return services

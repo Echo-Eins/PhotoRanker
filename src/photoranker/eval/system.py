@@ -4,8 +4,8 @@
 
 Перевод выводов в разметку:
 - серия — серия системы;
-- оценка: брак → 1, лучший кадр серии и одиночный кадр без брака → 4, второй → 3,
-  остальные → 2;
+- оценка — по итогу кадра (Outcome): брак → 1, лучший кадр серии и одиночный кадр без
+  брака → 4, равноценный лучшему и запасной → 3, слабый → 2;
 - уровень дефекта колонки — по находкам (labels.model.DEFECT_FINDINGS): тяжесть не ниже
   порога колонки — 2 (виден на экране), ниже — 1 (только при 100 %). Видимость система не
   меряет, тяжесть её заменяет; порог по умолчанию — 0,5, свой у каждой колонки подбирает
@@ -13,7 +13,9 @@
 
 Попарные предпочтения — по месту кадра в серии системы (непрерывный порядок), а не по
 грубой оценке 1–4: иначе равные «2» у кадров ниже второго места выглядели бы отказом
-выбирать. Кадры без анализа в оценку не входят (они в списке «только у разметки»).
+выбирать. Лучший и равноценные ему (Outcome.EQUAL) — для системы ничья: между ними она не
+выбирает, и порядок их мест — не её предпочтение. Кадры без анализа в оценку не входят
+(они в списке «только у разметки»).
 """
 
 from collections.abc import Mapping
@@ -21,7 +23,7 @@ from dataclasses import dataclass, replace
 
 from photoranker.domain.findings import Finding, FindingCode
 from photoranker.domain.photo import PhotoId, ShootId
-from photoranker.domain.ranking import ShootRanking
+from photoranker.domain.ranking import Outcome, ShootRanking
 from photoranker.eval.metrics import preference_scores
 from photoranker.labels.agreement import Agreement, compare
 from photoranker.labels.model import (
@@ -53,11 +55,24 @@ class SystemOutput:
     rank: int  # место в серии системы, 1 — лучший
     rejected: bool
     findings: tuple[Finding, ...]
+    outcome: Outcome | None = None  # None — по месту (выводы прежних версий)
+
+
+TOP = frozenset({Outcome.BEST, Outcome.EQUAL})  # рекомендованные кадры серии
+GRADE_OF: Mapping[Outcome, Grade] = {
+    Outcome.BEST: Grade.BEST,
+    Outcome.EQUAL: Grade.SPARE,
+    Outcome.SPARE: Grade.SPARE,
+    Outcome.WEAK: Grade.WEAK,
+    Outcome.REJECT: Grade.REJECT,
+}
 
 
 def grade(out: SystemOutput) -> Grade:
     if out.rejected:
         return Grade.REJECT
+    if out.outcome is not None:
+        return GRADE_OF[out.outcome]
     if out.rank == 1:
         return Grade.BEST
     return Grade.SPARE if out.rank == 2 else Grade.WEAK
@@ -106,10 +121,30 @@ def evaluate(
     result = compare(labels, system_labels(labels.shoot, name, outputs, visible))
     common = [p for p in labels.photos if p.file in outputs]
     cells = [(p.series, outputs[p.file].series) for p in common]
+    top = [outputs[p.file].outcome in TOP for p in common]
     preferences = preference_scores(
-        cells, [p.grade for p in common], [-outputs[p.file].rank for p in common]
+        cells,
+        [p.grade for p in common],
+        [0 if t else -outputs[p.file].rank for p, t in zip(common, top, strict=True)],
     )
-    return replace(result, preferences=preferences)
+    members: dict[tuple[int, int], list[int]] = {}
+    for i, cell in enumerate(cells):
+        members.setdefault(cell, []).append(i)
+    top_series = top_agreed = top_frames = 0
+    for idx in members.values():
+        best = {i for i in idx if common[i].grade is Grade.BEST}
+        chosen = {i for i in idx if top[i]}
+        if len(idx) >= 2 and best and chosen:
+            top_series += 1
+            top_agreed += bool(best & chosen)
+            top_frames += len(chosen)
+    return replace(
+        result,
+        preferences=preferences,
+        top_series=top_series,
+        top_agreed=top_agreed,
+        top_frames=top_frames,
+    )
 
 
 def system_outputs(
@@ -128,7 +163,7 @@ def system_outputs(
 def outputs_of(ranking: ShootRanking, files: Mapping[PhotoId, str]) -> dict[str, SystemOutput]:
     """Выводы по файлам; кадры без анализа и кадры, которых больше нет в съёмке, — нет."""
     return {
-        files[v.photo]: SystemOutput(s.series, v.rank, v.rejected, v.findings)
+        files[v.photo]: SystemOutput(s.series, v.rank, v.rejected, v.findings, v.outcome)
         for s in ranking.items
         for v in s.verdicts
         if v.analyzed and v.photo in files

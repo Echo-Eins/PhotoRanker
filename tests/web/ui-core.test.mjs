@@ -225,7 +225,7 @@ test('оценки ранжирования: фильтры по находка�
   assert.equal(hasFinding(ps[0], 'focus.'), true);
   assert.deepEqual(sortPhotos(ps, 'rank', new Map()).map((p) => p.path), ['b', 'a', 'c', 'u']);
   assert.equal(findingText('blur.camera_shake'), 'шевелёнка');
-  assert.equal(featureText('focus.target_rel'), 'резкость главного (от лучшего в серии)');
+  assert.equal(featureText('focus.visible'), 'мягче на экране (от лучшего в серии)');
   assert.equal(findingText('new.code'), 'new.code');
 });
 
@@ -305,15 +305,16 @@ test('отбор по сериям: лучший — кадр в фокусе, �
 test('сравнение: почему кадр ниже опорного — брак, место и самые разные вклады признаков', () => {
   const v = (rank, contributions, rejected = false) => ({ analyzed: true, rank, rejected,
     contributions: contributions.map(([feature, amount, weight]) => ({ feature, amount, weight })) });
-  const best = v(1, [['focus.target_rel', 1.0, 1], ['focus.frame_rel', 0.3, 0.3], ['exposure.subject_over', -0.3, -0.6]]);
-  const blink = v(2, [['focus.target_rel', 0.95, 1], ['focus.frame_rel', 0.3, 0.3], ['eyes.closed', -0.8, -0.8]], true);
+  // достоинство (вес > 0) — обращённость к камере, как если бы калибровка дала ей вес
+  const best = v(1, [['face.facing', 0.5, 0.5], ['focus.visible', 0, -1.5], ['exposure.subject_over', -0.3, -0.6]]);
+  const blink = v(2, [['face.facing', 0.45, 0.5], ['focus.visible', 0, -1.5], ['eyes.closed', -0.8, -0.8]], true);
   const cmp = compareVerdicts(blink, best);
   assert.equal(cmp.order, -1);
   // равные вклады не в счёт; самые разные — первыми
-  assert.deepEqual(cmp.reasons.map((r) => r.feature), ['eyes.closed', 'exposure.subject_over', 'focus.target_rel']);
+  assert.deepEqual(cmp.reasons.map((r) => r.feature), ['eyes.closed', 'exposure.subject_over', 'face.facing']);
   // дефект — у того, у кого он; достоинство — выше или ниже
-  assert.equal(compareText(cmp), 'ниже опорного: закрыты глаза, резкость главного ниже; зато у опорного — пересвет');
-  assert.equal(compareText(compareVerdicts(best, blink), 'best'), 'выше лучшего: пересвет; зато у лучшего — закрыты глаза, резкость главного выше');
+  assert.equal(compareText(cmp), 'ниже опорного: закрыты глаза, обращённость к камере ниже; зато у опорного — пересвет');
+  assert.equal(compareText(compareVerdicts(best, blink), 'best'), 'выше лучшего: пересвет; зато у лучшего — закрыты глаза, обращённость к камере выше');
   assert.ok(compareNumbers(cmp).startsWith('закрыты глаза −0,80'));
   assert.equal(compareText(compareVerdicts(best, best), 'best'), 'наравне с лучшим');
   assert.equal(compareVerdicts(best, { analyzed: false }), null);

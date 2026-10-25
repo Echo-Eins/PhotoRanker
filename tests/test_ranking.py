@@ -1,5 +1,5 @@
-"""Ранжирование v0 (analysis.ranking, RankingStage): порядок в серии, брак, спорные серии,
-объяснение вкладами."""
+"""Ранжирование (analysis.ranking, RankingStage): порядок в серии, брак, итог кадра
+(лучший, равноценный, запасной, слабый), объяснение вкладами."""
 
 import math
 from dataclasses import dataclass, replace
@@ -15,7 +15,7 @@ from photoranker.analysis.ranking import RankingParams, rank_series
 from photoranker.domain.findings import FindingCode
 from photoranker.domain.geometry import Box, Point
 from photoranker.domain.photo import PhotoId
-from photoranker.domain.ranking import ShootRanking
+from photoranker.domain.ranking import Outcome, ShootRanking
 from photoranker.domain.series import Embedding
 from photoranker.domain.sharpness import FocusReport, RegionSharpness
 from photoranker.domain.subjects import Subjects, TargetLevel
@@ -59,16 +59,51 @@ def test_score_is_the_sum_of_contributions() -> None:
     amounts = [abs(c.amount) for c in worst.contributions]
     assert amounts == sorted(amounts, reverse=True)  # объяснение — самое важное первым
     names = {c.feature for c in worst.contributions}
-    assert {"focus.target_rel", "focus.missed"} <= names
+    assert {"focus.visible", "focus.fine", "focus.missed"} <= names
 
 
-def test_disputed_when_two_best_are_close() -> None:
+def test_outcomes_follow_what_a_culler_would_see() -> None:
+    """Одинаковые кадры — равноценны (серия спорная); мягче на экране — запасной; мягче
+    только при 100 % ниже порога находки — равноценен; найденный дефект, видимый только при
+    100 %, — уже запасной; заметно хуже — слабый; брак — брак; один кадр — лучший."""
     a, b = facts(SHARP, MAN), facts(SHARP, MAN)
-    assert rank_series(0, IDS[:2], [a, b]).disputed
-    soft = facts(report(ts(TargetLevel.FACE, 1.3), frame_sigma=1.0), MAN)
-    assert not rank_series(0, IDS[:2], [a, soft]).disputed
-    assert not rank_series(0, IDS[:1], [a]).disputed  # один кадр — спорить не о чем
-    assert rank_series(0, IDS[:2], [a, b], RankingParams(disputed_margin=0.0)).disputed is False
+    same = rank_series(0, IDS[:2], [a, b])
+    assert [v.outcome for v in same.verdicts] == [Outcome.BEST, Outcome.EQUAL] and same.disputed
+    on_screen = facts(report(ts(TargetLevel.FACE, 1.3), frame_sigma=1.0), MAN)  # 1,3 px на экране
+    r = rank_series(0, IDS[:2], [a, on_screen])
+    assert [v.outcome for v in r.verdicts] == [Outcome.BEST, Outcome.SPARE] and not r.disputed
+
+    def large(sigma: float) -> FrameFacts:  # 8000 px: 1 px кадра — 0,24 px экрана
+        f = facts(report(ts(TargetLevel.FACE, sigma), frame_sigma=1.0), MAN)
+        return replace(f, size=replace(f.size, width=8000, height=6000))
+
+    big = large(1.0)
+    r = rank_series(0, IDS[:2], [big, large(1.2)])  # мягче на 20 % — ни находки, ни на экране
+    assert [v.outcome for v in r.verdicts] == [Outcome.BEST, Outcome.EQUAL]
+    assert {c.feature for c in r.verdicts[1].contributions} == {"focus.fine"}
+    r = rank_series(0, IDS[:2], [big, large(1.6)])  # находка, но на экране не видна
+    v = r.verdicts[1]
+    assert v.outcome is Outcome.SPARE and "defect.minor" in {c.feature for c in v.contributions}
+    worse = facts(report(ts(TargetLevel.FACE, 1.45), frame_sigma=1.0), MAN)  # мягко, на экране
+    blink = facts(SHARP, person(0, 0.5, face(closed=True)))
+    r = rank_series(0, IDS[:3], [worse, blink, a])
+    assert [v.outcome for v in r.verdicts] == [Outcome.BEST, Outcome.WEAK, Outcome.REJECT]
+    assert [v.outcome for v in rank_series(0, IDS[:1], [a]).verdicts] == [Outcome.BEST]
+    strict = rank_series(0, IDS[:2], [a, b], RankingParams(equal_margin=0.0))
+    assert strict.disputed is False
+
+
+def test_sharpness_is_compared_at_the_same_viewing_size() -> None:
+    """Кадры одной серии разного разрешения (телефон: 12 и 50 Мп): σ в пикселях у 50-Мп
+    кадра вдвое больше при той же резкости на экране — это не мягкость и не промах фокуса."""
+    small = facts(SHARP, MAN)
+    w, h = small.size.width, small.size.height
+    doubled = facts(report(ts(TargetLevel.FACE, 2.0), frame_sigma=2.0), MAN)
+    doubled = replace(doubled, size=replace(doubled.size, width=2 * w, height=2 * h))
+    r = rank_series(0, IDS[:2], [small, doubled])
+    assert all(v.findings == () for v in r.verdicts)
+    assert [v.sharpness for v in r.verdicts] == [pytest.approx(1.0), pytest.approx(1.0)]
+    assert r.verdicts[1].outcome is Outcome.EQUAL
 
 
 @dataclass(frozen=True)
@@ -108,7 +143,7 @@ def test_ranking_stage_in_pipeline(tmp_path: Path) -> None:
         a = catalog.artifact(shoot_scope(shoot.id), "ranking", pipeline.fingerprint(RANKING))
         assert a is not None and a.payload is not None
         ranking = decode(ShootRanking, a.payload)
-    assert ranking.model == "rules-v0" and len(ranking.items) == 1
+    assert ranking.model == "rules-v1" and len(ranking.items) == 1
     assert [names[v.photo] for v in ranking.items[0].verdicts] == ["1.jpg", "0.jpg", "2.jpg"]
 
 
@@ -171,8 +206,7 @@ def test_frame_sharpness_compared_within_one_view(tmp_path: Path) -> None:
     (series,) = ranking.items  # одна серия: сходство видов 0,8 выше порога серий
     codes = {names[v.photo]: [f.code for f in v.findings] for v in series.verdicts}
     assert codes == {"0.jpg": [], "1.jpg": [FindingCode.SOFT_OVERALL], "2.jpg": []}
-    rel = {names[v.photo]: c.value for v in series.verdicts for c in v.contributions
-           if c.feature == "focus.frame_rel"}  # fmt: skip
+    rel = {names[v.photo]: v.sharpness for v in series.verdicts}
     assert rel["2.jpg"] == pytest.approx(1.0) and rel["1.jpg"] < 0.6
 
 
@@ -211,7 +245,7 @@ def test_missing_sharpness_is_neutral() -> None:
     r = rank_series(0, IDS[:3], [a, b, c])
     assert [v.photo for v in r.verdicts] == [IDS[0], IDS[2], IDS[1]]  # c — посередине, как медиана
     middle = r.verdicts[1]
-    assert {x.feature for x in middle.contributions} == {"focus.target_rel", "focus.frame_rel"}
+    assert {x.feature for x in middle.contributions} == {"focus.visible", "focus.fine"}
 
 
 def test_analyzed_without_measurements_is_still_analyzed() -> None:

@@ -75,7 +75,7 @@ def test_metrics_against_labels() -> None:
         "d": SystemOutput(1, 1, False, ()),
         "e": SystemOutput(1, 2, False, (found(FindingCode.CAMERA_SHAKE, 0.4),)),
     }  # x не проанализирован системой
-    r = evaluate(labels, outputs, "rules-v0")
+    r = evaluate(labels, outputs, "rules-v1")
     assert r.common == 7 and r.only_first == ("x",)
     assert r.series.f1 == pytest.approx(20 / 21)  # пары: эталон 10, система 11, общих 10
     blur, focus, exposure = r.groups
@@ -107,7 +107,7 @@ def test_outputs_from_catalog_and_cli(tmp_path: Path, capsys: pytest.CaptureFixt
         got = system_outputs(catalog, shoot.id, pipeline)
     assert got is not None
     model, outputs = got
-    assert model == "rules-v0" and sorted(outputs) == ["0.jpg", "1.jpg", "2.jpg"]
+    assert model == "rules-v1" and sorted(outputs) == ["0.jpg", "1.jpg", "2.jpg"]
     assert sorted(o.rank for o in outputs.values()) == [1, 2, 3]
     assert outputs["1.jpg"].rank == 1  # самый светлый — самый резкий по подделке
     csv = tmp_path / "final.csv"
@@ -130,6 +130,6 @@ def test_outputs_skip_unanalyzed_and_removed() -> None:
         return PhotoVerdict(PhotoId(pid), rank, 0.0, False, (), (), None, None, analyzed)
 
     verdicts = (verdict("a", 1), verdict("b", 2, analyzed=False), verdict("c", 3))
-    ranking = ShootRanking("rules-v0", (SeriesRanking(4, verdicts, False),))
+    ranking = ShootRanking("rules-v1", (SeriesRanking(4, verdicts, False),))
     files = {PhotoId("a"): "a.jpg", PhotoId("b"): "b.jpg"}  # c из съёмки убрали
     assert outputs_of(ranking, files) == {"a.jpg": SystemOutput(4, 1, False, ())}

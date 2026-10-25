@@ -498,21 +498,23 @@ def test_ranking_in_summary_and_details(env: Env) -> None:
         assert Runner(catalog, pipeline, workers=0, models=runtime).run(shoot).failed == 0
     data = library.photos(env.shoot_id)
     # два одинаковых астронавта — равные баллы: серия спорная, выбор за человеком
-    assert data["ranking"] == {"model": "rules-v0", "disputed": 1}
+    assert data["ranking"] == {"model": "rules-v1", "disputed": 1}
     v = {p["path"]: p["verdict"] for p in data["photos"]}
     # два астронавта — одна серия: лучший — один из них; кофе и кошка — одиночные серии
     pair = [v["a/1.jpg"], v["a/2.jpg"]]
     assert sorted(x["rank"] for x in pair) == [1, 2] and all(x["of"] == 2 for x in pair)
     assert [x["best"] for x in pair].count(True) == 1 and all(x["disputed"] for x in pair)
+    assert sorted(x["outcome"] for x in pair) == ["best", "equal"]  # различий нет — равноценны
     # одиночный без брака — «лучший» (оставить): по LABELING у него два исхода
     assert v["b/3.jpg"]["of"] == 1 and v["b/3.jpg"]["best"] and not v["b/3.jpg"]["leastBad"]
     best = next(p for p in ("a/1.jpg", "a/2.jpg") if v[p]["best"])
     shown = library.photo(env.shoot_id, env.pid(best))
     assert shown["exposure"]["frame"]["p50"] > 0 and shown["exposure"]["subjects"] == []
     details = shown["verdict"]
-    assert details["rank"] == 1 and details["contributions"]
-    # объектов нет (подделка) — главная цель не выбрана, оценка по резкости кадра
-    assert {c["feature"] for c in details["contributions"]} == {"focus.frame_rel"}
+    assert details["rank"] == 1 and details["outcome"] == "best"
+    # объектов нет (подделка) — главная цель не выбрана, резкость — по кадру; у лучшего из
+    # двух одинаковых штрафов нет: вкладов нет, резкость — 100 % от лучшей
+    assert details["contributions"] == [] and details["sharpness"] == 1.0
     library.close()
 
 

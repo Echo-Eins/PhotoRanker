@@ -41,8 +41,9 @@ FINDING_TEXT: Mapping[FindingCode, str] = {
     FindingCode.CUT_AT_JOINT: "край по суставу",
 }
 FEATURE_TEXT: Mapping[str, str] = {
-    "focus.target_rel": "резкость главного (от лучшего в серии)",
-    "focus.frame_rel": "резкость кадра (от лучшего в серии)",
+    "focus.visible": "мягче на экране (от лучшего в серии)",
+    "focus.fine": "мягче при 100 % (от лучшего в серии)",
+    "defect.minor": "мелкие дефекты резкости — видны при 100 %",
     "face.smile": "улыбка",
     "face.facing": "лица к камере",
     "eyes.open_min": "глаза открыты",

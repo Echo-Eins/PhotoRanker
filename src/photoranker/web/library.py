@@ -331,6 +331,8 @@ def verdict_summary(p: Placed | None) -> dict[str, Any] | None:
         "rejected": v.rejected,
         "analyzed": v.analyzed,
         "score": round(v.score, 3),
+        "outcome": None if v.outcome is None else v.outcome.value,
+        "sharpness": None if v.sharpness is None else round(v.sharpness, 3),
         "disputed": p.disputed,
         "findings": [[f.code.value, round(f.severity, 2)] for f in v.findings],
     }

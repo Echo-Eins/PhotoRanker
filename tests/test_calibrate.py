@@ -127,8 +127,8 @@ def test_series_threshold_is_found_and_transfer_accepts_it(bench: Bench) -> None
     assert steps["series"].accepted and "перенос" in steps["series"].reason
     assert not steps["reject"].accepted  # брака в разметке нет — нечем проверить
     weights = dict(c.profile.ranking.weights)
-    if steps["weights"].accepted:
-        assert weights["focus.target_rel"] > 0
+    if steps["weights"].accepted:  # мягче лучшего — хуже
+        assert min(weights.get("focus.visible", 0.0), weights.get("focus.fine", 0.0)) < 0
     assert c.fitted.preference == 1.0
     text = format_calibration(c, bench.shoots)
     assert "серии" in text and "similarity" in text and "принят" in text
@@ -148,7 +148,7 @@ def test_profile_json_roundtrip() -> None:
         replace(SeriesParams(), similarity=0.8, transient=1),
         replace(
             RankingParams(),
-            weights=(("focus.target_rel", 1.2), ("face.smile", 0.3)),
+            weights=(("focus.visible", -1.2), ("face.smile", 0.3)),
             reject_severity=0.8,
             findings=replace(RankingParams().findings, soft_ratio=1.5),
         ),
@@ -187,13 +187,13 @@ def test_bradley_terry_recovers_weights_and_signs() -> None:
 
 
 def test_preference_pairs_come_from_label_series(bench: Bench) -> None:
-    """Пары — внутри серий разметки, победитель — кадр с лучшей оценкой; у лучшего кадра
-    резкость выше: разность focus.target_rel положительна."""
+    """Пары — внутри серий разметки, победитель — кадр с лучшей оценкой; лучший кадр резче:
+    разность мягкости при 100 % (focus.fine) у победителя не больше нуля."""
     pairs = preference_pairs(bench, bench.shoots, RankingParams())
     # сцены по 3, 3 и 2 кадра: 3 + 3 + 1 пар с разными оценками на съёмку
     assert len(pairs) == 14
-    k = pairs.names.index("focus.target_rel")
-    assert (pairs.diffs[:, k] > 0).all()
+    k = pairs.names.index("focus.fine")
+    assert (pairs.diffs[:, k] <= 0).all() and (pairs.diffs[:, k] < 0).any()
 
 
 def test_unanalyzed_shoot_is_refused(tmp_path: Path) -> None:
@@ -268,7 +268,7 @@ def test_cli_split_calibrate_and_eval(
                "--split", str(split)])  # fmt: skip
     text = capsys.readouterr().out
     assert rc == 0 and "Всего съёмок 2" in text and "95 % интервалы" in text
-    assert "Спорные серии (два лучших почти равны): 0 из 6" in text  # профиль: A и B порознь
+    assert "Спорные серии (у лучшего есть равноценные): 0 из 6" in text  # профиль: A и B порознь
     assert "+ профиль calibration.json" in text
     # прежний вид — съёмка и файл разметки отдельно
     assert main([*base, "eval", "s1", str(paths["s1"]), "--split", str(split)]) == 0

@@ -15,8 +15,8 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import SHARPNESS_MAP
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.scheduler import (
-    GiB,
     Costs,
+    GiB,
     Hardware,
     StageCost,
     make_plan,
@@ -140,7 +140,9 @@ def test_runner_streams_kernel_on_model_process_and_records_where(tmp_path: Path
     for i, name in enumerate(("astronaut", "coffee", "rocket")):
         write_jpeg(shoot_dir / f"{i}.jpg", real_rgb(name))
     params = SharpnessParams(tile=32)
-    runtime = ModelRuntime(python=Path(sys.executable), models_dir=tmp_path / "models", device="cpu")
+    runtime = ModelRuntime(
+        python=Path(sys.executable), models_dir=tmp_path / "models", device="cpu"
+    )
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, shoot_dir, "s")
         pipeline = Pipeline((SharpnessMapStage(settings=params),))

@@ -36,6 +36,8 @@ class Summary:
     macro_f1: float | None
     preference: float | None
     best: float | None
+    top: float | None = None  # лучший по разметке — среди рекомендованных системой
+    top_size: float | None = None  # рекомендованных в серии в среднем
 
     @staticmethod
     def of(results: Sequence[Agreement]) -> Summary:
@@ -46,11 +48,14 @@ class Summary:
         ]
         comparable = sum(r.preferences.comparable for r in results)
         best = sum(r.best_series for r in results)
+        top = sum(r.top_series for r in results)
         return Summary(
             statistics.fmean(r.series.f1 for r in results),
             macro_f1(groups),
             sum(r.preferences.agreed for r in results) / comparable if comparable else None,
             sum(r.best_agreed for r in results) / best if best else None,
+            sum(r.top_agreed for r in results) / top if top else None,
+            sum(r.top_frames for r in results) / top if top else None,
         )
 
 

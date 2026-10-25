@@ -264,7 +264,7 @@ class Bench:
 
 @dataclass(frozen=True, slots=True)
 class Disputed:
-    """Спорные серии системы (два лучших почти равны) против остальных: сколько их и как
+    """Спорные серии системы (у лучшего есть равноценные) против остальных: сколько их и как
     часто лучший кадр системы — среди лучших по разметке. Основание решать о VLM для
     спорных (docs/ROADMAP.md, раздел 7): она нужна, если спорных много и в них система
     ошибается заметно чаще."""
@@ -531,15 +531,16 @@ def tune_reject(bench: Bench, shoots: Sequence[DevShoot], start: Profile) -> Pro
 # знака (выражение, экспозиция в серии) — без ограничения: их направление и меряем.
 SIGNS: Mapping[str, int] = {
     **{code.value: -1 for code in FindingCode},
-    "focus.target_rel": 1,
-    "focus.frame_rel": 1,
+    "focus.visible": -1,
+    "focus.fine": -1,
+    "defect.minor": -1,
     "eyes.open_min": 1,
     "exposure.ev_off": -1,
 }
 L2_GRID = (0.1, 1.0, 10.0)
-# С весами модели балл — логарифм шансов: «спорная» — лучший предпочтён второму меньше чем в
+# С весами модели балл — логарифм шансов: равноценны — один предпочтён другому меньше чем в
 # 60 % случаев
-LEARNED_DISPUTED = math.log(0.6 / 0.4)
+LEARNED_EQUAL = math.log(0.6 / 0.4)
 
 
 @dataclass(frozen=True, slots=True)
@@ -625,7 +626,7 @@ def weights_of(names: Sequence[str], w: npt.NDArray[np.float64]) -> tuple[tuple[
 
 def learned_ranking(pairs: Pairs, l2: float, start: RankingParams) -> RankingParams:
     w = fit_bradley_terry(pairs.diffs, l2, [SIGNS.get(n, 0) for n in pairs.names])
-    return replace(start, weights=weights_of(pairs.names, w), disputed_margin=LEARNED_DISPUTED)
+    return replace(start, weights=weights_of(pairs.names, w), equal_margin=LEARNED_EQUAL)
 
 
 def fit_weights(bench: Bench, shoots: Sequence[DevShoot], start: Profile) -> Profile:

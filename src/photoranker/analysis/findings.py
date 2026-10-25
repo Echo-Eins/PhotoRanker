@@ -739,15 +739,26 @@ class SeriesContext:
         return len(self._same(view))
 
 
+def viewed(sigma: float, size: Size) -> float:
+    """σ при одинаковом размере просмотра — в долях длинной стороны кадра. В серии бывают
+    кадры разного разрешения (телефон снимает то 12, то 50 Мп): у 50-Мп кадра σ в пикселях
+    кадра вдвое больше при той же резкости на экране, и в пикселях он выходил «мягче» и с
+    «промахом фокуса» (Dep1, 4 серии из 33). У кадров одного размера отношения те же."""
+    return sigma / max(size.width, size.height, 1)
+
+
 def series_context(
     facts: Sequence[FrameFacts], p: FindingParams = FindingParams()
 ) -> SeriesContext:
+    """Лучшие σ серии — при одинаковом размере просмотра (viewed)."""
     best: dict[TargetLevel, float] = {}
     for f in facts:
         if f.main is not None and (sigma := f.main.edge_sigma_frame) is not None:
             level = f.main.target.level
-            best[level] = min(best.get(level, math.inf), sigma)
-    frames = tuple((f.frame_sigma, f.view) for f in facts if f.frame_sigma is not None)
+            best[level] = min(best.get(level, math.inf), viewed(sigma, f.size))
+    frames = tuple(
+        (viewed(f.frame_sigma, f.size), f.view) for f in facts if f.frame_sigma is not None
+    )
     tones = tuple(t for f in facts if (t := exposure_tone(f)) is not None)
     return SeriesContext(best, frames, p.same_view, tones)
 
@@ -777,25 +788,26 @@ def ev_offset(f: FrameFacts, ctx: SeriesContext) -> float | None:
 
 
 def target_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
-    """σ главной цели / лучшая σ такой же цели в серии (1 — резче всех; у серии из одного
-    кадра — всегда 1: сравнить не с чем); None — нет цели."""
+    """σ главной цели / лучшая σ такой же цели в серии при одинаковом размере просмотра
+    (1 — резче всех; у серии из одного кадра — всегда 1: сравнить не с чем); None — нет цели."""
     if f.main is None:
         return None
     sigma = f.main.edge_sigma_frame
     best = ctx.best_target.get(f.main.target.level)
     if sigma is None or best is None or best <= 0:
         return None
-    return sigma / best
+    return viewed(sigma, f.size) / best
 
 
 def frame_ratio(f: FrameFacts, ctx: SeriesContext) -> float | None:
-    """σ самой резкой части кадра / лучшая такая σ среди кадров того же вида в серии."""
+    """σ самой резкой части кадра / лучшая такая σ среди кадров того же вида в серии — при
+    одинаковом размере просмотра."""
     if f.frame_sigma is None:
         return None
     best = ctx.best_frame(f.view)
     if best is None or best <= 0:
         return None
-    return f.frame_sigma / best
+    return viewed(f.frame_sigma, f.size) / best
 
 
 def soft_in_series(f: FrameFacts, ctx: SeriesContext) -> float | None:

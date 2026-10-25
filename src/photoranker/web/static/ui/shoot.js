@@ -402,7 +402,8 @@ export function badgesHtml(p, grade) {
     const defects = v.findings.map(([c]) => findingText(c)).join(', ');
     if (v.leastBad) bits.push(`<span class="verdict least advice" title="в серии брак у всех кадров, у этого — наименьший: ${defects}">лучший из брака</span>`);
     else if (v.rejected) bits.push(`<span class="verdict bad advice" title="брак: ${defects}">брак</span>`);
-    else if (v.best && v.of > 1) bits.push(`<span class="verdict best advice" title="лучший в серии из ${v.of}${v.disputed ? '; серия спорная — два лучших почти равны' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
+    else if (v.best && v.of > 1) bits.push(`<span class="verdict best advice" title="лучший в серии из ${v.of}${v.disputed ? '; у него есть равноценные — выбор за вами' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
+    else if (v.outcome === 'equal') bits.push('<span class="verdict best advice" title="равноценен лучшему: различия только при 100 %">равноценен</span>');
   } else if (p.closed > 0) {
     bits.push(`<span class="eyes-closed advice" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
   }

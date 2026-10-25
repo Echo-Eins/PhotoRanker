@@ -136,10 +136,20 @@ export const FINDING_TEXT = {
   'framing.cut_at_joint': 'край по суставу',
 };
 
+/** Итог кадра в серии (photoranker.domain.ranking.Outcome): слова для сетки и панели. */
+export const OUTCOME_TEXT = {
+  best: 'лучший',
+  equal: 'равноценен лучшему',
+  spare: 'запасной',
+  weak: 'слабее лучшего',
+  reject: 'брак',
+};
+
 /** Признаки ранжирования: имя → слова (photoranker.analysis.ranking). */
 export const FEATURE_TEXT = {
-  'focus.target_rel': 'резкость главного (от лучшего в серии)',
-  'focus.frame_rel': 'резкость кадра (от лучшего в серии)',
+  'focus.visible': 'мягче на экране (от лучшего в серии)',
+  'focus.fine': 'мягче при 100 % (от лучшего в серии)',
+  'defect.minor': 'мелкие дефекты резкости — видны при 100 %',
   // признаки выражения: в объяснении — когда калибровка даст им вес
   'face.smile': 'улыбка',
   'face.facing': 'лица к камере',
@@ -172,8 +182,6 @@ export function compareVerdicts(a, b, limit = 3) {
 
 // Достоинство кадра коротко — для «резкость главного ниже»
 const MERIT = {
-  'focus.target_rel': 'резкость главного',
-  'focus.frame_rel': 'резкость кадра',
   'face.smile': 'улыбка',
   'face.facing': 'обращённость к камере',
   'eyes.open_min': 'открытость глаз',

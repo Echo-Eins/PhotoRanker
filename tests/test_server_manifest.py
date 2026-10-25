@@ -21,7 +21,13 @@ from jsonschema import Draft202012Validator
 from photoranker.domain.decisions import Choice, Decision
 from photoranker.domain.findings import FEATURE_TEXT, FINDING_TEXT, Finding, FindingCode
 from photoranker.domain.photo import PhotoId, ShootId
-from photoranker.domain.ranking import Contribution, PhotoVerdict, SeriesRanking, ShootRanking
+from photoranker.domain.ranking import (
+    Contribution,
+    Outcome,
+    PhotoVerdict,
+    SeriesRanking,
+    ShootRanking,
+)
 from photoranker.domain.sharpness import FocusReport
 from photoranker.domain.subjects import TargetLevel
 from photoranker.ingest import ingest_directory
@@ -145,7 +151,7 @@ def test_manifest_passes_schema_and_tells_the_answer(env: Env) -> None:
     assert one["decision"]["system"]["reason"] == "Лучший в серии из 2"
     assert two["decision"]["value"] == "keep" and two["decision"]["rating"] == 2
     # тот же снимок на 3,8 ступени темнее соседа по серии — главная причина в экспозиции
-    assert two["decision"]["system"]["reason"] == "2-й из 2: провалены тени"
+    assert two["decision"]["system"]["reason"] == "2-й из 2, слабее лучшего: провалены тени"
     assert (two["decision"]["system"]["rank"], two["decision"]["system"]["of"]) == (2, 2)
     assert p["b/3.jpg"]["decision"]["system"]["reason"] == "Одиночный кадр без брака"
     # серия — группа со стабильным id; состав — в photos[].groups
@@ -286,7 +292,7 @@ def verdict(
     pid: str, rank: int, score: float, *, rejected: bool = False, **kw: Any
 ) -> PhotoVerdict:
     found = kw.pop("findings", ())
-    contrib = (Contribution("focus.target_rel", score, 1.0),)
+    contrib = (Contribution("focus.visible", score, -1.0),)
     return PhotoVerdict(PhotoId(pid), rank, score, rejected, found, contrib, None, None, **kw)
 
 
@@ -298,9 +304,15 @@ def test_system_votes_and_final_values() -> None:
     ranking = ShootRanking(
         "rules-v0",
         (
-            # спорная серия: второй почти равен лучшему — на проверку
+            # спорная серия: второй равноценен лучшему — на проверку
             SeriesRanking(
-                0, (verdict("a", 1, 1.0), verdict("b", 2, 0.98), verdict("c", 3, 0.5)), True
+                0,
+                (
+                    verdict("a", 1, 1.0, outcome=Outcome.BEST),
+                    verdict("b", 2, 0.98, outcome=Outcome.EQUAL),
+                    verdict("c", 3, 0.5, outcome=Outcome.SPARE),
+                ),
+                True,
             ),
             # брак у всех: наименьший — на проверку, остальные — брак
             SeriesRanking(
@@ -319,7 +331,8 @@ def test_system_votes_and_final_values() -> None:
     assert {p: v.value for p, v in votes.items()} == {
         "a": "best", "b": "review", "c": "keep", "d": "review", "e": "reject", "f": "review",
     }  # fmt: skip
-    assert votes["a"].reason == "Лучший в серии из 3; второй почти равен — серия спорная"
+    assert votes["a"].reason == "Лучший в серии из 3; равноценных ему — 1: выбор за вами"
+    assert votes["b"].reason == "Равноценен лучшему: различия только при 100 %"
     assert votes["d"].reason == "Брак у всех кадров серии; этот — наименьший: закрыты глаза"
     assert votes["e"].reason == "Брак: закрыты глаза" and votes["f"].rank is None
     mates = {PhotoId(p): (PhotoId("a"), PhotoId("b"), PhotoId("c")) for p in "abc"}

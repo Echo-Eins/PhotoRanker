@@ -2,10 +2,11 @@
 
 Строится из каталога пакетно: по одному запросу на роль для всей съёмки, а не по кадру.
 Решение кадра — итог двух голосов:
-- система (ранжирование серий): лучший в серии и одиночный без брака — best; спорная
-  серия (два лучших почти равны) — второй review; серия, где брак у всех, — наименьший из
-  брака review (момент может быть неповторим, решать фотографу); брак — reject; прочие —
-  keep; кадр без оценки (не проанализирован, серий нет) — review;
+- система (ранжирование серий): лучший в серии и одиночный без брака — best; равноценные
+  лучшему (Outcome.EQUAL: различия только при 100 %) — review; серия, где брак у всех, —
+  наименьший из брака review (момент может быть неповторим, решать фотографу); брак —
+  reject; запасные и слабые — keep; кадр без оценки (не проанализирован, серий нет) —
+  review;
 - пользователь (best / keep / reject / только звёзды). Его выбор главнее, а его best
   заменяет выбор системы во всей серии: лучшие системы без решения пользователя — keep.
 Рейтинг: у брака −1 (так XMP понимают Lightroom и darktable), иначе звёзды пользователя,
@@ -37,7 +38,7 @@ from photoranker.domain.photo import (
     ShootKind,
     TimeSource,
 )
-from photoranker.domain.ranking import PhotoVerdict, SeriesRanking, ShootRanking
+from photoranker.domain.ranking import Outcome, PhotoVerdict, SeriesRanking, ShootRanking
 from photoranker.domain.sharpness import FocusReport
 from photoranker.domain.subjects import Face, Faces, SubjectCategory, Subjects, TargetLevel
 from photoranker.pipeline.pipeline import Pipeline
@@ -154,8 +155,7 @@ def system_votes(
         return out
     for s in ranking.items:
         size = len(s.verdicts)
-        good = [v for v in s.verdicts if v.analyzed and not v.rejected and v.contributions]
-        runner_up = good[1].photo if s.disputed and len(good) >= 2 else None
+        equal = sum(v.outcome is Outcome.EQUAL for v in s.verdicts)
         for v in s.verdicts:
             subj = subjects.get(v.photo)
             if not v.analyzed:
@@ -168,10 +168,10 @@ def system_votes(
             elif v.rank == 1:
                 value = "best"
                 reason = "Одиночный кадр без брака" if size == 1 else f"Лучший в серии из {size}"
-                if s.disputed:
-                    reason += "; второй почти равен — серия спорная"
-            elif v.photo == runner_up:
-                value, reason = "review", "Спорная серия: почти равен лучшему"
+                if equal:
+                    reason += f"; равноценных ему — {equal}: выбор за вами"
+            elif v.outcome is Outcome.EQUAL:
+                value, reason = "review", "Равноценен лучшему: различия только при 100 %"
             else:
                 value = "keep"
                 worst = sorted(
@@ -180,15 +180,14 @@ def system_votes(
                 rel = {c.feature: c.value for c in v.contributions}
                 if worst:
                     detail = finding_text(worst[0], subj)
-                elif "focus.target_rel" in rel:
-                    detail = (
-                        f"резкость главного — {round(100 * rel['focus.target_rel'])} % от лучшего"
-                    )
-                elif "focus.frame_rel" in rel:
-                    detail = f"резкость кадра — {round(100 * rel['focus.frame_rel'])} % от лучшего"
+                elif rel.get("focus.visible") and v.sharpness is not None:
+                    detail = f"мягче лучшего на экране: резкость {round(100 * v.sharpness)} %"
+                elif v.sharpness is not None and v.sharpness < 0.95:
+                    detail = f"резкость при 100 % — {round(100 * v.sharpness)} % от лучшего"
                 else:
                     detail = "ниже лучшего по баллу"
-                reason = f"{v.rank}-й из {size}: {detail}"
+                kind = "запасной" if v.outcome is Outcome.SPARE else "слабее лучшего"
+                reason = f"{v.rank}-й из {size}, {kind}: {detail}"
             vote = SystemVote(
                 value,
                 v.rank if v.analyzed else None,
@@ -880,9 +879,7 @@ def _main(
     if subject is not None and subjects is not None:
         found = next((s for s in subjects.items if s.index == subject), None)
     t = targets[0] if targets else None
-    rel = None
-    if v is not None:
-        rel = next((c.value for c in v.contributions if c.feature == "focus.target_rel"), None)
+    rel = None if v is None else v.sharpness
     return {
         "kind": found.category.value if found is not None else "scene",
         "label": found.label if found is not None else None,

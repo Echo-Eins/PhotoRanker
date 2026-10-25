@@ -392,7 +392,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
             return "—" if v is None else f"{100 * v:.0f} %"
 
         print(
-            f"\nСпорные серии (два лучших почти равны): {disputed.disputed} из "
+            f"\nСпорные серии (у лучшего есть равноценные): {disputed.disputed} из "
             f"{disputed.series} ({pct(disputed.share)}); лучший кадр системы — лучший и по "
             f"разметке: в спорных {pct(disputed.rate(True))}, в остальных "
             f"{pct(disputed.rate(False))} — основание решать о VLM для спорных "
@@ -404,6 +404,12 @@ def cmd_eval(args: argparse.Namespace) -> int:
             f"\nВсего съёмок {len(results)}: Pairwise F1 (среднее) {_fmt(s.series_f1)}, "
             f"Macro-F1 {_fmt(s.macro_f1)}, предпочтения {_fmt(s.preference)}, "
             f"лучший кадр {_fmt(s.best)}"
+            + (
+                ""
+                if s.top is None
+                else f", лучший среди рекомендованных {_fmt(s.top)} "
+                f"(в серии в среднем {_fmt(s.top_size)})"
+            )
         )
     if args.ci:
         parts = [(sh.labels, bench.outputs(sh, profile)) for sh in bench.shoots]

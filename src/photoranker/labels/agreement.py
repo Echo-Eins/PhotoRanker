@@ -42,6 +42,10 @@ class Agreement:
     preferences: PreferenceScores  # пары, которые оба отнесли к одной серии
     best_series: int  # общих серий, где оба выбрали лучший кадр
     best_agreed: int  # из них лучшие кадры пересекаются
+    # У системы — рекомендованные кадры серии: лучший и равноценные ему (Outcome.EQUAL).
+    top_series: int = 0  # общих серий с лучшим у первого и рекомендованными у второго
+    top_agreed: int = 0  # из них лучший первого — среди рекомендованных
+    top_frames: int = 0  # рекомендованных кадров в этих сериях всего
 
     @property
     def macro_f1_visible(self) -> float | None:
@@ -167,4 +171,11 @@ def format_report(r: Agreement, *, details: bool = False) -> str:
         f"Лучший кадр серии совпал: {r.best_agreed} из {r.best_series} "
         f"({_pct(r.best_agreed, r.best_series)})",
     ]
+    if r.top_series:
+        size = _num(r.top_frames / r.top_series, 1)
+        lines.append(
+            f"Лучший по разметке — среди рекомендованных {b} (лучший и равноценные ему): "
+            f"{r.top_agreed} из {r.top_series} ({_pct(r.top_agreed, r.top_series)}), "
+            f"рекомендованных в серии в среднем {size}"
+        )
     return "\n".join(lines)

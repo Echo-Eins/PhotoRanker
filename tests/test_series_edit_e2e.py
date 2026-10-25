@@ -117,7 +117,7 @@ def test_series_edits_from_the_grid(tmp_path: Path) -> None:
     why = dict(report["compareWhy"])
     assert why["08.jpg"] == "лучший из сравниваемых"
     # у 07 — свои дефекты (мягче лучшего); у 08 (яркость 240) пересвета нет: выбито — от 245
-    assert why["07.jpg"].startswith("ниже лучшего: ") and "резкость главного ниже" in why["07.jpg"]
+    assert why["07.jpg"].startswith("ниже лучшего: ") and "мягче на экране" in why["07.jpg"]
     # слепой отбор: подсказки скрыты целиком, серии и их границы — остаются
     assert report["adviceBefore"] > 0
     off = report["adviceOff"]

@@ -60,7 +60,7 @@ from photoranker.domain.edits import Edit
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
 from photoranker.pipeline import scheduler
 from photoranker.pipeline.context import LocalPhotoContext, LocalShootContext
-from photoranker.pipeline.limits import limit_memory
+from photoranker.pipeline.limits import limit_memory, watch_parent
 from photoranker.pipeline.models import (
     GpuInbox,
     ModelExecutor,
@@ -221,6 +221,7 @@ def _worker_init(pipeline: Pipeline, catalog_path: str, memory_limit: int | None
     limit_memory(memory_limit)
     cv2.setNumThreads(1)  # параллелизм — процессами; потоки OpenCV внутри только мешали бы
     scheduler.lower_priority()  # компьютер отзывчив, пока идёт анализ
+    watch_parent()
     global _worker_state
     _worker_state = (pipeline, Catalog(Path(catalog_path), readonly=True))
 

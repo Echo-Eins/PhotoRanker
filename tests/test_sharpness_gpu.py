@@ -60,7 +60,9 @@ def test_kernel_map_equals_cpu_map(name: str) -> None:
         ok = ~np.isnan(a)
         off = np.abs(a[ok] - b[ok]) > 1e-3 * np.abs(b[ok])
         assert off.mean() <= 0.01, (field, off.sum())  # единицы плиток из тысяч — float32
-    np.testing.assert_array_equal(gpu.edge_count_by_angle, cpu.edge_count_by_angle)
+    counts = np.abs(gpu.edge_count_by_angle.astype(int) - cpu.edge_count_by_angle.astype(int))
+    # точка на границе годности или корзины (float32 против float64, другая сборка OpenCV)
+    assert counts.max() <= 2 and (counts > 0).mean() <= 0.01
     lr_a, lr_b = gpu.log_ratio.astype(np.float64), cpu.log_ratio.astype(np.float64)
     assert np.array_equal(np.isnan(lr_a), np.isnan(lr_b))
     np.testing.assert_allclose(lr_a[~np.isnan(lr_a)], lr_b[~np.isnan(lr_b)], atol=0.02)

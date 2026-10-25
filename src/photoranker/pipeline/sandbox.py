@@ -13,7 +13,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
 
-from photoranker.pipeline.limits import limit_memory
+from photoranker.pipeline.limits import sandbox_init
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ class Sandbox:
     def _ensure(self) -> ProcessPoolExecutor:
         if self._pool is None:
             self._pool = ProcessPoolExecutor(
-                max_workers=1, initializer=limit_memory, initargs=(self.max_memory,)
+                max_workers=1, initializer=sandbox_init, initargs=(self.max_memory,)
             )
         return self._pool
 

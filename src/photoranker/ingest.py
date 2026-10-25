@@ -26,6 +26,7 @@ from pathlib import Path
 from photoranker.domain.photo import PhotoId, PhotoLocation, PhotoRecord, Shoot
 from photoranker.imaging.exif import HEADER_VERSION, read_header
 from photoranker.imaging.sniff import RAW_SUFFIXES
+from photoranker.pipeline.limits import watch_parent
 from photoranker.storage.catalog import Catalog
 
 SUPPORTED_SUFFIXES = (
@@ -162,7 +163,7 @@ def _read_raws(
     if not items:
         return
     count = max(1, min(workers, len(items)))
-    pool = ProcessPoolExecutor(max_workers=count)
+    pool = ProcessPoolExecutor(max_workers=count, initializer=watch_parent)
     remaining = iter(items)
     pending: deque[tuple[_Todo, Future[_Result]]] = deque()
     crashed: list[_Todo] = []

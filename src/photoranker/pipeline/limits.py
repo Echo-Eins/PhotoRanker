@@ -14,6 +14,9 @@ import importlib
 import mmap
 import os
 import re
+import sys
+import threading
+import time
 
 _UNITS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 
@@ -54,3 +57,39 @@ def limit_memory(max_bytes: int | None) -> None:
     wanted = address_space() + max_bytes
     soft = wanted if hard == resource.RLIM_INFINITY else min(wanted, hard)
     resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+
+
+def watch_parent() -> None:
+    """Рабочий процесс (анализ, импорт, проверка загрузок, миниатюры) завершается
+    вместе с главным: в Windows дочерние процессы не умирают с
+    родителем, а очередь пула держит у ребёнка и пишущий конец канала — конца канала он не
+    дождётся, и рабочие процессы убитого сервера жили бы вечно (так копились сироты после
+    аварийной остановки). Поток ждёт смерти родителя и завершает процесс."""
+    ppid = os.getppid()
+    if sys.platform == "win32":
+        import ctypes
+
+        synchronize, infinite = 0x00100000, 0xFFFFFFFF
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        handle = kernel32.OpenProcess(synchronize, False, ppid)
+        if not handle:
+            return
+
+        def wait() -> None:
+            kernel32.WaitForSingleObject(handle, infinite)
+            os._exit(1)
+
+    else:
+
+        def wait() -> None:
+            while os.getppid() == ppid:  # родитель умер — процесс усыновил init
+                time.sleep(1.0)
+            os._exit(1)
+
+    threading.Thread(target=wait, name="parent-watch", daemon=True).start()
+
+
+def sandbox_init(max_bytes: int | None) -> None:
+    """Инициализатор процесса проверки загрузок: предел памяти и смерть вместе с главным."""
+    limit_memory(max_bytes)
+    watch_parent()

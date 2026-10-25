@@ -360,19 +360,34 @@ export function seriesTail(photos, path) {
   return at > 0 ? members.slice(at).map((x) => x.id) : null;
 }
 
-/** Раскладка виртуальной сетки. Столбцы равные; короткие группы (не длиннее строки)
- *  укладываются в строку подряд — одиночные серии не съедают по целой строке; группа
- *  длиннее строки занимает целые строки, следующая начинается с новой. Над строкой, где
- *  начинается хотя бы одна группа, — полоса заголовков: у каждой группы свой, над её
- *  ячейками (heads: {group, col, count}). Строка ячеек: start — индекс первой в flat. */
+// Пропорции ячеек: панорама и «столбик» уже этого — с полями (иначе одна ячейка на строку)
+const ASPECT_MIN = 0.5;
+const ASPECT_MAX = 2.4;
+const STRETCH_MAX = 1.6; // полную строку растягиваем до ширины не больше чем во столько раз
+const SHRINK_MIN = 0.6; // и ужимаем, взяв в ряд ещё кадр, не ниже такой доли высоты
+
+/** Пропорция кадра для сетки (ширина / высота, канонический кадр); без размеров — квадрат. */
+export function cellAspect(p) {
+  const a = p.w > 0 && p.h > 0 ? p.w / p.h : 1;
+  return Math.min(ASPECT_MAX, Math.max(ASPECT_MIN, a));
+}
+
+/** Раскладка виртуальной сетки: ряды по пропорциям кадров (как в «Фото» и Lightroom CC) —
+ *  у портретного кадра узкая ячейка, у альбомного широкая, полей вокруг снимка нет. Высота
+ *  ряда — cell; полный ряд растягивается до ширины (не больше STRETCH_MAX), последний ряд
+ *  группы — нет. Короткие группы (уместились в остаток ряда) укладываются подряд — одиночные
+ *  серии не съедают по целому ряду; группа длиннее ряда занимает свои ряды, следующая — с
+ *  нового. Над рядом, где начинается хотя бы одна группа, — полоса заголовков: у каждой свой,
+ *  над её ячейками (heads: {group, x, w, col, count}). Ряд ячеек: start — индекс первой в flat,
+ *  xs и ws — левый край и ширина каждой. */
 export function gridLayout(groups, { width, cell, gap, header, showHeaders }) {
-  const columns = Math.max(1, Math.floor((width + gap) / (cell + gap)));
   const lines = [];
   const flat = [];
+  const natural = (items) => items.reduce((sum, p) => sum + cellAspect(p) * cell, 0) + gap * Math.max(0, items.length - 1);
   let cur = null;
-  const open = (packable) => { cur = { heads: [], items: [], start: flat.length, packable }; };
+  const open = (packable) => { cur = { heads: [], items: [], start: flat.length, packable, justify: false }; };
   const flush = () => {
-    if (cur) lines.push(cur);
+    if (cur && cur.items.length) lines.push(cur);
     cur = null;
   };
   const put = (g, items, head) => {
@@ -381,34 +396,74 @@ export function gridLayout(groups, { width, cell, gap, header, showHeaders }) {
     flat.push(...items);
   };
   for (const g of groups) {
-    const n = g.photos.length;
-    if (n <= columns) {
-      if (!cur || !cur.packable || columns - cur.items.length < n) {
+    const w = natural(g.photos);
+    if (w <= width) {
+      const room = cur && cur.packable ? width - natural(cur.items) - gap : -1;
+      if (room < w) {
         flush();
         open(true);
       }
       put(g, g.photos, true);
-    } else {
-      flush();
-      for (let i = 0; i < n; i += columns) {
-        open(false);
-        put(g, g.photos.slice(i, i + columns), i === 0);
-        flush();
-      }
+      continue;
     }
+    flush();
+    let first = true;
+    let row = [];
+    const emit = (items, justify) => {
+      open(false);
+      cur.justify = justify;
+      put(g, items, first);
+      first = false;
+      flush();
+    };
+    // перенос ряда — как ближе к высоте cell: растянуть ряд без следующего кадра или ужать
+    // вместе с ним (на телефоне один портретный кадр иначе растягивался на весь экран)
+    const heightOf = (items) => (width - gap * (items.length - 1)) / items.reduce((sum, p) => sum + cellAspect(p), 0);
+    const far = (h) => Math.abs(Math.log(h / cell));
+    for (const p of g.photos) {
+      if (row.length && natural([...row, p]) > width) {
+        const stretched = Math.min(heightOf(row), cell * STRETCH_MAX);
+        const shrunk = heightOf([...row, p]);
+        if (shrunk >= cell * SHRINK_MIN && far(shrunk) < far(stretched)) {
+          emit([...row, p], true);
+          row = [];
+          continue;
+        }
+        emit(row, true);
+        row = [];
+      }
+      row.push(p);
+    }
+    if (row.length) emit(row, natural(row) > width); // одна панорама шире ряда — ужать
   }
   flush();
   const rows = [];
   let y = gap;
   for (const l of lines) {
+    const aspects = l.items.map(cellAspect);
+    const sum = aspects.reduce((a, b) => a + b, 0);
+    const free = width - gap * (l.items.length - 1);
+    let h = cell;
+    if (l.justify) h = Math.min(cell * STRETCH_MAX, free / sum); // и растянутый, и ужатый
+    else if (sum * cell > free) h = free / sum; // не шире окна
+    const ws = aspects.map((a) => a * h);
+    const xs = [];
+    let x = 0;
+    for (const w of ws) {
+      xs.push(x);
+      x += w + gap;
+    }
     if (showHeaders && l.heads.length) {
-      rows.push({ kind: 'header', y, h: header, heads: l.heads });
+      rows.push({
+        kind: 'header', y, h: header,
+        heads: l.heads.map((hd) => ({ ...hd, x: xs[hd.col], w: xs[hd.col + hd.count - 1] + ws[hd.col + hd.count - 1] - xs[hd.col] })),
+      });
       y += header;
     }
-    rows.push({ kind: 'cells', y, h: cell, start: l.start, items: l.items });
-    y += cell + gap;
+    rows.push({ kind: 'cells', y, h, start: l.start, items: l.items, xs, ws });
+    y += h + gap;
   }
-  return { rows, flat, columns, height: y };
+  return { rows, flat, height: y };
 }
 
 /** Строки, которые видны в окне [top, top+height) с запасом overscan пикселей. */
@@ -425,11 +480,20 @@ export function moveFocus(layout, index, key) {
   const i = Math.min(Math.max(index, 0), n - 1);
   const cellRows = layout.rows.filter((r) => r.kind === 'cells');
   const rowOf = cellRows.findIndex((r) => i >= r.start && i < r.start + r.items.length);
-  const col = i - cellRows[rowOf].start;
+  const here = cellRows[rowOf];
+  const col = i - here.start;
+  const center = here.xs ? here.xs[col] + here.ws[col] / 2 : col;
   const pageRows = 4;
+  // вниз и вверх — к ячейке соседнего ряда, ближайшей по середине: ряды разной ширины
   const toRow = (k) => {
     const r = cellRows[Math.min(Math.max(k, 0), cellRows.length - 1)];
-    return r.start + Math.min(col, r.items.length - 1);
+    if (!r.xs) return r.start + Math.min(col, r.items.length - 1);
+    let best = 0;
+    r.xs.forEach((x, j) => {
+      const d = Math.abs(x + r.ws[j] / 2 - center);
+      if (d < Math.abs(r.xs[best] + r.ws[best] / 2 - center)) best = j;
+    });
+    return r.start + best;
   };
   switch (key) {
     case 'ArrowRight': return Math.min(i + 1, n - 1);

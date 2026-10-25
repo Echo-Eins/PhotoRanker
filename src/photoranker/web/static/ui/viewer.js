@@ -317,20 +317,57 @@ function label(x, y, text, cls = '', place = 'above') {
   return el('text', { x, y, dx, dy, class: `ov-label ${cls}` }, text);
 }
 
+/** Подписи слоёв без наложений: каждая — над своей областью, если там занято — под ней, в
+ *  пределах кадра; места нет — подписи нет (область и подсказка остаются). Размер — в
+ *  единицах кадра при нынешнем масштабе (шрифт сцены — 12 px экрана). */
+class LabelPlacer {
+  constructor(svg) {
+    this.svg = svg;
+    this.font = parseFloat(svg.style.fontSize) || 12;
+    const vb = svg.viewBox?.baseVal;
+    this.W = vb?.width || Infinity;
+    this.H = vb?.height || Infinity;
+    this.boxes = [];
+  }
+
+  /** top, bottom — верх и низ области по y; x — её левый край. */
+  place(x, top, bottom, text, cls, title) {
+    const f = this.font;
+    const w = text.length * f * 0.58 + f * 0.3;
+    const h = f * 1.25;
+    const clampX = Math.min(Math.max(x, 0), Math.max(0, this.W - w));
+    for (const y of [top - h - f * 0.15, bottom + f * 0.15]) {
+      const box = { x: clampX, y: Math.min(Math.max(y, 0), Math.max(0, this.H - h)), w, h };
+      if (this.boxes.some((b) => box.x < b.x + b.w && b.x < box.x + box.w && box.y < b.y + b.h && b.y < box.y + box.h)) continue;
+      this.boxes.push(box);
+      const node = el('text', { x: box.x, y: box.y + f, class: `ov-label ${cls}` }, text);
+      if (title) node.append(el('title', {}, title));
+      this.svg.append(node);
+      return true;
+    }
+    return false;
+  }
+}
+
+function regionBounds(region) {
+  if (region.type === 'disk') return [region.x - region.r, region.y - region.r, region.y + region.r];
+  const [x0, y0, , y1] = region.box;
+  return [x0, y0, y1];
+}
+
 function regionShape(region, cls) {
   if (region.type === 'disk') return el('circle', { cx: region.x, cy: region.y, r: region.r, class: cls });
   const [x0, y0, x1, y1] = region.box;
   return el('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, class: cls });
 }
 
-function regionTop(region) {
-  if (region.type === 'disk') return [region.x - region.r, region.y - region.r];
-  return [region.box[0], region.box[1]];
-}
-
-export function drawLayers(svg, details, layers) {
+/** Слои над кадром; grade — резкость главной цели от лучшего в серии (подпись главной цели). */
+export function drawLayers(svg, details, layers, grade = null) {
   svg.replaceChildren();
+  svg.dataset.labelFont = svg.style.fontSize;
   if (!details) return;
+  const labels = new LabelPlacer(svg);
+  const pending = []; // подписи — после фигур, главная цель первой
   if (layers.heat && details.heatmap) {
     const [x0, y0, x1, y1] = details.heatmap.extent;
     svg.append(el('image', {
@@ -371,25 +408,38 @@ export function drawLayers(svg, details, layers) {
         svg.append(el('circle', { cx: e.x, cy: e.y, r: e.r, class: `ov-eye ${state}` }));
       }
       const text = { open: 'глаза открыты', half: 'глаза полузакрыты?', closed: 'глаза закрыты?', wink: 'подмигивает', unknown: 'глаза: не оценить' }[f.state];
-      svg.append(label(x0, y1, text, f.state, 'below'));
+      pending.push({ prio: f.state === 'open' ? 3 : 1, at: [x0, y1, y1 + 1], text, cls: f.state });
     }
   }
   if (layers.targets) {
     const main = details.main ? JSON.stringify(details.main.region) : null;
     for (const t of details.targets) {
-      if (t.region.type === 'mask') {
-        const [x0, y0, x1, y1] = t.region.box;
-        svg.append(el('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, class: 'ov-target body' }));
-      } else {
-        const isMain = main === JSON.stringify(t.region);
-        svg.append(regionShape(t.region, `ov-target ${isMain ? 'main' : ''}`));
-      }
-      const [lx, ly] = t.region.type === 'mask' ? [t.region.box[0], t.region.box[1]] : regionTop(t.region);
-      if (t.level !== 'eye' || JSON.stringify(t.region) === main) {
-        svg.append(label(lx, ly, `${levelName(t.level)} σ ${formatNumber(t.sigma)}`, 'target'));
-      }
+      const isMain = main === JSON.stringify(t.region);
+      const sigma = `${levelName(t.level)}: σ ${formatNumber(t.sigma)} px — ширина края, меньше — резче`;
+      const shape = t.region.type === 'mask'
+        ? el('rect', { x: t.region.box[0], y: t.region.box[1], width: t.region.box[2] - t.region.box[0], height: t.region.box[3] - t.region.box[1], class: 'ov-target body' })
+        : regionShape(t.region, `ov-target ${isMain ? 'main' : ''}`);
+      shape.append(el('title', {}, sigma));
+      svg.append(shape);
+      if (t.level === 'eye' && !isMain) continue; // глаза мелкие: подпись — только у главного
+      const word = levelName(t.level);
+      const sharp = isMain && grade ? sharpnessShort(grade) : '';
+      const at = t.region.type === 'mask' ? [t.region.box[0], t.region.box[1], t.region.box[3]] : regionBounds(t.region);
+      pending.push({ prio: isMain ? 0 : 2, at, text: sharp ? `${word} · ${sharp}` : word, cls: isMain ? 'target main' : 'target', title: sigma });
     }
   }
+  pending.sort((a, b) => a.prio - b.prio);
+  for (const it of pending) labels.place(it.at[0], it.at[1], it.at[2], it.text, it.cls, it.title);
+}
+
+/** Подписи слоёв — по масштабу на момент рисования: при заметной смене масштаба (полтора раза)
+ *  они раскладываются заново, иначе мелкий план сводит их друг на друга. */
+function relabelOnZoom(stage, redraw) {
+  return stage.onViewChange(() => {
+    const was = parseFloat(stage.svg.dataset.labelFont);
+    const now = parseFloat(stage.svg.style.fontSize);
+    if (was > 0 && now > 0 && Math.abs(Math.log(now / was)) > Math.log(1.5)) redraw();
+  });
 }
 
 // ---- панель сведений ----
@@ -430,13 +480,18 @@ export function exposureHtml(ex, mainSubject) {
 }
 
 /** Раздел «Оценка в серии»: место, брак или лучший, находки и почему — вклады признаков. */
-export function verdictHtml(v, disagree = '') {
+export function verdictHtml(v, disagree = '', equals = 0) {
   if (!v.analyzed) return '<section><h3>Оценка в серии</h3><div class="muted">кадр не проанализирован — оценки нет</div></section>';
-  const place = v.of > 1 ? `место ${v.rank} из ${v.of}` : 'одиночный кадр';
+  // среди равноценных место ничего не говорит: различия только при 100 %
+  const place = v.disputed && equals >= 2 && (v.best || v.outcome === 'equal') ? `один из ${equals} равноценных`
+    : v.of > 1 ? `место ${v.rank} из ${v.of}` : 'одиночный кадр';
+  // те же правила, что у значков сетки: зелёный — бесспорный лучший и выбор модели
   const status = v.leastBad ? '<span class="verdict least">лучший из брака</span>'
     : v.rejected ? '<span class="verdict bad">брак</span>'
-      : v.best ? `<span class="verdict best">${v.of > 1 ? 'лучший в серии' : 'оставить'}</span>`
-        : v.outcome ? `<span class="verdict${v.outcome === 'equal' ? ' best' : ''}">${OUTCOME_TEXT[v.outcome] ?? ''}</span>` : '';
+      : v.best && v.of > 1 && v.note ? '<span class="verdict best">выбор модели</span>'
+        : v.best && v.of > 1 && v.disputed ? '<span class="verdict maybe">лучший?</span>'
+          : v.best ? `<span class="verdict best">${v.of > 1 ? 'лучший в серии' : 'оставить'}</span>`
+            : v.outcome ? `<span class="verdict${v.outcome === 'equal' ? ' equal' : ''}">${OUTCOME_TEXT[v.outcome] ?? ''}</span>` : '';
   const findings = v.findings.length
     ? `<ul class="findings">${v.findings.map((f) => `<li><b>${findingText(f.code)}</b>
         <span class="sev" title="тяжесть ${formatNumber(f.severity)}"><i style="width:${Math.round(f.severity * 100)}%"></i></span>
@@ -479,7 +534,11 @@ function panelHtml(p, d, st, feedback = null) {
     parts.push('<section class="muted">загрузка сведений…</section>');
     return parts.join('');
   }
-  if (d.verdict) parts.push(verdictHtml(d.verdict, disagreeHtml(p, st, feedback)));
+  if (d.verdict) {
+    const equals = st.photos.filter((q) => q.series === p.series && q.verdict?.analyzed && !q.verdict.rejected
+      && (q.verdict.outcome === 'equal' || (q.verdict.best && q.verdict.disputed))).length;
+    parts.push(verdictHtml(d.verdict, disagreeHtml(p, st, feedback), equals));
+  }
   // исправление — сразу за находками: что не так и чем помочь (restore-ui.js)
   parts.push('<section class="restore-tool" data-restore></section>');
   const advancedAt = parts.length;
@@ -621,6 +680,7 @@ export class LoupeView {
     });
     this.buildToolbar();
     this.unsubscribe = st.subscribe(() => this.refresh());
+    this.unrelabel = relabelOnZoom(this.stage, () => this.drawLayers());
     this.feedback = null; // несогласия с оценкой; null — ещё не загружены
     this.loadFeedback();
     this.show(path);
@@ -659,6 +719,7 @@ export class LoupeView {
     this.destroyed = true;
     this.token++;
     this.unsubscribe();
+    this.unrelabel();
     window.removeEventListener('keyup', this.keyup);
     this.restore.destroy();
     this.removeResizer();
@@ -780,7 +841,7 @@ export class LoupeView {
 
   drawLayers() {
     const layers = prefs.get('layers');
-    drawLayers(this.stage.svg, this.details, layers);
+    drawLayers(this.stage.svg, this.details, layers, this.st.grade(this.path));
     this.legend.hidden = !(layers.heat && this.details?.heatmap);
   }
 
@@ -942,6 +1003,7 @@ export class CompareView {
     const p = this.st.byPath.get(path);
     const stage = new Stage(stageEl, { onUserView: (before, after) => this.sync(i, before, after) });
     stage.setPhoto(p);
+    relabelOnZoom(stage, () => drawLayers(stage.svg, entry.details, prefs.get('layers'), this.st.grade(entry.path)));
     pane.addEventListener('pointerdown', () => this.activate(i));
     const entry = { path, pane, head, stage, why, details: null };
     pane.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) go(routes.photo(this.st.id, entry.path)); });
@@ -1079,7 +1141,7 @@ export class CompareView {
         <button type="button" class="icon-btn" data-action="pick" aria-label="Оставить кадр" aria-pressed="${p.flag === 'pick'}">${icon('check')}</button>
         <button type="button" class="icon-btn" data-action="reject" aria-label="Отклонить кадр" aria-pressed="${p.flag === 'reject'}">${icon('close')}</button>
         <button type="button" class="icon-btn pin-button" data-action="pin" aria-label="${k === this.pinned ? 'Открепить опорный кадр' : 'Закрепить опорный кадр'}" aria-pressed="${k === this.pinned}" title="${k === this.pinned ? 'Опорный кадр' : 'Закрепить для сравнения'}">${icon('pin')}</button>`;
-      drawLayers(entry.stage.svg, entry.details, layers);
+      drawLayers(entry.stage.svg, entry.details, layers, grade);
       entry.pane.classList.toggle('active', k === this.active);
       entry.pane.classList.toggle('pinned', k === this.pinned);
     }

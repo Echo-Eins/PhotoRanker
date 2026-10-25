@@ -59,8 +59,14 @@ export async function renderServer(view, scope = new ViewLifetime()) {
   // ---- состояние ----
   async function refreshStatus() {
     try {
-      const st = await api.status();
+      const [st, restore] = await Promise.all([
+        api.status(),
+        fetch('/api/v1/restore').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
       if (destroyed) return;
+      const modes = (restore?.modes ?? []).filter((m) => m.available).map((m) => escapeHtml(m.title));
+      const restoreText = modes.length ? modes.join(', ')
+        : 'модели не установлены — на компьютере с сервером: <code>photoranker fetch-models --from КАТАЛОГ</code>';
       const box = page.querySelector('#srv-status .body');
       const gpu = st.gpu.length
         ? st.gpu.map((g) => `${escapeHtml(g.name)}: ${bytes(g.memory_used_mb == null ? null : g.memory_used_mb * 2 ** 20)} из ${bytes(g.memory_total_mb == null ? null : g.memory_total_mb * 2 ** 20)}, загрузка ${g.utilization == null ? '—' : `${g.utilization} %`}`).join('<br>')
@@ -74,6 +80,7 @@ export async function renderServer(view, scope = new ViewLifetime()) {
           <dt>Сеть</dt><dd>${info.network.enabled ? `включена, порт ${info.network.port}` : 'выключена (только этот компьютер)'}</dd>
           <dt>Задания</dt><dd>${st.jobs.running.length ? st.jobs.running.map((j) => escapeHtml(j.title)).join(', ') : 'ничего не идёт'}${st.jobs.queued ? ` · в очереди ${st.jobs.queued}` : ''}</dd>
           <dt>Модели</dt><dd>${st.models.available ? 'установлены' : 'не установлены'}${st.models.warnings.length ? `<br><span class="warn">${st.models.warnings.map(escapeHtml).join('<br>')}</span>` : ''}</dd>
+          <dt>Восстановление деталей</dt><dd>${restoreText}</dd>
           <dt>Видеокарта</dt><dd>${gpu}</dd>
           <dt>Диск</dt><dd class="${low ? 'warn' : ''}">свободно ${bytes(free)} из ${bytes(st.disk.total_bytes)}${st.disk.path ? ` · ${escapeHtml(st.disk.path)}` : ''}</dd>
           <dt>Каталог</dt><dd>${bytes(st.sizes.catalog_bytes)}</dd>

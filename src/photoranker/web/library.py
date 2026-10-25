@@ -336,6 +336,11 @@ def verdict_summary(p: Placed | None) -> dict[str, Any] | None:
         "outcome": None if v.outcome is None else v.outcome.value,
         "sharpness": None if v.sharpness is None else round(v.sharpness, 3),
         "disputed": p.disputed,
+        # насколько кадр на экране мягче лучшего в серии, в долях порога видимости (0 —
+        # разницы на экране нет: она только при 100 %) — точка резкости в сетке
+        "visible": round(
+            next((c.value for c in v.contributions if c.feature == "focus.visible"), 0.0), 2
+        ),
         "note": v.note,  # выбор модели среди равноценных: её причина
         "findings": [[f.code.value, round(f.severity, 2)] for f in v.findings],
     }

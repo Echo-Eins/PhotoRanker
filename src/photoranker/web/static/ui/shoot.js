@@ -366,7 +366,10 @@ export function photoTitle(p, grade) {
   const v = adviceOn() ? p.verdict : null;
   if (v && v.analyzed) {
     const place = v.of > 1 ? `место ${v.rank} из ${v.of} в серии` : 'одиночный кадр';
-    parts.push(v.rejected ? `${place} · брак${v.leastBad ? ', лучший из брака' : ''}` : v.best && v.of > 1 ? 'лучший в серии' : place);
+    const equal = v.disputed && (v.best || v.outcome === 'equal');
+    parts.push(v.rejected ? `${place} · брак${v.leastBad ? ', лучший из брака' : ''}`
+      : equal ? (v.note && v.best ? `из равноценных выбрала модель: ${v.note}` : 'равноценен лучшему: различия только при 100 %')
+        : v.best && v.of > 1 ? 'лучший в серии' : place);
     if (v.findings.length) parts.push(v.findings.map(([code]) => findingText(code)).join(', '));
   }
   if (p.main && adviceOn()) {
@@ -379,6 +382,8 @@ export function photoTitle(p, grade) {
   if (p.faces && !v) parts.push(`лиц ${p.faces}${p.closed ? `, глаза закрыты у ${p.closed}` : ''}`);
   return parts.join(' · ');
 }
+
+const VISIBLE_SEVERITY = 0.5; // RankingParams.visible_severity: с неё мягкость видна на экране
 
 const FINDING_MARKS = [
   ['eyes.', 'eyes'],
@@ -393,7 +398,9 @@ export function badgesHtml(p, grade) {
   const v = p.verdict;
   if (v) {
     for (const [prefix, kind] of FINDING_MARKS) {
-      const found = v.findings.filter(([code]) => code.startsWith(prefix));
+      // резкость, мягкая только при 100 % (тяжесть ниже VISIBLE), — в подсказке, не значком
+      const found = v.findings.filter(([code, sev]) => code.startsWith(prefix)
+        && !((prefix === 'focus.' || prefix === 'blur.') && sev < VISIBLE_SEVERITY));
       if (!found.length) continue;
       const text = found.map(([code]) => findingText(code)).join(', ');
       bits.push(kind === 'eyes'
@@ -403,15 +410,21 @@ export function badgesHtml(p, grade) {
     const defects = v.findings.map(([c]) => findingText(c)).join(', ');
     if (v.leastBad) bits.push(`<span class="verdict least advice" title="в серии брак у всех кадров, у этого — наименьший: ${defects}">лучший из брака</span>`);
     else if (v.rejected) bits.push(`<span class="verdict bad advice" title="брак: ${defects}">брак</span>`);
+    // зелёный — только бесспорный лучший и выбор модели; в спорной серии лучший — контуром,
+    // равноценные — тихой меткой: их бывает больше половины серии, и сплошной зелёный терял смысл
     else if (v.best && v.of > 1 && v.note) bits.push(`<span class="verdict best advice" title="${escapeHtml(`из равноценных выбрала модель: ${v.note}`)}">выбор модели</span>`);
-    else if (v.best && v.of > 1) bits.push(`<span class="verdict best advice" title="лучший в серии из ${v.of}${v.disputed ? '; у него есть равноценные — выбор за вами' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
-    else if (v.outcome === 'equal') bits.push('<span class="verdict best advice" title="равноценен лучшему: различия только при 100 %">равноценен</span>');
+    else if (v.best && v.of > 1 && v.disputed) bits.push(`<span class="verdict maybe advice" title="лучший в серии из ${v.of}, но у него есть равноценные — различия только при 100 %, выбор за вами">лучший?</span>`);
+    else if (v.best && v.of > 1) bits.push(`<span class="verdict best advice" title="лучший в серии из ${v.of}">лучший</span>`);
+    else if (v.outcome === 'equal') bits.push('<span class="verdict equal advice" title="равноценен лучшему: различия только при 100 %">≈</span>');
   } else if (p.closed > 0) {
     bits.push(`<span class="eyes-closed advice" title="глаза закрыты (предварительно)">${EYE_SVG}${p.closed > 1 ? p.closed : ''}</span>`);
   }
   if (p.analysis === 'none' || p.analysis === 'partial') bits.push('<span class="no-analysis" title="не проанализирован">…</span>');
   if (p.analysis === 'error') bits.push('<span class="warn" title="ошибка анализа">⚠</span>');
-  if (grade) bits.push(`<span class="dot ${grade.grade} advice" title="${levelName(p.main.level)}: ${sharpnessText(grade)}"></span>`);
+  // точка — только мягкость, видимая на экране (по ней и оценка); разница при 100 % — в подсказке
+  if (v?.analyzed) {
+    if (v.visible > 0) bits.push(`<span class="dot soft advice" title="мягче лучшего на экране${grade ? `; ${sharpnessText(grade)}` : ''}"></span>`);
+  } else if (grade) bits.push(`<span class="dot ${grade.grade} advice" title="${levelName(p.main.level)}: ${sharpnessText(grade)}"></span>`);
   else if (p.main) bits.push('<span class="dot none advice" title="не с чем сравнить в серии"></span>');
   return bits.join('');
 }
@@ -698,7 +711,6 @@ export class ShootView {
     const width = this.scroll.clientWidth - 48;
     if (width <= 0) return;
     this.layout = gridLayout(groups, { width, cell: prefs.get('cell'), gap: GAP, header: HEADER, showHeaders: this.st.arranged().kind !== 'none' });
-    this.cellW = (width - (this.layout.columns - 1) * GAP) / this.layout.columns;
     // ячейки переиспользуются (миниатюры не мигают); заголовки серий — заново: числа меняются
     for (const [key, el] of this.cells) {
       if (key.startsWith('h:')) {
@@ -726,7 +738,7 @@ export class ShootView {
     if (!this.layout) return;
     const rows = visibleRows(this.layout, this.scroll.scrollTop, this.scroll.clientHeight);
     const keep = new Set();
-    const thumb = prefs.get('cell') * (window.devicePixelRatio || 1) > 480 ? 1280 : 320;
+    const dpr = window.devicePixelRatio || 1;
     for (const row of rows) {
       if (row.kind === 'header') {
         for (const head of row.heads) {
@@ -738,6 +750,7 @@ export class ShootView {
       }
       row.items.forEach((p, i) => {
         const key = `c:${p.path}`;
+        const thumb = Math.max(row.h, row.ws[i]) * dpr > 480 ? 1280 : 320;
         keep.add(key);
         let el = this.cells.get(key);
         if (!el) {
@@ -752,7 +765,7 @@ export class ShootView {
         const img = el.querySelector('img');
         const src = api.previewUrl(p.id, thumb);
         if (img.getAttribute('src') !== src) img.src = src;
-        el.style.cssText = `left:${i * (this.cellW + GAP)}px;top:${row.y}px;width:${this.cellW}px;height:${row.h}px`;
+        el.style.cssText = `left:${row.xs[i]}px;top:${row.y}px;width:${row.ws[i]}px;height:${row.h}px`;
         this.paintCell(el, p);
       });
     }
@@ -779,8 +792,7 @@ export class ShootView {
     const g = head.group;
     const el = document.createElement('div');
     el.className = 'group-head';
-    const step = this.cellW + GAP;
-    el.style.cssText = `top:${row.y}px;height:${row.h}px;left:${head.col * step}px;width:${head.count * step - GAP}px`;
+    el.style.cssText = `top:${row.y}px;height:${row.h}px;left:${head.x}px;width:${head.w}px`;
     const times = g.photos.map((p) => p.time).filter(Boolean).sort();
     const span = times.length ? (times[0] === times.at(-1) ? formatTime(times[0]) : `${formatTime(times[0])}–${formatTime(times.at(-1))}`) : '';
     const shown = g.photos.length;
@@ -800,6 +812,16 @@ export class ShootView {
       mark.title = g.info.joinDoubt
         ? `Граница сомнительна: ${why || 'решение близко к порогу'}. Возможно, это одна серия с предыдущей — M или «объединить»`
         : 'В серии есть кадр, мало похожий на остальные: возможно, серий две — S на первом кадре второй';
+      el.append(mark);
+    }
+    const equal = g.photos.filter((p) => p.verdict?.analyzed && !p.verdict.rejected && (p.verdict.outcome === 'equal' || (p.verdict.best && p.verdict.disputed)));
+    if (equal.length >= 2) {
+      const chosen = equal.find((p) => p.verdict.best && p.verdict.note);
+      const mark = Object.assign(document.createElement('span'), {
+        className: 'series-equal advice',
+        textContent: chosen ? `из ${equal.length} равноценных выбрала модель` : `равноценны ${equal.length} из ${g.photos.length}`,
+      });
+      mark.title = chosen ? `модель: ${chosen.verdict.note}` : 'различия между ними только при 100 % — выбор за вами («сравнить» или N)';
       el.append(mark);
     }
     if (shown >= 2) {

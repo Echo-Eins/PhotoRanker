@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  History, arrange, assessmentNote, boundaryText, disagreementOptions, feedbackText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
+  History, arrange, assessmentNote, boundaryText, cellAspect, disagreementOptions, feedbackText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
   featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
   nextSeriesTarget, rangeSelect, seriesAcceptPlan, seriesTail, shiftText, sharpnessPercent, sharpnessShort, sharpnessText, sortPhotos, syncView,
   visibleRows, zoomAround,
@@ -73,7 +73,6 @@ test('раскладка сетки, видимые строки, движени
   const ps = [...'abcde'].map((c, i) => photo(c, i)).concat([...'xy'].map((c, i) => photo(c, 100 + i)));
   const { groups } = arrange(ps, { gap: 5, sort: 'time', filter: { flag: 'all' } });
   const L = gridLayout(groups, { width: 340, cell: 100, gap: 10, header: 30, showHeaders: true });
-  assert.equal(L.columns, 3);
   assert.deepEqual(L.rows.map((r) => r.kind), ['header', 'cells', 'cells', 'header', 'cells']);
   assert.deepEqual(L.rows.filter((r) => r.kind === 'cells').map((r) => r.items.map((p) => p.path).join('')), ['abc', 'de', 'xy']);
   assert.equal(L.flat.map((p) => p.path).join(''), 'abcdexy');
@@ -94,7 +93,6 @@ test('раскладка: короткие серии в строку подря
   const g = (key, paths) => ({ key, title: null, photos: [...paths].map((c, i) => photo(c, i)), total: paths.length });
   const groups = [g('s0', 'a'), g('s1', 'b'), g('s2', 'cd'), g('s3', 'e'), g('s4', 'fghij'), g('s5', 'k')];
   const L = gridLayout(groups, { width: 340, cell: 100, gap: 10, header: 30, showHeaders: true });
-  assert.equal(L.columns, 3);
   const cells = L.rows.filter((r) => r.kind === 'cells').map((r) => r.items.map((p) => p.path).join(''));
   // a и b — в одну строку; cd не влезает в остаток (1) — новая строка, e — за ней;
   // fghij длиннее строки: целые строки, k — с новой строки, хотя после ij есть место
@@ -102,13 +100,39 @@ test('раскладка: короткие серии в строку подря
   const heads = L.rows.filter((r) => r.kind === 'header').map((r) => r.heads.map((h) => `${h.group.key}@${h.col}×${h.count}`).join(' '));
   assert.deepEqual(heads, ['s0@0×1 s1@1×1', 's2@0×2 s3@2×1', 's4@0×3', 's5@0×1']);
   assert.deepEqual(L.rows.map((r) => r.kind), ['header', 'cells', 'header', 'cells', 'header', 'cells', 'cells', 'header', 'cells']);
-  // стрелка вниз — тот же столбец следующей строки: b (столбец 1) → d
+  // стрелка вниз — ближайшая по середине ячейка следующего ряда: b → d
   assert.equal(L.flat[moveFocus(L, 1, 'ArrowDown')].path, 'd');
   assert.equal(L.flat[moveFocus(L, L.flat.findIndex((p) => p.path === 'h'), 'ArrowDown')].path, 'j');
-  assert.equal(L.height, 10 + 4 * 30 + 5 * 110);
+  // полный ряд fgh растянут до ширины (320 / 3), остальные — высоты cell
+  assert.ok(Math.abs(L.height - (10 + 4 * 30 + 4 * 110 + 320 / 3 + 10)) < 1e-9, L.height);
   // без заголовков (одна группа «все кадры») — только строки ячеек
   const plain = gridLayout([g('all', 'abcd')], { width: 340, cell: 100, gap: 10, header: 30, showHeaders: false });
   assert.deepEqual(plain.rows.map((r) => r.kind), ['cells', 'cells']);
+});
+
+test('ряды по пропорциям: узкие портретные ячейки, полный ряд — во всю ширину, панорама — в пределах', () => {
+  const p = (path, w, h) => ({ ...photo(path, 0), w, h });
+  const g = (key, photos) => ({ key, title: null, photos, total: photos.length });
+  const portrait = [...'abcdef'].map((c) => p(c, 3000, 4000));
+  const L = gridLayout([g('s', portrait)], { width: 400, cell: 100, gap: 10, header: 30, showHeaders: false });
+  const rows = L.rows.filter((r) => r.kind === 'cells');
+  // 75 px на портретный кадр: 4 входят (330), с пятым — 415: ужать ряд до 96 px ближе к 100,
+  // чем растянуть четыре до 123 — в ряду пять
+  assert.deepEqual(rows.map((r) => r.items.length), [5, 1]);
+  const [full, tail] = rows;
+  assert.ok(Math.abs(full.xs.at(-1) + full.ws.at(-1) - 400) < 1e-9);
+  assert.ok(Math.abs(full.ws[0] / full.h - 0.75) < 1e-9 && Math.abs(full.h - 96) < 1e-9);
+  assert.equal(tail.h, 100); // последний ряд группы не растягивается
+  assert.deepEqual(tail.ws, [75]);
+  // телефон: два портретных кадра в ряд, а не один на весь экран
+  const phone = gridLayout([g('s', portrait.slice(0, 2))], { width: 342, cell: 258, gap: 14, header: 30, showHeaders: false });
+  assert.deepEqual(phone.rows.map((r) => r.items.length), [2]);
+  // панорама 6:1 — как 2,4:1; шире окна — ужата до ширины
+  const pano = gridLayout([g('p', [p('x', 6000, 1000)])], { width: 200, cell: 100, gap: 10, header: 30, showHeaders: false });
+  const [r] = pano.rows;
+  assert.ok(Math.abs(r.ws[0] - 200) < 1e-9 && Math.abs(r.h - 200 / 2.4) < 1e-9);
+  // кадр без размеров — квадрат
+  assert.equal(cellAspect({}), 1);
 });
 
 test('клавиши — по физической клавише, в любой раскладке', () => {

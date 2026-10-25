@@ -60,6 +60,8 @@ def test_stale_assessment_is_recomputed_when_the_shoot_is_opened(env: Env) -> No
     data = env.client.get(f"/api/v1/shoots/{shoot}/photos").json()
     assert data["assessment"] == "ok" and data["ranking"] is not None
     assert all(p["verdict"] is not None for p in data["photos"])
+    # видна ли мягкость на экране (focus.visible) — по ней точка резкости в сетке
+    assert all(p["verdict"]["visible"] >= 0 for p in data["photos"])
     # кадру снова нужен анализ: без него оценку не пересчитать — задание не ставится
     drop(env.services.db.catalog(), "ranking")
     drop(env.services.db.catalog(), "focus", one=True)

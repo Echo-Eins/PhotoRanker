@@ -460,3 +460,24 @@ body[data-motion=full] { --fast: 140ms; --move: 230ms; }
   .shoot-secondary .filter-label { display: none; }
   .selection-bar kbd { display: none; }
 }
+
+/* Телефон: навигация — нижней панелью вкладок (боковая отнимала 14 % ширины кадра), шапка и
+   экран — во всю ширину; задание в шапке — только ход: заголовок и «Остановить» — в списке
+   заданий по нажатию. */
+@media(max-width:600px) {
+  body, body.rail-expanded { --rail: 0px; --tabbar: 56px; grid-template-columns: minmax(0,1fr); grid-template-rows: var(--appbar) auto minmax(0,1fr) var(--tabbar); }
+  body.focus-mode { --tabbar: 0px; }
+  .appbar, .toolbar, .view { grid-column: 1; }
+  .rail { grid-column: 1; grid-row: 4; flex-direction: row; align-items: center; gap: 0; height: var(--tabbar); padding: 0 4px env(safe-area-inset-bottom, 0px); border-right: 0; border-top: 1px solid var(--hairline); }
+  .rail-brand, #rail-toggle, .rail-label { display: none; }
+  .rail-main, .rail-bottom { display: flex; flex: 1; justify-content: space-around; margin: 0; gap: 2px; }
+  .rail-link, .rail-main .rail-link, .rail-bottom .rail-link { width: auto; flex: 0 1 56px; height: 44px; justify-content: center; padding: 0; }
+  .rail-link[aria-current] { box-shadow: inset 0 -2px 0 var(--accent); }
+  .focus-mode .rail { display: none; }
+  .toasts { bottom: calc(var(--tabbar) + 12px); }
+  #jobs .job { min-width: 0; flex: 0 1 auto; max-width: 132px; padding-right: 2px; }
+  #jobs .job-title, #jobs .job-stop { display: none; }
+  #jobs .job-open { padding: 3px 8px; }
+  #jobs .job-line .progress { min-width: 26px; }
+  .crumbs { min-width: 0; }
+}

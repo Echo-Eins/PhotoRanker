@@ -213,11 +213,14 @@ export class RestoreTool {
     if (this.destroyed) return;
     const host = this.panel?.querySelector('[data-restore]');
     if (!host) return;
+    host.hidden = false;
     const st = this.status;
     if (!st) { host.innerHTML = '<h3>Исправить резкость</h3><div class="muted">загрузка…</div>'; return; }
     const modes = st.modes.filter((m) => m.available);
     if (!modes.length) {
-      host.innerHTML = '<h3>Восстановление деталей</h3><p class="muted">Модели восстановления пока не установлены.</p><details class="restore-setup"><summary>Как подключить</summary><p class="note">Установите подготовленные модели на компьютере с сервером: <code>photoranker fetch-models --from КАТАЛОГ</code>. Инструкция по подготовке — в документации проекта.</p></details>';
+      // без моделей раздел не занимает панель каждого кадра: как подключить — на странице «Сервер»
+      host.innerHTML = '';
+      host.hidden = true;
       return;
     }
     if (!modes.some((m) => m.key === this.mode)) this.mode = modes[0].key;

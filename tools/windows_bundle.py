@@ -315,7 +315,14 @@ def install_wheels(wheels: list[dict[str, Any]], python: str, target: Path) -> N
     with tempfile.TemporaryDirectory() as tmp:
         links = Path(tmp)
         for f in files:
-            (links / f.name).symlink_to(f)
+            # символьная ссылка в Windows требует прав; жёсткая — нет (в пределах тома), иначе копия
+            try:
+                (links / f.name).symlink_to(f)
+            except OSError:
+                try:
+                    os.link(f, links / f.name)
+                except OSError:
+                    shutil.copy2(f, links / f.name)
         command = [
             sys.executable, "-m", "pip", "install", "--quiet", "--no-deps", "--no-index",
             "--find-links", str(links), "--only-binary=:all:", "--platform", "win_amd64",
@@ -384,16 +391,30 @@ def compile_tree(root: Path) -> int:
 
 
 def copy_models(target: Path) -> list[dict[str, Any]]:
-    from photoranker.assets import ALL_ASSETS, verify
+    from photoranker.assets import ALL_ASSETS, OWN_BUILDS, own_builds, verify
     from photoranker.pipeline.models import default_models_dir
 
     source = default_models_dir()
     target.mkdir(parents=True, exist_ok=True)
     out = []
+    # своя сборка (docs/MODELS.md): её хэш принят в own-builds.json каталога моделей — запись
+    # едет вместе с файлом, иначе сервер установки сверил бы его с закреплённым и не принял
+    own = own_builds(source)
+    taken = {}
     for asset in ALL_ASSETS:
         verify(asset, source)  # закреплённый sha256 — та же проверка, что у fetch-models
         shutil.copy2(asset.path(source), target / asset.name)
-        out.append({"name": asset.name, "sha256": asset.sha256, "license": asset.license})
+        entry = own.get(asset.name)
+        if entry is not None:
+            taken[asset.name] = entry
+        out.append(
+            {
+                "name": asset.name,
+                "sha256": entry["sha256"] if entry else asset.sha256,
+                "license": asset.license,
+                **({"own_build": entry.get("torch", True)} if entry else {}),
+            }
+        )
         # распакованные части (face_landmarker/*.tflite, rtmpose-…/end2end.onnx): без них
         # модель считается отсутствующей (assets.missing)
         for member in asset.members:
@@ -402,6 +423,10 @@ def copy_models(target: Path) -> list[dict[str, Any]]:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
             out.append({"name": dst.relative_to(target).as_posix(), "part_of": asset.name})
+    if taken:
+        (target / OWN_BUILDS).write_text(
+            json.dumps(taken, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
     return out
 
 

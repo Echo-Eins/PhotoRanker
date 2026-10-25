@@ -7,6 +7,7 @@ RAW-образцы — raw.pixls.us (CC0) из Ф0 в ~/.cache/photoranker/datas
 
 import io
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -216,7 +217,11 @@ def test_raw_only_folder_becomes_frames(tmp_path: Path) -> None:
     shoot_dir.mkdir()
     for camera in ("Canon__Canon_EOS_R10", "Sony__ILCE-7M3"):
         src = next(RAW_DIR.glob(camera + "*"))
-        (shoot_dir / src.name).symlink_to(src)
+        # символьная ссылка в Windows требует прав; жёсткая — нет, но только в пределах тома
+        try:
+            os.link(src, shoot_dir / src.name)
+        except OSError:
+            shutil.copyfile(src, shoot_dir / src.name)
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, report = ingest_directory(catalog, shoot_dir, "s")
         assert report.added == 2 and report.failed == []

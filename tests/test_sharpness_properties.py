@@ -125,6 +125,9 @@ def test_motion_blur_adds_variance_along_motion(name: str, length: int, min_rati
         along = after.sigma_at(t) ** 2 - before.sigma_at(t) ** 2
         across = after.sigma_at(t + math.pi / 2) ** 2 - before.sigma_at(t + math.pi / 2) ** 2
         assert along >= min_ratio * max(across, 0.1), (angle, along, across)
+        # смаз гасит перепады вдоль движения: краёв там меньше, чем поперёк (пряди и ткань,
+        # уширяющие края одной ориентации, наоборот добавляют их — findings.motion_blur)
+        assert after.edge_balance is not None and after.edge_balance < 1.0, (angle, after)
 
 
 @pytest.mark.parametrize("name", REAL_PHOTOS)

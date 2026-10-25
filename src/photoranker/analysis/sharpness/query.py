@@ -52,26 +52,33 @@ def directional_blur(m: SharpnessMap, weights: F64) -> DirectionalBlur | None:
     квадратов для четырёх равноотстоящих ориентаций."""
     counts = m.edge_count_by_angle.astype(np.float64)
     sigmas = m.edge_sigma_by_angle.astype(np.float64)
-    y = []
+    y, c = [], []
     for k in range(ANGLE_BINS):
         w = weights * counts[..., k]
-        if float(np.where(np.isfinite(sigmas[..., k]), w, 0.0).sum()) < MIN_EDGES_FOR_DIRECTION:
+        n = float(np.where(np.isfinite(sigmas[..., k]), w, 0.0).sum())
+        if n < MIN_EDGES_FOR_DIRECTION:
             return None
         value = weighted_quantile(sigmas[..., k], w, DIRECTIONAL_TILE_STAT)
         if value is None:
             return None
         y.append(value * value)
+        c.append(n)
     beta0 = sum(y) / ANGLE_BINS
     beta1 = (y[0] - y[2]) / 2.0
     beta2 = (y[1] - y[3]) / 2.0
     amplitude = math.hypot(beta1, beta2)
+    angle = (0.5 * math.atan2(beta2, beta1)) % math.pi
+    # число краёв — той же моделью: c(θ) = γ₀ + γ₁·cos 2θ + γ₂·sin 2θ; вдоль смаза и поперёк
+    swing = (c[0] - c[2]) / 2.0 * math.cos(2 * angle) + (c[1] - c[3]) / 2.0 * math.sin(2 * angle)
+    mean = sum(c) / ANGLE_BINS
     # По четырём корзинам модель может дать β₀ − |β| < 0 (минимум ниже порога прибора);
     # меньше MIN_EDGE_SIGMA σ всё равно не измерить.
     floor = MIN_EDGE_SIGMA * MIN_EDGE_SIGMA
     return DirectionalBlur(
-        angle=(0.5 * math.atan2(beta2, beta1)) % math.pi,
+        angle=angle,
         sigma_along=math.sqrt(max(beta0 + amplitude, floor)),
         sigma_across=math.sqrt(max(beta0 - amplitude, floor)),
+        edge_balance=max(mean + swing, 0.0) / max(mean - swing, 1.0),
     )
 
 

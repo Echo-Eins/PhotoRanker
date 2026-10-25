@@ -63,10 +63,11 @@ def ts(
     support: float = 5000,
     subject: int | None = 0,
     *,
-    motion: tuple[float, float, float] | None = None,  # (σ вдоль, σ поперёк, угол рад)
+    # (σ вдоль, σ поперёк, угол рад[, баланс краёв])
+    motion: tuple[float, ...] | None = None,
 ) -> TargetSharpness:
     region = Disk(Point(700, 300), 10) if level is TargetLevel.EYE else Box(600, 200, 900, 500)
-    d = None if motion is None else DirectionalBlur(motion[2], motion[0], motion[1])
+    d = None if motion is None else DirectionalBlur(motion[2], motion[0], motion[1], *motion[3:])
     return TargetSharpness(FocusTarget(level, region, subject),
                            RegionSharpness(support, support, 1.0, sigma, d), 1.0, True)  # fmt: skip
 
@@ -256,6 +257,19 @@ def test_shake_panning_and_subject_motion() -> None:
     # ориентированная фактура у предела прибора: вдоль 0,64, поперёк 0,3 — не смаз
     texture = facts(report(ts(TargetLevel.FACE, 1.0), frame_motion=(0.64, 0.3, 1.0)), MAN)
     assert texture.frame_motion is None and codes(texture, best) == []
+
+
+def test_strands_are_not_motion() -> None:
+    """Пряди на профиле: края одной ориентации уширены, но таких краёв больше, чем поперечных
+    (DirectionalBlur.edge_balance > 1), — это не смаз (Dep1 181850–181853 уходили в брак);
+    у смаза их меньше. Отчёт прежней версии (баланса нет) судится как раньше."""
+    strands = facts(report(ts(TargetLevel.FACE, 1.1, motion=(1.7, 0.5, 2.2, 1.4))), MAN)
+    moving = facts(report(ts(TargetLevel.FACE, 2.5, motion=(3.0, 1.0, 0.3, 0.3))), MAN)
+    old = facts(report(ts(TargetLevel.FACE, 1.1, motion=(1.7, 0.5, 2.2))), MAN)
+    best = facts(SHARP, MAN)
+    assert strands.main_motion is None and codes(strands, best) == []
+    assert codes(moving, best) == [FindingCode.SUBJECT_MOTION]
+    assert old.main_motion is not None
 
 
 def test_shake_of_a_soft_frame_with_weak_direction() -> None:

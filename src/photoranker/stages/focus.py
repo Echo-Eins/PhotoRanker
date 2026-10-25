@@ -21,8 +21,8 @@ from photoranker.pipeline.stage import PhotoContext, PhotoStage
 class FocusStage(PhotoStage[FocusReport]):
     implementation: ClassVar[str] = "focus.targets"
     # 2: масштаб карты кадра в отчёте (frame_scale); 3, 4: глаз и голова животного по
-    # пробе головы (4 — голова только внутри маски тела)
-    version: ClassVar[int] = 4
+    # пробе головы (4 — голова только внутри маски тела); 5: баланс краёв в направленности
+    version: ClassVar[int] = 5
     provides: ClassVar[Role[Any]] = FOCUS
     requires: ClassVar[tuple[Role[Any], ...]] = (
         SUBJECTS, SHARPNESS_MAP, FACES, FACE_PROBES, ANIMALS,

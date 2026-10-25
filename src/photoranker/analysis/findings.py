@@ -115,6 +115,16 @@ class FindingParams:
     # предела прибора (0,3 px) — шум. Превью 500 px клумбы (колья, стебли): вдоль 0,64,
     # поперёк 0,3 — «шевелёнка» 2,1 без всякого смаза.
     motion_min_sigma: float = 1.0
+    # И краёв с нормалью вдоль смаза не больше, чем поперёк (DirectionalBlur.edge_balance):
+    # смаз гасит перепады вдоль движения, а пряди волос, ткань и штриховка уширяют края той же
+    # ориентации, добавляя их. Замер 2026-10-25 (весь каталог, отчёт фокуса пересчитан): пряди
+    # на профиле (Dep1 181850–181853, четыре ложных брака) — 1,24–1,58; подмешанный смаз
+    # человека — 0,13–0,52 (14 из 14), подмешанная шевелёнка — 28 из 28 кадров ниже 1. Ложный
+    # смаз лица на кадрах без смаза — 21 → 1, кадра — 16 → 2; CUHK, расфокус: лица 13 → 6,
+    # кадр 96 → 34. Из настоящего смаза CUHK выше 1 — 12 кадров из 63 и одно лицо из двух, и
+    # все они — проводка или смаз вокруг резкого объекта (машина, мотоцикл, человек у поезда,
+    # лицо жонглёра при смазанных булавах): по LABELING это приём, не дефект.
+    motion_max_edge_balance: float = 1.0
     # Животное без измеримой головы (птица, зверь спиной или мелкий): смаз мерится только
     # по телу, а шерсть, усы и блики дают направленные края: неподвижные лошадь (Open
     # Images, 1024 px) и кошка
@@ -353,13 +363,16 @@ def motion_blur(
     min_ratio: float | None = None,
 ) -> Motion | None:
     """Смаз, если края вдоль одного направления шире остальных хотя бы в min_ratio раз (по
-    умолчанию motion_ratio); только для крупных областей (motion_min_support краёв) и σ
-    вдоль не меньше min_sigma (по умолчанию motion_min_sigma)."""
+    умолчанию motion_ratio); только для крупных областей (motion_min_support краёв), при σ
+    вдоль не меньше min_sigma (по умолчанию motion_min_sigma) и если уширенных краёв не больше,
+    чем поперечных (motion_max_edge_balance)."""
     d = sh.directional
     if d is None or sh.edge_support < p.motion_min_support or d.sigma_across <= 0:
         return None
     if d.sigma_along < (p.motion_min_sigma if min_sigma is None else min_sigma):
         return None
+    if d.edge_balance is not None and d.edge_balance > p.motion_max_edge_balance:
+        return None  # уширены края, которых больше: пряди, ткань, а не смаз
     ratio = d.sigma_along / d.sigma_across
     return Motion(d.angle, ratio) if ratio >= (min_ratio or p.motion_ratio) else None
 

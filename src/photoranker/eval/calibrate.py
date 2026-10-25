@@ -77,6 +77,11 @@ class DevShoot:
     records: tuple[PhotoRecord, ...]  # по времени съёмки, как у стадий
     files: Mapping[PhotoId, str]
     artifacts: Mapping[tuple[str, PhotoId], object]
+    # Разметка из обычного отбора (eval.decisions.decision_labels): серии — те, что видел
+    # фотограф, по файлам; пары (лучше, хуже) — сверх пар по оценкам разметки: его
+    # несогласия «этот лучше» и звёзды внутри одного выбора.
+    series_of: Mapping[str, int] | None = None
+    extra_pairs: tuple[tuple[str, str], ...] = ()
 
     @property
     def name(self) -> str:
@@ -100,8 +105,13 @@ class DevShoot:
         by_file = self.labels.by_file()
         groups: dict[object, list[PhotoId]] = {}
         for rec in self.records:
-            label = by_file.get(self.files[rec.id])
-            key: object = ("label", label.series) if label is not None else ("alone", rec.id)
+            file = self.files[rec.id]
+            label = by_file.get(file)
+            key: object
+            if self.series_of is not None and file in self.series_of:
+                key = ("seen", self.series_of[file])
+            else:
+                key = ("label", label.series) if label is not None else ("alone", rec.id)
             groups.setdefault(key, []).append(rec.id)
         return SeriesSet(
             "labels", tuple(Series(i, tuple(g), 1.0) for i, g in enumerate(groups.values()))
@@ -565,17 +575,27 @@ def preference_pairs(bench: Bench, shoots: Sequence[DevShoot], p: RankingParams)
             facts = series_facts(frame_inputs(ctx, series.photos, records), p.findings)
             m = measure_series(facts, p)
             items = []
+            vectors: dict[str, Mapping[str, float]] = {}
             for pid, found, vec in zip(series.photos, m.found, m.vectors, strict=True):
+                if vec is None or found is None:
+                    continue
+                if any(x.code in REJECT_CODES and x.severity >= p.reject_severity for x in found):
+                    continue
+                vectors[shoot.files[pid]] = vec.values
                 label = by_file.get(shoot.files[pid])
-                if label is None or vec is None or found is None:
-                    continue
-                bad = any(x.code in REJECT_CODES and x.severity >= p.reject_severity for x in found)
-                if not bad:
+                if label is not None:
                     items.append((label.grade, vec.values))
-            for (ga, va), (gb, vb) in itertools.combinations(items, 2):
-                if ga == gb:
-                    continue
-                win, lose = (va, vb) if ga > gb else (vb, va)
+            pairs = [
+                (va, vb) if ga > gb else (vb, va)
+                for (ga, va), (gb, vb) in itertools.combinations(items, 2)
+                if ga != gb
+            ]
+            pairs += [
+                (vectors[a], vectors[b])
+                for a, b in shoot.extra_pairs
+                if a in vectors and b in vectors
+            ]
+            for win, lose in pairs:
                 rows.append({k: win.get(k, 0.0) - lose.get(k, 0.0) for k in {*win, *lose}})
     names = tuple(sorted({k for r in rows for k, v in r.items() if v != 0.0}))
     diffs = np.array([[r.get(k, 0.0) for k in names] for r in rows], np.float64)

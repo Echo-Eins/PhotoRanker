@@ -62,13 +62,14 @@ def test_old_catalog_gets_gps_on_reingest_without_rehashing(
     with Catalog(path) as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
     # как будто прочитано до Ф2: версия 0, в данных съёмки нет gps; схема 6 — без того, что
-    # добавили миграции после неё (10: artifacts.device, stage_costs)
+    # добавили миграции после неё (10: artifacts.device, stage_costs; 11: feedback)
     with sqlite3.connect(path) as conn:
         conn.execute(
             "UPDATE photos SET header_version = 0, capture = json_remove(capture, '$.gps')"
         )
         conn.execute("ALTER TABLE artifacts DROP COLUMN device")
         conn.execute("DROP TABLE stage_costs")
+        conn.execute("DROP TABLE feedback")
         conn.execute("PRAGMA user_version = 6")
     hashed: list[Path] = []
     real = ingest.content_id

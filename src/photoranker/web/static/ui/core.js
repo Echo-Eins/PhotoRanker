@@ -611,6 +611,30 @@ export function assessmentNote(state) {
   }[state] ?? '';
 }
 
+/** С чем в оценке кадра p фотограф может не согласиться (photos — кадры съёмки): «этот лучше
+ *  лучшего» — если лучший в его серии другой кадр; «не брак» — если система его отбраковала.
+ *  Несогласия — пары и метки калибровки по обычному отбору (docs/CALIBRATION.md, 6а);
+ *  уже записанные (feedback) не предлагаются. */
+export function disagreementOptions(p, photos, feedback = []) {
+  const v = p.verdict;
+  if (!v?.analyzed) return [];
+  const out = [];
+  if (!v.best && p.series !== null && p.series !== undefined) {
+    const best = photos.find((q) => q !== p && q.series === p.series && q.verdict?.best);
+    if (best) out.push({ kind: 'prefer', other: best, text: `этот кадр лучше выбранного системой лучшим — ${best.path}` });
+  }
+  if (v.rejected) out.push({ kind: 'not_reject', other: null, text: 'это не брак' });
+  const done = (o) => feedback.some((f) => f.photo_id === p.id && f.kind === o.kind && (f.other_id ?? null) === (o.other?.id ?? null));
+  return out.filter((o) => !done(o));
+}
+
+/** Записанное несогласие кадра — словами; byId — кадры съёмки по photo_id. */
+export function feedbackText(item, byId) {
+  if (item.kind === 'not_reject') return 'вы отметили: не брак';
+  const other = byId.get(item.other_id);
+  return `вы отметили: лучше, чем ${other ? other.path : 'кадр, выбранный системой'}`;
+}
+
 export function formatNumber(v, digits = 2) {
   return v === null || v === undefined ? '—' : v.toFixed(digits).replace('.', ',');
 }

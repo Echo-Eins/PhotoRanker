@@ -31,7 +31,7 @@ from photoranker.analysis import findings
 from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.series import SeriesParams
 from photoranker.analysis.sharpness.render import tile_rgba
-from photoranker.domain.decisions import MAX_RATING, Choice, Decision
+from photoranker.domain.decisions import MAX_RATING, Choice, Decision, Disagreement, Feedback
 from photoranker.domain.exposure import ExposureReport, Tones
 from photoranker.domain.geometry import Box, BoxMask, Disk, Region
 from photoranker.domain.photo import (
@@ -438,6 +438,17 @@ class SeriesView:
 
 
 # ---- библиотека ---------------------------------------------------------------------------
+
+
+def feedback_json(f: Feedback) -> dict[str, Any]:
+    return {
+        "id": f.id,
+        "kind": f.kind.value,
+        "photo_id": f.photo,
+        "other_id": f.other,
+        "model": f.model,
+        "at": f.created_at,
+    }
 
 
 class Library:
@@ -1008,6 +1019,47 @@ class Library:
             device_id=device_id,
         )
         return [{k: v for k, v in item.items() if k != "shoot_id"} for item in result["items"]]
+
+    # -- несогласия с оценкой --
+
+    def feedback(self, shoot_id: str) -> list[dict[str, Any]]:
+        shoot = self.shoot(shoot_id)
+        with self._lock:
+            return [feedback_json(f) for f in self._catalog.feedback(shoot.id)]
+
+    def add_feedback(
+        self,
+        shoot_id: str,
+        kind: Disagreement,
+        photo: str,
+        other: str | None,
+        *,
+        device_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Несогласие с нынешней оценкой съёмки; оценки нет — ValueError: не с чем спорить."""
+        shoot = self.shoot(shoot_id)
+        ranked = self._ranking(shoot.id)
+        if ranked is None:
+            raise ValueError("оценки съёмки нет: несогласие не с чем сравнить")
+        with self._lock:
+            try:
+                f = self._catalog.add_feedback(
+                    shoot.id,
+                    kind,
+                    PhotoId(photo),
+                    None if other is None else PhotoId(other),
+                    ranked.model,
+                    device_id=device_id,
+                )
+            except KeyError as e:
+                raise NotFound(e.args[0]) from e
+        return feedback_json(f)
+
+    def remove_feedback(self, shoot_id: str, feedback_id: int) -> None:
+        shoot = self.shoot(shoot_id)
+        with self._lock:
+            if not self._catalog.remove_feedback(shoot.id, feedback_id):
+                raise NotFound(f"нет несогласия {feedback_id}")
 
     def patch_decisions(
         self,

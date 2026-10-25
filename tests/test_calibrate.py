@@ -402,3 +402,52 @@ def test_disputed_series_measure(bench: Bench) -> None:
     assert (d.series, d.disputed) == (4, 0)  # на съёмку: A+B (склеены) и C
     assert d.share == 0 and d.rate(True) is None and d.rate(False) == 1.0
     assert Disputed(4, 2, 1, 2).rate(True) == 0.5 and Disputed(4, 2, 1, 2).share == 0.5
+
+
+def test_cli_calibrate_from_decisions(
+    tmp_path: Path, library: tuple[Path, dict[str, Path]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Обычный отбор как разметка: решения и несогласия двух съёмок → веса порядка (только
+    этот шаг: «отклонить» — не «брак»), брак системы, который фотограф оставил, — по кодам."""
+    import json
+
+    from photoranker.cli import main
+    from photoranker.domain.decisions import Choice, Decision, Disagreement
+
+    lib, _ = library
+    with Catalog(lib) as catalog:
+        for name in ("s1", "s2"):
+            shoot = catalog.shoot_by_name(name)
+            assert shoot is not None
+            files = {loc.rel_path: rec.id for loc, rec in catalog.shoot_photos(shoot.id)}
+            # сцена A — кадры 01–03 (яркость 200, 240, 170): лучший — 02, как у системы
+            catalog.set_decisions(
+                shoot.id,
+                [
+                    (files["02.jpg"], Decision(Choice.BEST)),
+                    (files["01.jpg"], Decision(Choice.KEEP, 3)),
+                    (files["03.jpg"], Decision(Choice.KEEP, 1)),
+                ],
+            )
+            catalog.add_feedback(
+                shoot.id, Disagreement.PREFER, files["01.jpg"], files["02.jpg"], "rules-v1"
+            )
+    out = tmp_path / "decisions.json"
+    rc = main(["--library", str(lib), "calibrate", "s1", "s2", "--from-decisions", "-o", str(out)])
+    text = capsys.readouterr().out
+    assert rc == 0, text
+    assert "s1: решений 3, несогласий 1, пар сверх выбора 2" in text
+    assert "брака системы, который вы оставили, нет" in text
+    assert "веса ранжирования" in text and "подсказки системы" in text
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["source"] == "decisions" and [s["step"] for s in report["steps"]] == ["weights"]
+    # без решений калибровать нечего
+    assert main(["--library", str(lib), "calibrate", "нет", "--from-decisions"]) == 1
+
+
+def test_extra_pairs_join_label_pairs(bench: Bench) -> None:
+    shoot = bench.shoots[0]
+    base = len(preference_pairs(bench, [shoot], RankingParams()))
+    files = sorted(shoot.files.values())
+    shoot.extra_pairs = ((files[0], files[1]), ("нет.jpg", files[0]))  # чужой файл — мимо
+    assert len(preference_pairs(bench, [shoot], RankingParams())) == base + 1

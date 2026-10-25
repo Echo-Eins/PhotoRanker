@@ -24,6 +24,8 @@ from photoranker.analysis.sharpness import (
 )
 from photoranker.analysis.sharpness.render import render_overlay
 from photoranker.assets import ALL_ASSETS, AssetError, fetch, optional
+from photoranker.domain.decisions import Disagreement
+from photoranker.domain.photo import PhotoId
 from photoranker.eval.bootstrap import Summary, bootstrap
 from photoranker.eval.calibrate import (
     STEPS,
@@ -36,7 +38,13 @@ from photoranker.eval.calibrate import (
     format_calibration,
     load_shoot,
 )
-from photoranker.eval.decisions import decision_report, format_decisions
+from photoranker.eval.decisions import (
+    decision_labels,
+    decision_report,
+    false_rejects,
+    format_decisions,
+    format_false_rejects,
+)
 from photoranker.eval.system import system_outputs
 from photoranker.imaging.decode import load_rgb
 from photoranker.imaging.exif import read_header
@@ -451,11 +459,65 @@ def _eval_decisions(args: argparse.Namespace) -> int:
                 datetime.fromisoformat(at) for at, _ in catalog.decision_times(shoot.id).values()
             ]
             print(format_decisions(decision_report(name, got[1], decisions, edits, times)))
+            feedback = catalog.feedback(shoot.id)
+            not_reject = {
+                files[PhotoId(f.photo)]
+                for f in feedback
+                if f.kind is Disagreement.NOT_REJECT and PhotoId(f.photo) in files
+            }
+            prefer = sum(f.kind is Disagreement.PREFER for f in feedback)
+            print(f"Несогласий с оценкой: «этот лучше» — {prefer}, «не брак» — {len(not_reject)}")
+            print(format_false_rejects(name, *false_rejects(got[1], decisions, not_reject)))
     return 0
+
+
+def _decision_bench(library: Path, names: list[str]) -> tuple[Bench, list[str]] | None:
+    """Съёмки в памяти с разметкой из решений и несогласий фотографа (eval.decisions) и
+    строки о браке системы, который он оставил."""
+    if not library.exists():
+        print(f"каталога {library} нет", file=sys.stderr)
+        return None
+    pipeline = default_pipeline()
+    shoots, notes = [], []
+    with Catalog(library, readonly=True) as catalog:
+        for name in names:
+            shoot = catalog.shoot_by_name(name)
+            if shoot is None:
+                print(f"съёмки {name!r} нет в каталоге", file=sys.stderr)
+                return None
+            got = system_outputs(catalog, shoot.id, pipeline)
+            if got is None:
+                print(f"оценок системы нет: сначала photoranker analyze {name}", file=sys.stderr)
+                return None
+            files = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
+            decisions = {
+                files[pid]: d for pid, d in catalog.decisions(shoot.id).items() if pid in files
+            }
+            got_files = {str(pid): f for pid, f in files.items()}
+            dl = decision_labels(name, got[1], decisions, catalog.feedback(shoot.id), got_files)
+            if not dl.labels.photos:
+                print(f"{name}: решений нет — сначала отбор в приложении", file=sys.stderr)
+                return None
+            try:
+                dev = load_shoot(catalog, pipeline, dl.labels)
+            except CalibrationError as e:
+                print(e, file=sys.stderr)
+                return None
+            dev.series_of, dev.extra_pairs = dl.series_of, dl.pairs
+            shoots.append(dev)
+            notes.append(
+                f"{name}: решений {len(dl.labels.photos)}, несогласий {dl.feedback}, "
+                f"пар сверх выбора {len(dl.pairs)}"
+            )
+            wrong = false_rejects(got[1], decisions, dl.not_reject)
+            notes.append(format_false_rejects(name, *wrong))
+    return Bench(shoots, pipeline), notes
 
 
 def cmd_calibrate(args: argparse.Namespace) -> int:
     """Подбор параметров по разметке съёмок разработки (eval.calibrate, docs/CALIBRATION.md)."""
+    if args.from_decisions:
+        return _calibrate_decisions(args)
     pairs = _labeled(args.items)
     test, drawn = _test_shoots([n for n, _ in pairs], args.split)
     if test:
@@ -507,6 +569,37 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         "проверка на тесте (один раз, в конце): photoranker eval СЪЁМКА=final.csv … "
         f"--profile {args.out} --final --ci"
     )
+    return 0
+
+
+def _calibrate_decisions(args: argparse.Namespace) -> int:
+    """Веса порядка по обычному отбору: решения видели подсказки системы, поэтому это
+    подстройка под фотографа, а не итоговые метрики; брак по решениям не подбирается."""
+    got = _decision_bench(args.library, list(args.items))
+    if got is None:
+        return 1
+    bench, notes = got
+    print("\n".join(notes), end="\n\n")
+    c = calibrate(
+        bench, ["weights"], transfer=not args.no_transfer, log=lambda m: print(m, file=sys.stderr)
+    )
+    print(format_calibration(c, bench.shoots))
+    print(
+        "\nВнимание: фотограф видел подсказки системы — согласие с ней завышено. Профиль —"
+        " подстройка порядка под этого фотографа; итоговые метрики — по независимой разметке."
+    )
+    report = {
+        "rules": RULES_VERSION,
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
+        "source": "decisions",
+        "shoots": list(args.items),
+        "profile": c.profile.to_json(),
+        "tuned": c.tuned.to_json(),
+        "steps": [{"step": r.step, "accepted": r.accepted, "reason": r.reason} for r in c.steps],
+    }
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"\nпрофиль: {args.out}")
     return 0
 
 
@@ -944,6 +1037,12 @@ def main(argv: list[str] | None = None) -> int:
         help="без проверки переносом (быстрее, но тогда не принимается ничего)",
     )
     p.add_argument("--split", type=Path, default=DEFAULT_SPLIT, help="файл жребия")
+    p.add_argument(
+        "--from-decisions",
+        action="store_true",
+        help="разметка — решения и несогласия фотографа в приложении (СЪЁМКА без файла): "
+        "подбираются только веса порядка; подстройка под фотографа, не итоговые метрики",
+    )
     p.add_argument(
         "-o",
         "--out",

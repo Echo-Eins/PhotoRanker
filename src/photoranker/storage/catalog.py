@@ -24,7 +24,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from photoranker.domain.decisions import UNDECIDED, Choice, ColorLabel, Decision
+from photoranker.domain.decisions import (
+    UNDECIDED,
+    Choice,
+    ColorLabel,
+    Decision,
+    Disagreement,
+    Feedback,
+)
 from photoranker.domain.edits import Edit, EditOp
 from photoranker.domain.geometry import Size
 from photoranker.domain.photo import (
@@ -371,6 +378,23 @@ _MIGRATIONS: tuple[str, ...] = (
         updated_at      TEXT NOT NULL,
         PRIMARY KEY (host, implementation, version, device)
     ) STRICT;
+    """,
+    # 11: несогласия фотографа с оценкой системы (domain.decisions.Disagreement): «этот кадр
+    # лучше того, что система поставила выше» и «это не брак» — пары и метки калибровки по
+    # обычному отбору, без отдельной разметки (docs/CALIBRATION.md, раздел 6а)
+    """
+    CREATE TABLE feedback (
+        id          INTEGER PRIMARY KEY,
+        shoot_id    TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        kind        TEXT NOT NULL CHECK (kind IN ('prefer', 'not_reject')),
+        photo_id    TEXT NOT NULL,      -- кадр, за который фотограф
+        other_id    TEXT,               -- prefer: кадр, который система поставила выше
+        model       TEXT NOT NULL,      -- версия оценки, с которой не согласились
+        device_id   TEXT,
+        created_at  TEXT NOT NULL
+    ) STRICT;
+    CREATE UNIQUE INDEX feedback_key
+        ON feedback (shoot_id, kind, photo_id, coalesce(other_id, ''));
     """,
 )
 
@@ -832,6 +856,79 @@ class Catalog:
             )
             for r in rows
         }
+
+    def feedback(self, shoot: ShootId) -> list[Feedback]:
+        """Несогласия фотографа с оценкой системы в съёмке, по порядку записи."""
+        rows = self._conn.execute(
+            "SELECT id, kind, photo_id, other_id, model, created_at FROM feedback"
+            " WHERE shoot_id = ? ORDER BY id",
+            (shoot,),
+        ).fetchall()
+        return [
+            Feedback(
+                r["id"],
+                Disagreement(r["kind"]),
+                r["photo_id"],
+                r["other_id"],
+                r["model"],
+                r["created_at"],
+            )
+            for r in rows
+        ]
+
+    def add_feedback(
+        self,
+        shoot: ShootId,
+        kind: Disagreement,
+        photo: PhotoId,
+        other: PhotoId | None,
+        model: str,
+        *,
+        device_id: str | None = None,
+    ) -> Feedback:
+        """Записать несогласие; то же самое (вид, кадр, другой кадр) заменяет прежнее, а
+        обратная пара «другой лучше этого» снимается — фотограф передумал. Кадр не из
+        съёмки — KeyError, и ничего не записывается."""
+        if (kind is Disagreement.PREFER) != (other is not None) or other == photo:
+            raise ValueError("«лучше» — про два разных кадра, «не брак» — про один")
+        now = _now()
+        with self.transaction() as conn:
+            for p in (photo, other):
+                if p is not None and (
+                    conn.execute(
+                        "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
+                        (shoot, p),
+                    ).fetchone()
+                    is None
+                ):
+                    raise KeyError(f"в съёмке нет кадра {p!r}")
+            conn.execute(
+                "DELETE FROM feedback WHERE shoot_id = ? AND kind = ? AND photo_id = ?"
+                " AND coalesce(other_id, '') = ?",
+                (shoot, kind.value, photo, other or ""),
+            )
+            if other is not None:
+                conn.execute(
+                    "DELETE FROM feedback WHERE shoot_id = ? AND kind = ? AND photo_id = ?"
+                    " AND other_id = ?",
+                    (shoot, kind.value, other, photo),
+                )
+            cur = conn.execute(
+                "INSERT INTO feedback"
+                " (shoot_id, kind, photo_id, other_id, model, device_id, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (shoot, kind.value, photo, other, model, device_id, now),
+            )
+            fid = int(cur.lastrowid or 0)
+        return Feedback(fid, kind, photo, other, model, now)
+
+    def remove_feedback(self, shoot: ShootId, feedback_id: int) -> bool:
+        """Снять несогласие; False — такого в съёмке нет."""
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM feedback WHERE shoot_id = ? AND id = ?", (shoot, feedback_id)
+            )
+        return cur.rowcount > 0
 
     def decision_times(self, shoot: ShootId) -> dict[PhotoId, tuple[str, str | None]]:
         """Когда и каким устройством записано решение (для манифеста: decision.user.at)."""

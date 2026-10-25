@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from photoranker.domain.decisions import MAX_RATING
+from photoranker.domain.decisions import MAX_RATING, Disagreement
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
@@ -80,6 +80,13 @@ class ReadDecisionsOut(BaseModel):
 
 class CrossShootDecisionsOut(ReadDecisionsOut):
     revisions: dict[str, int]
+
+
+class FeedbackIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["prefer", "not_reject"]
+    photo_id: str = Field(min_length=1, max_length=64)
+    other_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class AnalyzeIn(BaseModel):
@@ -164,6 +171,35 @@ def _patch_decisions(items: list[dict[str, Any]], request: Request) -> dict[str,
         )
     except DecisionConflict as e:
         raise HTTPException(409, str(e)) from e
+
+
+@router.get("/shoots/{shoot_id}/feedback")
+def feedback(shoot_id: str, request: Request) -> dict[str, Any]:
+    """Несогласия фотографа с оценкой системы (docs/CALIBRATION.md, раздел 6а)."""
+    return {"items": services(request).library.feedback(shoot_id)}
+
+
+@router.post("/shoots/{shoot_id}/feedback")
+def add_feedback(shoot_id: str, body: FeedbackIn, request: Request) -> dict[str, Any]:
+    """«Этот кадр лучше того, что система поставила выше» (prefer: photo_id лучше other_id)
+    или «это не брак» (not_reject); то же самое заменяет прежнее."""
+    try:
+        item = services(request).library.add_feedback(
+            shoot_id,
+            Disagreement(body.kind),
+            body.photo_id,
+            body.other_id,
+            device_id=principal(request).device_id,
+        )
+    except ValueError as e:
+        raise HTTPException(409 if "оценки" in str(e) else 422, str(e)) from e
+    return {"item": item}
+
+
+@router.delete("/shoots/{shoot_id}/feedback/{feedback_id}")
+def remove_feedback(shoot_id: str, feedback_id: int, request: Request) -> dict[str, Any]:
+    services(request).library.remove_feedback(shoot_id, feedback_id)
+    return {"ok": True}
 
 
 @router.post("/decisions/read", response_model=ReadDecisionsOut)

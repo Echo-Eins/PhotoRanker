@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  History, arrange, assessmentNote, boundaryText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
+  History, arrange, assessmentNote, boundaryText, disagreementOptions, feedbackText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
   featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
   nextSeriesTarget, rangeSelect, seriesAcceptPlan, seriesTail, shiftText, sharpnessPercent, sharpnessShort, sharpnessText, sortPhotos, syncView,
   visibleRows, zoomAround,
@@ -336,4 +336,21 @@ test('устаревшая оценка: что пишет карточка съ
   assert.equal(assessmentNote('analysis'), 'оценка устарела — нужен анализ кадров');
   assert.equal(assessmentNote('ok'), '');
   assert.equal(assessmentNote(undefined), '');
+});
+
+test('несогласие с оценкой: «этот лучше лучшего» — в своей серии, «не брак» — у отбракованного', () => {
+  const v = (extra) => ({ analyzed: true, best: false, rejected: false, ...extra });
+  const best = { id: 'b', path: 'b.jpg', series: 1, verdict: v({ best: true }) };
+  const other = { id: 'o', path: 'o.jpg', series: 2, verdict: v({ best: true }) };
+  const bad = { id: 'x', path: 'x.jpg', series: 1, verdict: v({ rejected: true }) };
+  const photos = [best, other, bad];
+  assert.deepEqual(disagreementOptions(bad, photos).map((o) => [o.kind, o.other?.id ?? null]), [['prefer', 'b'], ['not_reject', null]]);
+  assert.deepEqual(disagreementOptions(best, photos), []); // лучший: спорить не с чем
+  // записанное не предлагается снова
+  const recorded = [{ photo_id: 'x', kind: 'prefer', other_id: 'b' }];
+  assert.deepEqual(disagreementOptions(bad, photos, recorded).map((o) => o.kind), ['not_reject']);
+  assert.deepEqual(disagreementOptions({ ...bad, verdict: { analyzed: false } }, photos), []);
+  const byId = new Map(photos.map((p) => [p.id, p]));
+  assert.equal(feedbackText({ kind: 'prefer', other_id: 'b' }, byId), 'вы отметили: лучше, чем b.jpg');
+  assert.equal(feedbackText({ kind: 'not_reject', other_id: null }, byId), 'вы отметили: не брак');
 });

@@ -1,11 +1,11 @@
 // Просмотр кадра и сравнение: масштаб до 100 %, слои анализа, панель сведений.
 import { api } from './api.js';
 import {
-  centerOn, clampView, compareNumbers, compareText, compareVerdicts, featureText, findingText, fitView, formatNumber, keyAction,
+  centerOn, clampView, compareNumbers, compareText, compareVerdicts, disagreementOptions, featureText, feedbackText, findingText, fitView, formatNumber, keyAction,
   levelName, nextSeriesTarget, OUTCOME_TEXT, relativeSync,
   sharpnessPercent, sharpnessShort, sharpnessText, syncView, zoomAround,
 } from './core.js';
-import { atlasReturn, escapeHtml, go, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { atlasReturn, escapeHtml, go, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { RestoreTool } from './restore-ui.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
 import { icon } from './icons.js';
@@ -430,7 +430,7 @@ export function exposureHtml(ex, mainSubject) {
 }
 
 /** Раздел «Оценка в серии»: место, брак или лучший, находки и почему — вклады признаков. */
-export function verdictHtml(v) {
+export function verdictHtml(v, disagree = '') {
   if (!v.analyzed) return '<section><h3>Оценка в серии</h3><div class="muted">кадр не проанализирован — оценки нет</div></section>';
   const place = v.of > 1 ? `место ${v.rank} из ${v.of}` : 'одиночный кадр';
   const status = v.leastBad ? '<span class="verdict least">лучший из брака</span>'
@@ -450,10 +450,20 @@ export function verdictHtml(v) {
   return `<section class="recommendation advice"><div class="eyebrow">Рекомендация системы</div><h3>Оценка в серии</h3>
     <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}
     ${findings}${why ? `<details class="panel-fold" data-fold="reasons"><summary>Почему такая оценка</summary>${why}<div class="sub">балл ${formatNumber(v.score)}</div></details>` : ''}
-    <p class="note">Оценка предварительная: правила и веса ручные, до обучения на разметке.</p></section>`;
+    ${disagree}<p class="note">Оценка предварительная: правила и веса ручные, до обучения на разметке.</p></section>`;
 }
 
-function panelHtml(p, d, st) {
+/** Несогласие с оценкой кадра: записанные (с отменой) и кнопка, если есть с чем спорить. */
+function disagreeHtml(p, st, feedback) {
+  const byId = new Map(st.photos.map((q) => [q.id, q]));
+  const own = (feedback ?? []).filter((f) => f.photo_id === p.id);
+  const done = own.map((f) => `<div class="feedback-item"><span class="muted">${escapeHtml(feedbackText(f, byId))}</span>
+    <button type="button" class="link-btn" data-unfeedback="${f.id}">отменить</button></div>`).join('');
+  const can = feedback !== null && disagreementOptions(p, st.photos, feedback).length;
+  return `<div class="disagree">${done}${can ? '<button type="button" class="btn quiet" data-disagree title="Записать, в чём система ошиблась: эти пары подстраивают оценку под ваш отбор (калибровка)">Не согласен…</button>' : ''}</div>`;
+}
+
+function panelHtml(p, d, st, feedback = null) {
   const grade = st.grade(p.path);
   const kv = (rows) => `<dl class="kv">${rows.filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>`;
   const parts = [];
@@ -468,7 +478,7 @@ function panelHtml(p, d, st) {
     parts.push('<section class="muted">загрузка сведений…</section>');
     return parts.join('');
   }
-  if (d.verdict) parts.push(verdictHtml(d.verdict));
+  if (d.verdict) parts.push(verdictHtml(d.verdict, disagreeHtml(p, st, feedback)));
   // исправление — сразу за находками: что не так и чем помочь (restore-ui.js)
   parts.push('<section class="restore-tool" data-restore></section>');
   const advancedAt = parts.length;
@@ -610,7 +620,38 @@ export class LoupeView {
     });
     this.buildToolbar();
     this.unsubscribe = st.subscribe(() => this.refresh());
+    this.feedback = null; // несогласия с оценкой; null — ещё не загружены
+    this.loadFeedback();
     this.show(path);
+  }
+
+  loadFeedback() {
+    api.feedback(this.st.id).then((r) => {
+      if (this.destroyed) return;
+      this.feedback = r.items;
+      this.refresh();
+    }).catch(() => {}); // сервер без несогласий — кнопки просто нет
+  }
+
+  /** «Не согласен…»: что именно не так (этот лучше лучшего, не брак) и, по желанию, оставить
+   *  кадр; несогласие — пара для калибровки, решение — как обычно. */
+  disagree() {
+    const p = this.st.byPath.get(this.path);
+    const options = disagreementOptions(p, this.st.photos, this.feedback ?? []);
+    if (!options.length) return;
+    openDialog(`<h2>Не согласен с оценкой</h2>
+      <p class="muted">По таким отметкам калибровка подстраивает оценку под ваш отбор.</p>
+      ${options.map((o, i) => `<label class="radio"><input type="radio" name="kind" value="${i}" ${i === 0 ? 'checked' : ''}> ${escapeHtml(o.text)}</label>`).join('')}
+      <label class="radio"><input type="checkbox" name="keep" ${p.flag === 'pick' ? '' : 'checked'}> и оставить этот кадр (<kbd>P</kbd>)</label>
+      <div class="buttons"><button class="btn" value="cancel" formnovalidate>Отмена</button><button class="btn primary" value="ok">Записать</button></div>`,
+    async (data) => {
+      const o = options[Number(data.get('kind') ?? 0)];
+      await api.addFeedback(this.st.id, o.kind, p.id, o.other?.id ?? null);
+      if (data.get('keep') && p.flag !== 'pick') await this.st.decide([p.path], { type: 'flag', flag: 'pick' });
+      toast('Записано: пара для калибровки', 'info', 3000);
+      this.loadFeedback();
+      return true;
+    });
   }
 
   destroy() {
@@ -728,7 +769,7 @@ export class LoupeView {
     const order = this.st.order();
     const i = this.index();
     this.position.textContent = i >= 0 ? `${i + 1} из ${order.length}` : 'вне фильтра';
-    this.panel.innerHTML = panelHtml(p, this.details ? { ...this.details, flag: p.flag, rating: p.rating } : null, this.st);
+    this.panel.innerHTML = panelHtml(p, this.details ? { ...this.details, flag: p.flag, rating: p.rating } : null, this.st, this.feedback);
     this.panel.querySelectorAll('details[data-fold]').forEach((d) => { d.open = Boolean(prefs.get(`fold.${d.dataset.fold}`)); });
     this.dock.querySelectorAll('[data-action=pick], [data-action=reject]').forEach((b) => b.setAttribute('aria-pressed', String(p.flag === b.dataset.action)));
     this.restore?.mount(this.panel);
@@ -773,6 +814,11 @@ export class LoupeView {
     const b = e.target.closest('button');
     if (!b) return;
     const p = this.st.byPath.get(this.path);
+    if (b.dataset.disagree !== undefined) return this.disagree();
+    if (b.dataset.unfeedback) {
+      await api.removeFeedback(this.st.id, Number(b.dataset.unfeedback));
+      return this.loadFeedback();
+    }
     if (b.dataset.flag) await this.decide({ type: 'flag', flag: p.flag === b.dataset.flag ? 'none' : b.dataset.flag }, false);
     if (b.dataset.rating) {
       const n = Number(b.dataset.rating);

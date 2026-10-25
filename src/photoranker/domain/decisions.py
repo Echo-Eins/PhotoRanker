@@ -48,3 +48,22 @@ class Decision:
 
 
 UNDECIDED = Decision()
+
+
+class Disagreement(StrEnum):
+    """Несогласие фотографа с оценкой системы — пара или метка для калибровки по обычному
+    отбору (docs/CALIBRATION.md, раздел 6а). Решения отбора говорят, что фотограф оставил;
+    несогласие — что система поставила не так."""
+
+    PREFER = "prefer"  # этот кадр лучше того, что система поставила выше
+    NOT_REJECT = "not_reject"  # система отбраковала кадр, а это не брак
+
+
+@dataclass(frozen=True, slots=True)
+class Feedback:
+    id: int
+    kind: Disagreement
+    photo: str  # photo_id кадра, за который фотограф
+    other: str | None  # PREFER: photo_id кадра, который система поставила выше
+    model: str  # версия оценки, с которой не согласились
+    created_at: str

@@ -52,6 +52,11 @@ export const api = {
   decide: (shoot, items) => request('PUT', `/api/v1/shoots/${enc(shoot)}/decisions`, { items }),
   readDecisions: (items) => request('POST', '/api/v1/decisions/read', { items }),
   decideMany: (items) => request('PUT', '/api/v1/decisions', { items }),
+  /** Несогласия с оценкой системы: prefer — photo_id лучше other_id, not_reject — не брак. */
+  feedback: (shoot) => request('GET', `/api/v1/shoots/${enc(shoot)}/feedback`),
+  addFeedback: (shoot, kind, photoId, otherId = null) =>
+    request('POST', `/api/v1/shoots/${enc(shoot)}/feedback`, { kind, photo_id: photoId, other_id: otherId }),
+  removeFeedback: (shoot, id) => request('DELETE', `/api/v1/shoots/${enc(shoot)}/feedback/${id}`),
   analyze: (shoot, force = false) => request('POST', `/api/v1/shoots/${enc(shoot)}/analyze`, { force }),
   // серии — группы съёмки: правка (разделить, объединить) пересчитывает серии и выбор лучшего
   seriesGroups: (shoot) => request('GET', `/api/v1/groups?shoot_id=${enc(shoot)}&kind=series`),

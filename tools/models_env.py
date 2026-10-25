@@ -37,6 +37,7 @@ OSEDIFF_PACKAGES = (
     "accelerate==1.15.0",
     "timm==1.0.30",
     "loralib==0.1.2",
+    "scipy==1.18.1",  # проверочный кадр сборки (export_osediff.test_image: ndimage)
 )
 YOLO_WEIGHTS = {
     "yolo26m-seg.pt": "16b636f04e8fb6a325b3370f22dc5e5535ff473e384f4d041fd28d788f6ee9f5",

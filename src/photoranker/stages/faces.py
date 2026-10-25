@@ -1,9 +1,16 @@
 """Лица и глаза: YuNet (детектор, 5 точек) и MediaPipe FaceMesh V2 + Blendshape V2 (478
-точек, моргание) — на CPU через OpenCV DNN, без пакета mediapipe.
+точек, моргание), без пакета mediapipe. Две стадии:
 
-Стадия идёт в одной задаче с картой резкости: обеим нужен кадр в полном разрешении, и он
-декодируется один раз. Полное разрешение нужно сетке: лицо в групповом снимке 24 Мп —
-150–250 px, а на рабочей копии 1280 px от него осталось бы 30–50.
+- FaceDetectionStage — YuNet на двух масштабах: на процессоре ONNX Runtime в один поток
+  (OpenCV DNN — если onnxruntime нет), на видеокарте — процесс моделей
+  (photoranker_models.yunet). Разбор выходов везде тот же, что у cv2.FaceDetectorYN, а вход —
+  уменьшение кадра в полном разрешении по площади, поэтому находки совпадают до шума сети
+  (на 52 кадрах — до 10⁻⁴ px, замер 2026-10-25). ONNX Runtime на процессоре ещё и быстрее
+  OpenCV DNN: 64 мс на два масштаба кадра 12 Мп против 82 мс.
+- FaceStage — сетка и выражение по находкам детектора, на процессоре через OpenCV DNN.
+  Идёт в одной задаче с картой резкости: обеим нужен кадр в полном разрешении, и он
+  декодируется один раз. Полное разрешение нужно сетке: лицо в групповом снимке 24 Мп —
+  150–250 px, а на рабочей копии 1280 px от него осталось бы 30–50.
 
 Ход (замеры и проверки — 2026-10-07, снимки CC0/PD с Wikimedia Commons):
 1. YuNet на 640 и 1280 px по длинной стороне, находки сливаются (analysis.multiscale).
@@ -30,6 +37,7 @@ mesh_min_face сетку не проходят — остаются по дет�
 """
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
@@ -67,9 +75,9 @@ from photoranker.domain.geometry import Box, Point, Rescale, Size
 from photoranker.domain.subjects import FACE5, EyeObservation, Face, Faces, Keypoints
 from photoranker.imaging.decode import RGB8, resize_area
 from photoranker.imaging.opencv_io import read_buffer, read_tflite
-from photoranker.pipeline.models import default_models_dir
-from photoranker.pipeline.roles import FACES, Role
-from photoranker.pipeline.stage import PhotoContext, PhotoStage
+from photoranker.pipeline.models import LoadedModel, ModelSpec, default_models_dir
+from photoranker.pipeline.roles import FACE_DETECTIONS, FACES, Role
+from photoranker.pipeline.stage import PhotoContext, PhotoStage, Resource
 
 EYE_RADIUS_PER_IOD = 0.24  # ширина глаза ≈ 0,48 межзрачкового расстояния — для глаз без сетки
 
@@ -173,6 +181,51 @@ def face_models(models_dir: Path) -> FaceModels:
     return _MODELS[key]
 
 
+class OrtDetector:
+    """YuNet через ONNX Runtime на процессоре в один поток (параллельность — процессами
+    анализа), разбор — photoranker_models.yunet, как у OpenCV."""
+
+    def __init__(self, models_dir: Path) -> None:
+        import onnxruntime as ort
+
+        verify(YUNET, models_dir)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        options.log_severity_level = 3
+        self._session = ort.InferenceSession(
+            str(YUNET.path(models_dir)), options, providers=["CPUExecutionProvider"]
+        )
+        self._outputs = [o.name for o in self._session.get_outputs()]
+        self._input = self._session.get_inputs()[0].name
+
+    def detect(
+        self, rgb: RGB8, score_threshold: float, nms_threshold: float
+    ) -> npt.NDArray[np.float32]:
+        from photoranker_models.yunet import detect_one
+
+        def run(blob: np.ndarray) -> dict[str, np.ndarray]:
+            values = self._session.run(self._outputs, {self._input: blob})
+            return dict(zip(self._outputs, values, strict=True))
+
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        return detect_one(run, bgr, score_threshold, nms_threshold, 5000)
+
+
+_DETECTORS: dict[Path, OrtDetector | FaceModels] = {}
+
+
+def cpu_detector(models_dir: Path) -> OrtDetector | FaceModels:
+    """Детектор лиц процесса: ONNX Runtime, если он установлен, иначе OpenCV DNN."""
+    key = models_dir.resolve()
+    if key not in _DETECTORS:
+        try:
+            _DETECTORS[key] = OrtDetector(models_dir)
+        except ImportError:
+            _DETECTORS[key] = face_models(models_dir)
+    return _DETECTORS[key]
+
+
 def to_detection(
     row: npt.NDArray[np.float32], to_canonical: Rescale, frame: Size
 ) -> FaceDetection | None:
@@ -214,16 +267,105 @@ def detector_face(det: FaceDetection) -> Face:
     return Face(det.box, det.score, landmarks, eye_left=eye(1), eye_right=eye(0))
 
 
+def detection_of(face: Face) -> FaceDetection:
+    """Находка детектора из лица стадии FaceDetectionStage (точки — FACE5)."""
+    assert face.landmarks is not None
+    return FaceDetection(face.box, face.score, face.landmarks.xy.astype(np.float64))
+
+
 @dataclass(frozen=True)
-class FaceStage(PhotoStage[Faces]):
-    implementation: ClassVar[str] = "faces.yunet-facemesh"
-    # 2: улыбка (Blendshape); 3: поза головы; 4: поза мелких лиц; 5: видна ли радужка
-    version: ClassVar[int] = 5
-    provides: ClassVar[Role[Any]] = FACES
+class FaceDetectionStage(PhotoStage[Faces]):
+    """Лица по детектору YuNet на масштабах scales (analysis.multiscale): рамка, пять точек,
+    уверенность; глаза — без оценки открытости (её даёт сетка, FaceStage)."""
+
+    implementation: ClassVar[str] = "faces.yunet"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = FACE_DETECTIONS
+    resource: ClassVar[Resource] = Resource.CPU
+    resources: ClassVar[tuple[Resource, ...]] = (Resource.CPU, Resource.GPU)
 
     scales: tuple[int, ...] = (640, 1280)
     score_threshold: float = 0.6
     nms_threshold: float = 0.3
+    batch: int = 4
+
+    def params(self) -> dict[str, object]:
+        # пачка — дело исполнения, а не результата: в отпечаток не входит
+        return {k: v for k, v in super().params().items() if k != "batch"}
+
+    def _inputs(self, rgb: RGB8, frame: Size) -> list[tuple[int, RGB8, Rescale]]:
+        base_size = frame.fit_within(max(self.scales))
+        base = resize_area(rgb, base_size)
+        out = []
+        for scale in self.scales:
+            size = frame.fit_within(scale)
+            image = base if size == base_size else resize_area(base, size)
+            out.append((scale, image, Rescale(size, frame)))
+        return out
+
+    def _faces(
+        self, model_id: str, frame: Size, found: list[tuple[int, Rescale, npt.NDArray[np.float32]]]
+    ) -> Faces:
+        candidates = []
+        for scale, to_canonical, rows in found:
+            for row in rows:
+                det = to_detection(row, to_canonical, frame)
+                if det is None:
+                    continue
+                keypoints = Keypoints(
+                    FACE5, det.points.astype(np.float32), np.full(5, det.score, np.float32)
+                )
+                side = model_size(det.box, frame, frame.fit_within(scale).long_side)
+                candidates.append(
+                    Candidate("face", det.box, det.score, scale, side, None, keypoints, det)
+                )
+        merged = merge_multiscale(candidates)
+        return Faces(model_id, tuple(detector_face(c.value) for c in merged))
+
+    def run(self, ctx: PhotoContext) -> Faces:
+        detector = cpu_detector(default_models_dir())
+        frame = ctx.record.size
+        found = [
+            (scale, to_canonical, detector.detect(image, self.score_threshold, self.nms_threshold))
+            for scale, image, to_canonical in self._inputs(ctx.rgb(), frame)
+        ]
+        return self._faces(f"{YUNET.name}@{YUNET.sha256[:16]}", frame, found)
+
+    # ---- на видеокарте (исполнитель моделей) ----
+
+    def model_spec(self) -> ModelSpec:
+        return ModelSpec("yunet", YUNET.name, "faces", half=False)
+
+    def input_side(self) -> int:
+        return 0  # вход — уменьшение кадра в полном разрешении, как на процессоре
+
+    def batch_size(self) -> int:
+        return max(1, self.batch)
+
+    def predict(self, model: LoadedModel, ctxs: Sequence[PhotoContext]) -> list[Faces]:
+        plans = [(ctx.record.size, self._inputs(ctx.rgb(), ctx.record.size)) for ctx in ctxs]
+        images = [
+            np.asarray(cv2.cvtColor(img, cv2.COLOR_RGB2BGR), np.uint8)
+            for _, inputs in plans
+            for _, img, _ in inputs
+        ]
+        rows = iter(model.faces(images, score=self.score_threshold, nms=self.nms_threshold))
+        model_id = f"{YUNET.name}@{YUNET.sha256[:16]}"
+        return [
+            self._faces(model_id, frame, [(scale, rs, next(rows)) for scale, _, rs in inputs])
+            for frame, inputs in plans
+        ]
+
+
+@dataclass(frozen=True)
+class FaceStage(PhotoStage[Faces]):
+    implementation: ClassVar[str] = "faces.yunet-facemesh"
+    # 2: улыбка (Blendshape); 3: поза головы; 4: поза мелких лиц; 5: видна ли радужка;
+    # 6: находки детектора — из стадии FaceDetectionStage
+    version: ClassVar[int] = 6
+    provides: ClassVar[Role[Any]] = FACES
+    requires: ClassVar[tuple[Role[Any], ...]] = (FACE_DETECTIONS,)
+
     confirmed_score: float = 0.9  # без подтверждения сеткой лицо остаётся только с такой
     mesh_min_face: float = 40.0  # px канонического кадра; мельче — без сетки
     presence: float = 0.5  # порог присутствия лица по сетке (как min_face_presence в MediaPipe)
@@ -238,33 +380,13 @@ class FaceStage(PhotoStage[Faces]):
     converged_shift: float = 0.01  # сдвиг точек за проход, доля межзрачкового: сошлось
 
     def run(self, ctx: PhotoContext) -> Faces:
+        detections = ctx.require(FACE_DETECTIONS).items
+        if not detections:  # без лиц кадр не декодируется
+            return Faces(face_models(default_models_dir()).model_id, ())
         models = face_models(default_models_dir())
         rgb = ctx.rgb()
-        frame = ctx.record.size
-        merged = merge_multiscale(self._candidates(models, rgb, frame))
-        faces = [self._face(models, rgb, c.value) for c in merged]
+        faces = [self._face(models, rgb, detection_of(f)) for f in detections]
         return Faces(models.model_id, tuple(f for f in faces if f is not None))
-
-    def _candidates(
-        self, models: FaceModels, rgb: RGB8, frame: Size
-    ) -> list[Candidate[FaceDetection]]:
-        base_size = frame.fit_within(max(self.scales))
-        base = resize_area(rgb, base_size)
-        out = []
-        for scale in self.scales:
-            size = frame.fit_within(scale)
-            image = base if size == base_size else resize_area(base, size)
-            to_canonical = Rescale(size, frame)
-            for row in models.detect(image, self.score_threshold, self.nms_threshold):
-                det = to_detection(row, to_canonical, frame)
-                if det is None:
-                    continue
-                keypoints = Keypoints(
-                    FACE5, det.points.astype(np.float32), np.full(5, det.score, np.float32)
-                )
-                side = model_size(det.box, frame, size.long_side)
-                out.append(Candidate("face", det.box, det.score, scale, side, None, keypoints, det))
-        return out
 
     def _mesh(self, models: FaceModels, rgb: RGB8, roi: Roi) -> MeshResult | None:
         """Сетка в лучшей ориентации или None, если лица в кропе нет.

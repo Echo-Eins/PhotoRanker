@@ -15,7 +15,7 @@ from photoranker.pipeline.roles import SUBJECTS
 from photoranker.pipeline.runner import Runner
 from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog, photo_scope
@@ -42,7 +42,14 @@ def test_one_subject_per_person(tmp_path: Path) -> None:
         shutil.copy(Path(__file__).parent / "data" / "faces" / name, shoot / name)
     write_jpeg(shoot / "astronaut.jpg", real_rgb("astronaut"))
     pipeline = Pipeline(
-        (FaceStage(), YoloDetectionStage(), YoloPoseStage(), AnimalStage(), SubjectsStage())
+        (
+            FaceDetectionStage(),
+            FaceStage(),
+            YoloDetectionStage(),
+            YoloPoseStage(),
+            AnimalStage(),
+            SubjectsStage(),
+        )
     )
     with Catalog(tmp_path / "lib.db") as catalog:
         s, _ = ingest_directory(catalog, shoot, "s")

@@ -1,40 +1,51 @@
 """Исполнитель конвейера над съёмкой.
 
-Покадровые стадии делятся на волны: стадия, которой нужен результат стадии с другим
-ресурсом (CPU ↔ модели), идёт в следующую волну, остальные — в волну своих зависимостей.
-Внутри волны CPU-стадии исполняет пул процессов, а модельные — исполнитель моделей
-(photoranker.pipeline.models) в отдельном потоке, одновременно: карта резкости и
-детекция друг от друга не зависят и считаются параллельно. Между волнами — барьер:
-следующая волна берёт готовые результаты из каталога.
+Покадровые стадии идут потоком: роль кадра уходит в работу, как только посчитаны её
+зависимости, — без барьеров между «волнами». Ресурсов два, и они работают одновременно:
+- пул процессов (CPU): задача — кадр со всеми его готовыми CPU-ролями и теми, что от них
+  зависят внутри той же задачи, чтобы изображение декодировалось один раз;
+- исполнитель моделей (photoranker.pipeline.models) в отдельном потоке: модели и ядра на
+  видеокарте пачками из очереди задач (GpuInbox).
+Где идёт стадия с двумя исполнениями (карта резкости, детектор лиц) и сколько процессов
+запускать, решает план (photoranker.pipeline.scheduler): по умолчанию — место стадии по
+умолчанию (resource) и default_workers(), с auto=True — аппаратный планировщик по ценам стадий
+этой машины.
 
-Для каждой волны:
-1. План: какие роли каждого кадра ещё не посчитаны с текущим отпечатком. Посчитанное
-   не повторяется; результат с ошибкой не повторяется без retry_failed (битый файл не
-   исправится сам); стадия, у которой зависимость завершилась ошибкой, пропускается.
-   Временный сбой (нехватка видеопамяти) в каталог не пишется: роль остаётся не
-   посчитанной, а зависящие от неё стадии следующих волн ждут следующего анализа.
-2. CPU-задача = кадр со всеми его недостающими CPU-ролями волны, чтобы изображение
-   декодировалось один раз; задачи идут в пул окном ограниченного размера. Рабочие
-   процессы читают каталог только для чтения; пишет главный процесс, пачками.
-3. Модельные роли — пачками через процесс моделей (модели загружаются один раз).
-После всех волн — стадии уровня съёмки, в главном процессе.
+Ход:
+1. Состояние ролей каждого кадра — по каталогу: посчитанное с текущим отпечатком не
+   повторяется; результат с ошибкой не повторяется без retry_failed (битый файл не исправится
+   сам); роль, у которой зависимость завершилась ошибкой, пропускается.
+2. Готовые роли кадра уходят в пул или в очередь моделей. Продолжение начатого кадра идёт
+   раньше нового: кадры заканчиваются по порядку съёмки и не держат память. Результаты
+   зависимостей, посчитанные в этом запуске, едут с задачей (PhotoTask.inputs) — ждать записи
+   в каталог не нужно; рабочие процессы читают каталог только для чтения, пишет главный
+   процесс, пачками.
+3. Временный сбой (нехватка видеопамяти) в каталог не пишется: роль остаётся не посчитанной,
+   а зависящие от неё стадии ждут следующего анализа.
+После всех кадров — стадии уровня съёмки, в главном процессе; затем цены стадий этого запуска
+идут в каталог (stage_costs) — по ним планировщик решает в следующий раз.
 
 Ошибка стадии на одном кадре записывается как результат со статусом error и не
-останавливает обработку остальных. Прерывание (Ctrl+C) сохраняет всё готовое: при
-следующем запуске работа продолжится с того же места.
+останавливает обработку остальных. Упавший или зависший процесс пула не валит анализ:
+подозреваемые кадры считаются по одному в отдельном процессе, и виновник получает ошибку.
+Прерывание (Ctrl+C, cancel) сохраняет всё готовое: при следующем запуске работа продолжится с
+того же места.
 """
 
 import contextlib
 import functools
 import hashlib
+import heapq
+import itertools
 import json
 import os
 import queue
 import signal
+import statistics
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
@@ -47,12 +58,20 @@ import cv2
 import photoranker
 from photoranker.domain.edits import Edit
 from photoranker.domain.photo import PhotoId, PhotoRecord, Shoot
+from photoranker.pipeline import scheduler
 from photoranker.pipeline.context import LocalPhotoContext, LocalShootContext
 from photoranker.pipeline.limits import limit_memory
-from photoranker.pipeline.models import ModelExecutor, ModelRuntime, ModelsUnavailableError
+from photoranker.pipeline.models import (
+    GpuInbox,
+    ModelExecutor,
+    ModelRuntime,
+    ModelsUnavailableError,
+    gpu_capable,
+)
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import Role, Scope
-from photoranker.pipeline.stage import PhotoStage, Resource, ShootStage
+from photoranker.pipeline.scheduler import Plan
+from photoranker.pipeline.stage import PhotoStage, Resource, ShootStage, resources_of
 from photoranker.pipeline.tasks import (
     MissingArtifactError,
     PhotoTask,
@@ -72,7 +91,6 @@ def default_workers() -> int:
     return max(1, min(8, (os.cpu_count() or 2) // 2))
 
 
-@functools.cache
 @functools.cache
 def code_version() -> str:
     """Версия пакета и коммит (с пометкой о незакоммиченных изменениях), если есть git. Один
@@ -115,6 +133,7 @@ class RunReport:
     elapsed_s: float = 0.0
     model_device: str | None = None
     failures: list[tuple[str, str, str]] = field(default_factory=list)  # (область, роль, ошибка)
+    plan: dict[str, Any] | None = None  # где шли стадии и сколько процессов (scheduler.Plan)
 
     def as_json(self) -> str:
         return json.dumps(
@@ -126,13 +145,19 @@ class RunReport:
                 "deferred": self.deferred,
                 "elapsed_s": round(self.elapsed_s, 3),
                 "model_device": self.model_device,
-            }
+                "plan": self.plan,
+            },
+            ensure_ascii=False,
         )
 
 
-def assign_waves(stages: Sequence[PhotoStage[Any]]) -> dict[str, int]:
-    """Номер волны каждой покадровой роли: смена ресурса между зависимостями — новая волна.
-    stages — в порядке исполнения (зависимости раньше)."""
+def assign_waves(
+    stages: Sequence[PhotoStage[Any]],
+    resource_of: Callable[[PhotoStage[Any]], Resource] = lambda s: s.resource,
+) -> dict[str, int]:
+    """Номер «этапа» каждой покадровой роли: смена ресурса между зависимостями — следующий
+    этап. Исполнитель идёт потоком, без барьеров; этапы — для хода в интерфейсе. stages —
+    в порядке исполнения (зависимости раньше)."""
     by_name = {s.provides.name: s for s in stages}
     waves: dict[str, int] = {}
     for stage in stages:
@@ -141,7 +166,7 @@ def assign_waves(stages: Sequence[PhotoStage[Any]]) -> dict[str, int]:
             upstream = by_name.get(dep.name)
             if upstream is None:
                 continue
-            step = 0 if upstream.resource is stage.resource else 1
+            step = 0 if resource_of(upstream) is resource_of(stage) else 1
             wave = max(wave, waves[dep.name] + step)
         waves[stage.provides.name] = wave
     return waves
@@ -150,7 +175,7 @@ def assign_waves(stages: Sequence[PhotoStage[Any]]) -> dict[str, int]:
 def execute_photo_task(task: PhotoTask, pipeline: Pipeline, catalog: Catalog) -> TaskResult:
     """Посчитать CPU-роли одного кадра — в рабочем процессе (или в главном при workers=0)."""
     ctx = LocalPhotoContext(
-        task.record, Path(task.path), artifact_loader(catalog, pipeline, task.record)
+        task.record, Path(task.path), artifact_loader(catalog, pipeline, task.record, task.inputs)
     )
     failed: set[str] = set()
     results: list[StageResult] = []
@@ -179,7 +204,8 @@ def execute_photo_task(task: PhotoTask, pipeline: Pipeline, catalog: Catalog) ->
                 results.append(StageResult(name, "error", None, describe_error(exc), elapsed))
                 continue
             ctx.provide(stage.provides, value)
-            results.append(StageResult(name, "ok", payload, None, time.perf_counter() - started))
+            elapsed = time.perf_counter() - started
+            results.append(StageResult(name, "ok", payload, None, elapsed, "cpu"))
     finally:
         ctx.release()
     return TaskResult(task.record.id, tuple(results))
@@ -194,6 +220,7 @@ def _worker_init(pipeline: Pipeline, catalog_path: str, memory_limit: int | None
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     limit_memory(memory_limit)
     cv2.setNumThreads(1)  # параллелизм — процессами; потоки OpenCV внутри только мешали бы
+    scheduler.lower_priority()  # компьютер отзывчив, пока идёт анализ
     global _worker_state
     _worker_state = (pipeline, Catalog(Path(catalog_path), readonly=True))
 
@@ -216,6 +243,33 @@ def _worker_run(task: PhotoTask) -> TaskResult:
     return execute_photo_task(task, pipeline, catalog)
 
 
+# Состояние роли кадра в запуске.
+OK, ERROR, TODO, RUNNING, BLOCKED, DEFERRED = (
+    "ok",
+    "error",
+    "todo",
+    "running",
+    "blocked",
+    "deferred",
+)
+
+
+@dataclass(slots=True)
+class _Frame:
+    """Кадр в запуске: что с каждой его ролью и результаты этого запуска для зависимых задач."""
+
+    order: int  # по времени съёмки
+    record: PhotoRecord
+    path: str
+    state: dict[str, str]
+    fresh: dict[str, Encoded] = field(default_factory=dict)
+    started: bool = False  # хотя бы одна задача кадра ушла в работу
+    megapixels: float = 0.0
+
+    def finished(self) -> bool:
+        return all(s not in (TODO, RUNNING) for s in self.state.values())
+
+
 class Runner:
     def __init__(
         self,
@@ -228,6 +282,8 @@ class Runner:
         memory_limit: int | None = None,
         task_timeout_s: float | None = None,
         relieve_memory: Callable[[], bool] | None = None,
+        auto: bool = False,
+        placement: Mapping[str, Resource] | None = None,
     ) -> None:
         """keep_models — не закрывать процесс моделей после run: сервер считает загружаемые
         кадры порциями, и запуск моделей (секунды) не должен ложиться на каждую порцию.
@@ -240,20 +296,27 @@ class Runner:
         считаются по одному в отдельном процессе, и виновник получает ошибку в каталоге.
 
         relieve_memory — попросить других пользователей видеокарты её отпустить, когда
-        модели не хватает памяти даже на один кадр (ModelExecutor)."""
+        модели не хватает памяти даже на один кадр (ModelExecutor).
+
+        auto — место стадий с двумя исполнениями и число процессов выбирает аппаратный
+        планировщик (pipeline.scheduler), если они не заданы явно (workers, placement);
+        иначе — место по умолчанию у каждой стадии и default_workers()."""
         self.catalog = catalog
         self.pipeline = pipeline
-        self.workers = default_workers() if workers is None else workers
+        self.workers = workers
         self.models = models
         self.keep_models = keep_models
         self.memory_limit = memory_limit
         self.task_timeout_s = task_timeout_s
         self.relieve_memory = relieve_memory
+        self.auto = auto
+        self.placement = dict(placement or {})
         self.flush_every = 16  # результатов кадров на одну транзакцию записи
         # …но не реже раза в секунду: убитый посреди анализа процесс теряет не больше
         # секунды работы — остальное при следующем запуске берётся из каталога
         self.flush_interval_s = 1.0
         self._executor: ModelExecutor | None = None
+        self._plan: Plan | None = None
 
     def close(self) -> None:
         if self._executor is not None:
@@ -265,6 +328,72 @@ class Runner:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+    # ---- план ----
+
+    def _executor_for(self) -> ModelExecutor:
+        if self._executor is None:
+            assert self.models is not None
+            self._executor = ModelExecutor(
+                self.models, self.pipeline, self.catalog.path, self.relieve_memory
+            )
+        return self._executor
+
+    def _make_plan(
+        self,
+        stages: Sequence[PhotoStage[Any]],
+        records: Sequence[PhotoRecord],
+        frames: Sequence[_Frame] = (),
+    ) -> Plan:
+        for role, where in self.placement.items():
+            stage = self.pipeline.stage(role)
+            if where not in resources_of(stage):
+                raise ValueError(f"{stage.implementation} не исполняется на {where}")
+        models = self.models is not None
+        mps = [r.size.width * r.size.height / 1e6 for r in records] or [12.0]
+        if not self.auto:
+            placement = {
+                s.provides.name: self.placement.get(s.provides.name, s.resource) for s in stages
+            }
+            workers = default_workers() if self.workers is None else self.workers
+            return Plan(placement, workers, 0.0, 0.0, "место по умолчанию")
+        gpu = None
+        if models and any(gpu_capable(s) for s in stages):
+            try:
+                gpu = self._executor_for().worker.device()
+            except Exception:  # процесс моделей не поднялся — ошибка придёт при загрузке модели
+                gpu = None
+        hw = scheduler.detect_hardware(gpu)
+        measured = {
+            (c.implementation, c.device): scheduler.StageCost(
+                c.implementation, c.version, c.device, c.frames, c.seconds, c.megapixels
+            )
+            for c in self.catalog.stage_costs(hw.host)
+        }
+        costs = scheduler.Costs(measured, hw.gpu)
+        todo = None
+        if frames:  # посчитанное берётся из каталога: в нагрузку — только то, что нужно
+            todo = {
+                s.provides.name: sum(f.state[s.provides.name] == TODO for f in frames) / len(frames)
+                for s in stages
+            }
+        return scheduler.make_plan(
+            stages,
+            hw,
+            costs,
+            megapixels=statistics.median(mps),
+            max_megapixels=max(mps),
+            workers=self.workers,
+            placement=self.placement or None,
+            models=models,
+            todo=todo,
+        )
+
+    def _resource(self, stage: PhotoStage[Any]) -> Resource:
+        assert self._plan is not None
+        return self._plan.placement.get(stage.provides.name, stage.resource)
+
+    # ---- запуск ----
 
     def run(
         self,
@@ -279,59 +408,39 @@ class Runner:
     ) -> RunReport:
         """cancel — событие остановки: проверяется после каждого кадра; тогда run
         поднимает RunCancelled, а запуск в каталоге отмечается прерванным. on_wave(номер,
-        всего, роли) — перед каждой волной: что сейчас считается (для хода в интерфейсе)."""
+        всего, роли) — перед каждым этапом: что сейчас считается (для хода в интерфейсе)."""
         stages = self.pipeline.closure(roles) if roles else self.pipeline.order
         photo_stages = [s for s in stages if isinstance(s, PhotoStage)]
         shoot_stages = [s for s in stages if isinstance(s, ShootStage)]
-        if any(s.resource is Resource.GPU for s in photo_stages) and self.models is None:
-            raise ModelsUnavailableError(
-                "в конвейере есть модельные стадии, но среда моделей не задана "
-                "(см. docs/MODELS.md или выберите роли без моделей)"
-            )
-        waves = assign_waves(photo_stages)
-
         report = RunReport()
         report.run_id = self.catalog.start_run(
             shoot.id, self.pipeline.describe(stages), code_version()
         )
         started = time.perf_counter()
         status: Literal["done", "failed", "interrupted"] = "failed"
+        timings: list[tuple[str, int, str, float, float]] = []
         try:
+            if cancel is not None and cancel.is_set():
+                raise RunCancelled()
             items = self.catalog.shoot_photos(shoot.id)
-            planned = sum(
-                len(t.roles)
-                for t in self._plan(shoot, items, photo_stages, None, force, retry_failed, None)
-            )
+            records = [rec for _, rec in items]
+            frames = self._frames(shoot, items, photo_stages, report, force, retry_failed)
+            self._plan = self._make_plan(photo_stages, records, frames)
+            report.plan = self._plan.describe()
+            if self.models is None and any(self._resource(s) is Resource.GPU for s in photo_stages):
+                raise ModelsUnavailableError(
+                    "в конвейере есть модельные стадии, но среда моделей не задана "
+                    "(см. docs/MODELS.md или выберите роли без моделей)"
+                )
+            planned = sum(s == TODO for f in frames for s in f.state.values())
             # ход — по всей съёмке (кадры × роли), а не по оставшемуся: после перезапуска или
             # догрузки кадров уже посчитанное — уже сделано, полоса не падает в ноль
-            total = max(planned, len({rec.id for _, rec in items}) * len(photo_stages))
-            done = [total - planned]
-            stopping = [False]
-
-            def tick(result: TaskResult) -> None:
-                done[0] += len(result.results)
-                if progress is not None:
-                    progress(min(done[0], total), total)
-                # Один раз: при остановке пул отдаёт уже готовые кадры через этот же путь,
-                # и они должны сохраниться, а не оборвать сохранение повторной остановкой.
-                if cancel is not None and cancel.is_set() and not stopping[0]:
-                    stopping[0] = True
-                    raise RunCancelled()
-
-            order = sorted(set(waves.values()))
-            for k, wave in enumerate(order):
-                if cancel is not None and cancel.is_set():
-                    raise RunCancelled()
-                emit = {name for name, w in waves.items() if w == wave}
-                if on_wave is not None:
-                    on_wave(
-                        k + 1,
-                        len(order),
-                        [s.provides.name for s in photo_stages if s.provides.name in emit],
-                    )
-                tasks = self._plan(shoot, items, photo_stages, report, force, retry_failed, emit)
-                self._execute_wave(tasks, report, tick)
-            records = [rec for _, rec in items]
+            total = max(planned, len({rec.id for rec in records}) * len(photo_stages))
+            if on_wave is not None and photo_stages:
+                on_wave(1, 1, [s.provides.name for s in photo_stages])
+            self._stream(
+                frames, photo_stages, report, total - planned, total, progress, cancel, timings
+            )
             for stage in shoot_stages:
                 self._run_shoot_stage(stage, shoot, records, report, force, retry_failed)
             status = "done"
@@ -347,20 +456,31 @@ class Runner:
                     self._executor.stop.clear()
             report.elapsed_s = time.perf_counter() - started
             self.catalog.finish_run(report.run_id, status, report.as_json())
+            self._record_costs(timings, report.model_device)
         return report
 
-    def _plan(
+    def _record_costs(
+        self, timings: list[tuple[str, int, str, float, float]], gpu: str | None
+    ) -> None:
+        """Цены стадий этого запуска — в каталог (stage_costs) для следующих планов."""
+        if not timings:
+            return
+        try:
+            host = scheduler.detect_hardware(gpu).host
+            self.catalog.record_stage_costs(host, scheduler.costs_from_results(timings))
+        except Exception:  # цены — подсказка планировщику, а не результат анализа
+            return
+
+    def _frames(
         self,
         shoot: Shoot,
         items: Sequence[tuple[Any, PhotoRecord]],
         stages: Sequence[PhotoStage[Any]],
-        report: RunReport | None,
+        report: RunReport,
         force: bool,
         retry_failed: bool,
-        emit: set[str] | None,
-    ) -> list[PhotoTask]:
-        """Задачи на роли из emit (None — все). Состояние остальных ролей — по каталогу:
-        от него зависит, не заблокирована ли роль ошибкой зависимости."""
+    ) -> list[_Frame]:
+        """Состояние ролей каждого кадра по каталогу."""
         scopes = [photo_scope(rec.id) for _, rec in items]
         cached = {
             s.provides.name: self.catalog.artifact_statuses(
@@ -368,130 +488,238 @@ class Runner:
             )
             for s in stages
         }
-        tasks = []
-        for (loc, rec), scope in zip(items, scopes, strict=True):
-            state: dict[str, str] = {}  # роль → ok | error | todo
-            todo: list[str] = []
+        frames = []
+        for order, ((loc, rec), scope) in enumerate(zip(items, scopes, strict=True)):
+            state: dict[str, str] = {}
             for s in stages:
                 name = s.provides.name
-                counted = report is not None and (emit is None or name in emit)
-                if any(state.get(dep.name) == "error" for dep in s.requires):
-                    state[name] = "error"
-                    if counted:
-                        report.skipped += 1  # type: ignore[union-attr]
-                    continue
-                if emit is not None and any(
-                    state.get(dep.name) == "deferred"
-                    or (dep.name not in emit and cached[dep.name].get(scope) is None)
-                    for dep in s.requires
-                ):
-                    # зависимость прежней волны отложена (временный сбой) — ждать её, а с ней
-                    # и всё, что от этой стадии зависит
-                    state[name] = "deferred"
-                    if counted:
-                        report.skipped += 1  # type: ignore[union-attr]
+                deps = [state.get(d.name) for d in s.requires if d.name in state]
+                if any(d in (ERROR, BLOCKED) for d in deps):
+                    state[name] = BLOCKED
+                    report.skipped += 1
                     continue
                 have = cached[name].get(scope)
-                if force or have is None or (have == "error" and retry_failed):
-                    state[name] = "todo"
-                    if emit is None or name in emit:
-                        todo.append(name)
+                if force or have is None or (have == ERROR and retry_failed):
+                    state[name] = TODO
                 else:
                     state[name] = have
-                    if counted:
-                        report.cached += 1  # type: ignore[union-attr]
-            if todo:
-                tasks.append(PhotoTask(rec, str(shoot.root / loc.rel_path), tuple(todo)))
-        return tasks
+                    report.cached += 1
+            mp = rec.size.width * rec.size.height / 1e6
+            frames.append(_Frame(order, rec, str(shoot.root / loc.rel_path), state, megapixels=mp))
+        return frames
 
-    def _split(self, tasks: list[PhotoTask]) -> tuple[list[PhotoTask], list[PhotoTask]]:
-        cpu, gpu = [], []
-        for task in tasks:
-            mine = [r for r in task.roles if self.pipeline.stage(r).resource is Resource.CPU]
-            theirs = [r for r in task.roles if r not in mine]
-            if mine:
-                cpu.append(PhotoTask(task.record, task.path, tuple(mine)))
-            if theirs:
-                gpu.append(PhotoTask(task.record, task.path, tuple(theirs)))
-        return cpu, gpu
+    def _group(
+        self, frame: _Frame, stages: Sequence[PhotoStage[Any]], where: Resource
+    ) -> list[str]:
+        """Готовые роли кадра на ресурсе where и зависящие от них там же — одной задачей."""
+        group: list[str] = []
+        for s in stages:
+            name = s.provides.name
+            if frame.state[name] != TODO or self._resource(s) is not where:
+                continue
+            deps = [d.name for d in s.requires if d.name in frame.state]
+            if all(frame.state[d] == OK or d in group for d in deps):
+                group.append(name)
+        return group
 
-    def _execute_wave(
-        self, tasks: list[PhotoTask], report: RunReport, tick: Callable[[TaskResult], None]
+    def _task(self, frame: _Frame, roles: list[str]) -> PhotoTask:
+        needed = {d.name for r in roles for d in self.pipeline.stage(r).requires} - set(roles)
+        inputs = tuple((n, frame.fresh[n]) for n in sorted(needed) if n in frame.fresh)
+        for r in roles:
+            frame.state[r] = RUNNING
+        frame.started = True
+        return PhotoTask(frame.record, frame.path, tuple(roles), inputs)
+
+    def _propagate(
+        self, frame: _Frame, stages: Sequence[PhotoStage[Any]], report: RunReport
     ) -> None:
-        if not tasks:
-            return
-        cpu_tasks, gpu_tasks = self._split(tasks)
+        """Роли, у которых зависимость с ошибкой или отложена, уже не посчитаются в этом запуске."""
+        for s in stages:
+            name = s.provides.name
+            if frame.state[name] != TODO:
+                continue
+            deps = [frame.state[d.name] for d in s.requires if d.name in frame.state]
+            if any(d in (ERROR, BLOCKED) for d in deps):
+                frame.state[name] = BLOCKED
+                report.skipped += 1
+            elif any(d == DEFERRED for d in deps):
+                frame.state[name] = DEFERRED
+                report.skipped += 1
+
+    def _stream(
+        self,
+        frames: list[_Frame],
+        stages: Sequence[PhotoStage[Any]],
+        report: RunReport,
+        done_before: int,
+        total: int,
+        progress: Progress | None,
+        cancel: threading.Event | None,
+        timings: list[tuple[str, int, str, float, float]],
+    ) -> None:
+        by_id = {f.record.id: f for f in frames}
+        done = [done_before]
         pending: list[TaskResult] = []
-        flushed = time.monotonic()
+        flushed = [time.monotonic()]
+        stopping = [False]
+        seq = itertools.count()
+        cpu_queue: list[tuple[int, int, int, PhotoTask]] = []  # (новый кадр?, порядок, №, задача)
+        gpu_running = 0
+        dirty: set[int] = set(range(len(frames)))  # кадры, у которых могли появиться готовые роли
+        gpu_roles = {s.provides.name for s in stages if self._resource(s) is Resource.GPU}
+        # ролей видеокарты, которые ещё не ушли в работу и не отпали: 0 — новых задач не будет
+        gpu_waiting = [
+            sum(st == TODO for f in frames for r, st in f.state.items() if r in gpu_roles)
+        ]
 
         def collect(result: TaskResult) -> None:
-            nonlocal flushed
+            frame = by_id[result.photo]
+            before = sum(frame.state[r] == TODO for r in gpu_roles)
+            for r in result.results:
+                state = {"ok": OK, "error": ERROR, "skipped": BLOCKED, "deferred": DEFERRED}[
+                    r.status
+                ]
+                frame.state[r.role] = state
+                if r.status == "ok" and r.payload is not None:
+                    frame.fresh[r.role] = r.payload
+                    stage = self.pipeline.stage(r.role)
+                    timings.append(
+                        (
+                            stage.implementation,
+                            stage.version,
+                            r.device or "cpu",
+                            r.elapsed_s,
+                            frame.megapixels,
+                        )
+                    )
+            self._propagate(frame, stages, report)
+            gpu_waiting[0] -= before - sum(frame.state[r] == TODO for r in gpu_roles)
+            dirty.add(frame.order)
+            if frame.finished():
+                frame.fresh.clear()
             pending.append(result)
             now = time.monotonic()
-            if len(pending) >= self.flush_every or now - flushed >= self.flush_interval_s:
+            if len(pending) >= self.flush_every or now - flushed[0] >= self.flush_interval_s:
                 self._store(pending, report)
                 pending.clear()
-                flushed = now
-            tick(result)
+                flushed[0] = now
+            done[0] += len(result.results)
+            if progress is not None:
+                progress(min(done[0], total), total)
+            # Один раз: при остановке пул отдаёт уже готовые кадры через этот же путь,
+            # и они должны сохраниться, а не оборвать сохранение повторной остановкой.
+            if cancel is not None and cancel.is_set() and not stopping[0]:
+                stopping[0] = True
+                raise RunCancelled()
 
+        inbox: GpuInbox | None = None
         model_results: queue.Queue[tuple[str, object]] = queue.Queue()
-        thread = None
-        if gpu_tasks:
-            if self._executor is None:
-                assert self.models is not None
-                self._executor = ModelExecutor(
-                    self.models, self.pipeline, self.catalog.path, self.relieve_memory
-                )
-            executor = self._executor
+        thread: threading.Thread | None = None
 
-            def run_models() -> None:
-                try:
-                    for result in executor.execute(gpu_tasks):
-                        model_results.put(("result", result))
-                except BaseException as exc:
-                    model_results.put(("error", exc))
-                finally:
-                    model_results.put(("done", None))
+        def dispatch() -> None:
+            """Готовые задачи изменившихся кадров — в очередь пула и в очередь моделей."""
+            nonlocal inbox, thread, gpu_running
+            for order in sorted(dirty):
+                frame = frames[order]
+                if frame.finished():
+                    continue
+                cpu = self._group(frame, stages, Resource.CPU)
+                if cpu:
+                    task = self._task(frame, cpu)
+                    heapq.heappush(
+                        cpu_queue, (0 if frame.started else 1, frame.order, next(seq), task)
+                    )
+                gpu = self._group(frame, stages, Resource.GPU)
+                if gpu:
+                    gpu_waiting[0] -= len(gpu)
+                    task = self._task(frame, gpu)
+                    if inbox is None:
+                        inbox = GpuInbox()
+                        thread = self._models_thread(inbox, model_results)
+                    inbox.put(task)
+                    gpu_running += 1
+            dirty.clear()
 
-            thread = threading.Thread(target=run_models, name="models", daemon=True)
-            thread.start()
-
-        models_done = thread is None
-
-        def drain(block: bool = False) -> None:
-            nonlocal models_done
-            while not models_done:
+        def drain(block: bool = False) -> bool:
+            """Результаты моделей; True — что-то пришло."""
+            nonlocal gpu_running, thread
+            got = False
+            while thread is not None:
                 try:
                     kind, value = (
                         model_results.get(timeout=0.05) if block else model_results.get_nowait()
                     )
                 except queue.Empty:
-                    return
+                    return got
+                block = False
                 if kind == "result":
+                    gpu_running -= 1
                     collect(value)  # type: ignore[arg-type]
+                    got = True
                 elif kind == "error":
                     raise value  # type: ignore[misc]
                 else:
-                    models_done = True
+                    thread = None
+            return got
+
+        def close_inbox_if_idle() -> None:
+            # Новых задач видеокарте не будет, если у кадров не осталось ролей на видеокарте,
+            # которые ещё ждут: тогда очередь закрывается, и исполнитель не ждёт пачку зря.
+            if inbox is not None and gpu_waiting[0] <= 0:
+                inbox.close()
 
         try:
-            if cpu_tasks:
-                if self.workers == 0:
-                    for task in cpu_tasks:
+            dispatch()
+            close_inbox_if_idle()
+            if self.workers_for_run() == 0:
+                while cpu_queue or gpu_running:
+                    if cpu_queue:
+                        task = heapq.heappop(cpu_queue)[3]
                         collect(execute_photo_task(task, self.pipeline, self.catalog))
                         drain()
-                else:
-                    self._execute_pool(cpu_tasks, collect, drain)
-            while not models_done:
-                drain(block=True)
+                    elif not drain(block=True) and thread is None and gpu_running:
+                        raise RuntimeError("исполнитель моделей остановился, не отдав кадры")
+                    dispatch()
+                    close_inbox_if_idle()
+            else:
+                self._pool_loop(
+                    cpu_queue, collect, drain, dispatch, close_inbox_if_idle, lambda: gpu_running
+                )
         except BaseException:
             if self._executor is not None:
                 self._executor.stop.set()
+            if inbox is not None:
+                inbox.close()
             if thread is not None:
                 thread.join(timeout=30)
             raise
         finally:
             self._store(pending, report)
+
+    def _models_thread(
+        self, inbox: GpuInbox, out: queue.Queue[tuple[str, object]]
+    ) -> threading.Thread:
+        """Поток исполнителя моделей: результаты кадров — в out, в конце — «done»."""
+        executor = self._executor_for()
+
+        def run_models() -> None:
+            try:
+                for result in executor.serve(inbox):
+                    out.put(("result", result))
+            except BaseException as exc:
+                out.put(("error", exc))
+            finally:
+                out.put(("done", None))
+
+        thread = threading.Thread(target=run_models, name="models", daemon=True)
+        thread.start()
+        return thread
+
+    def workers_for_run(self) -> int:
+        assert self._plan is not None
+        return self._plan.workers
+
+    # ---- пул процессов ----
 
     def _pool(self, workers: int) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -500,23 +728,70 @@ class Runner:
             initargs=(self.pipeline, str(self.catalog.path), self.memory_limit),
         )
 
-    def _execute_pool(
+    def _pool_loop(
         self,
-        tasks: list[PhotoTask],
+        cpu_queue: list[tuple[int, int, int, PhotoTask]],
         collect: Callable[[TaskResult], None],
-        drain: Callable[[], None],
+        drain: Callable[..., bool],
+        dispatch: Callable[[], None],
+        close_inbox_if_idle: Callable[[], None],
+        gpu_running: Callable[[], int],
     ) -> None:
-        """Задачи — в пул окном 2 × workers. Пул сломался (процесс упал или завис) —
-        задачи, бывшие в работе, идут в карантин: по одной, каждая в своём процессе; та,
-        что роняет процесс и там, получает ошибку. Остальное — снова в общий пул."""
-        remaining = list(tasks)
-        while remaining:
-            suspects, remaining = self._pool_pass(remaining, collect, drain)
-            if suspects:
-                self._check_workers()
-            for task in suspects:
-                collect(self._isolated(task))
-                drain()
+        """Задачи — в пул окном 2 × workers. Пул сломался (процесс упал или завис) — задачи,
+        бывшие в работе, идут в карантин: по одной, каждая в своём процессе; та, что роняет
+        процесс и там, получает ошибку. Остальное — снова в общий пул."""
+        workers = self.workers_for_run()
+        window = 2 * workers
+        pool = self._pool(workers)
+        running: dict[Future[TaskResult], PhotoTask] = {}
+        last_done = time.monotonic()
+        try:
+            while cpu_queue or running or gpu_running():
+                while cpu_queue and len(running) < window:
+                    task = heapq.heappop(cpu_queue)[3]
+                    running[pool.submit(_worker_run, task)] = task
+                broken = False
+                if running:
+                    finished, _ = wait(running, timeout=0.05, return_when=FIRST_COMPLETED)
+                    for fut in finished:
+                        try:
+                            result = fut.result()
+                        except BrokenProcessPool:
+                            broken = True
+                            break
+                        del running[fut]
+                        collect(result)
+                        last_done = time.monotonic()
+                    timeout = self.task_timeout_s
+                    if (
+                        not broken
+                        and not finished
+                        and timeout
+                        and time.monotonic() - last_done > timeout
+                    ):
+                        broken = True
+                    drain()
+                else:
+                    drain(block=True)
+                if broken:
+                    suspects = self._broken(pool, running, collect)
+                    running.clear()
+                    self._check_workers()
+                    for task in suspects:
+                        collect(self._isolated(task))
+                        drain()
+                    pool = self._pool(workers)
+                    last_done = time.monotonic()
+                dispatch()
+                close_inbox_if_idle()
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            for fut in running:
+                if _succeeded(fut):
+                    with contextlib.suppress(RunCancelled):
+                        collect(fut.result())
+            raise
+        pool.shutdown(wait=True)
 
     def _check_workers(self) -> None:
         """Пустой вызов в свежем процессе. Не прошёл — дело не в кадрах, а в среде (процесс
@@ -534,57 +809,12 @@ class Runner:
                 pool.kill_workers()
             pool.shutdown(wait=True, cancel_futures=True)
 
-    def _pool_pass(
-        self,
-        tasks: list[PhotoTask],
-        collect: Callable[[TaskResult], None],
-        drain: Callable[[], None],
-    ) -> tuple[list[PhotoTask], list[PhotoTask]]:
-        """Один заход пула: ([], []) — всё готово; иначе (бывшие в работе, не начатые)."""
-        window = 2 * self.workers
-        queue_iter = iter(tasks)
-        pool = self._pool(self.workers)
-        running: dict[Future[TaskResult], PhotoTask] = {}
-        last_done = time.monotonic()
-        try:
-            exhausted = False
-            while running or not exhausted:
-                while not exhausted and len(running) < window:
-                    task = next(queue_iter, None)
-                    if task is None:
-                        exhausted = True
-                    else:
-                        running[pool.submit(_worker_run, task)] = task
-                if running:
-                    finished, _ = wait(running, timeout=0.05, return_when=FIRST_COMPLETED)
-                    for fut in finished:
-                        try:
-                            result = fut.result()
-                        except BrokenProcessPool:
-                            return self._broken(pool, running, queue_iter, collect)
-                        del running[fut]
-                        collect(result)
-                        last_done = time.monotonic()
-                    timeout = self.task_timeout_s
-                    if not finished and timeout and time.monotonic() - last_done > timeout:
-                        return self._broken(pool, running, queue_iter, collect)
-                drain()
-        except BaseException:
-            pool.shutdown(wait=True, cancel_futures=True)
-            for fut in running:
-                if fut.done() and not fut.cancelled() and fut.exception() is None:
-                    collect(fut.result())
-            raise
-        pool.shutdown(wait=True)
-        return [], []
-
     @staticmethod
     def _broken(
         pool: ProcessPoolExecutor,
         running: dict[Future[TaskResult], PhotoTask],
-        rest: Iterator[PhotoTask],
         collect: Callable[[TaskResult], None],
-    ) -> tuple[list[PhotoTask], list[PhotoTask]]:
+    ) -> list[PhotoTask]:
         """Пул сломан: готовое — сохранить, бывшее в работе — в подозреваемые."""
         with contextlib.suppress(ProcessLookupError, ValueError):
             pool.kill_workers()
@@ -595,7 +825,7 @@ class Runner:
                 collect(fut.result())
             else:
                 suspects.append(task)
-        return suspects, list(rest)
+        return suspects
 
     def _isolated(self, task: PhotoTask) -> TaskResult:
         """Одна задача в своём процессе: упала или зависла и здесь — значит, дело в кадре."""
@@ -639,6 +869,7 @@ class Runner:
                         r.payload,
                         r.error,
                         r.elapsed_s,
+                        device=r.device,
                     )
                 )
                 if r.status == "ok":
@@ -711,6 +942,7 @@ class Runner:
                     error,
                     time.perf_counter() - started,
                     inputs=inputs,
+                    device="cpu",
                 )
             ]
         )

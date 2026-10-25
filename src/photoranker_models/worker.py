@@ -10,12 +10,17 @@
 
 Команды (поле "op"):
     hello                                     версии и исполнители ONNX Runtime
+    device {device}                           → {device}: каким будет исполнитель моделей (cuda:0,
+                                              dml:0, cpu) — планировщику до загрузки моделей
     load {backend, weights, task, device, half, cpu_threads}  → {model_id, device, names}
     predict {key, imgsz, conf, iou, max_det, mask_grid} + изображения RGB uint8 → находки
     embed {key, pool} + изображения RGB uint8 (уже нужного размера) → векторы (N, D)
     restore {key} + плитки RGB uint8 одного размера → восстановленные плитки (N, H, W, 3)
     prompt {key} + кадр 384×384 RGB uint8 → {prompt} (теги DAPE, OSEDiff)
     enhance {key, prompt} + плитки RGB uint8 → плитки OSEDiff того же размера
+    sharpness {key, sizes} + кадры RGB uint8 в полном разрешении (обычно через общую память)
+                                              → по кадру пять массивов карты резкости и noise
+    faces {key, score, nms, top_k} + изображения BGR uint8 → по изображению находки YuNet (N, 15)
 Бэкенд osediff (photoranker_models.osediff) — в среде с torch; импортируется при загрузке.
     shutdown
 Находки кадра — шесть массивов: рамки (N, 4), уверенности (N,), классы (N,), сетки масок
@@ -44,6 +49,8 @@ from photoranker_models.runtime import (
     is_oom,
     onnxruntime_info,
 )
+from photoranker_models.sharpness import SharpnessKernel
+from photoranker_models.yunet import YunetModel
 
 
 class FakeBackend:
@@ -123,6 +130,12 @@ def serve(inp: Any, out: Any) -> None:
                 info: dict[str, Any] = {"ok": True, "python": sys.version.split()[0]}
                 info.update(onnxruntime_info())
                 write_message(out, info)
+            elif op == "device":
+                from photoranker_models.runtime import resolve_device
+
+                write_message(
+                    out, {"ok": True, "device": resolve_device(str(request["device"])).name}
+                )
             elif op == "load":
                 backend = request["backend"]
                 key = request["key"]
@@ -133,6 +146,8 @@ def serve(inp: Any, out: Any) -> None:
                         "embed": EmbedModel,
                         "siglip": SiglipModel,
                         "restore": RestoreModel,
+                        "sharpness": SharpnessKernel,
+                        "yunet": YunetModel,
                     }
                     if backend == "osediff":  # torch — только в этой среде и только здесь
                         from photoranker_models.osediff import OsediffModel
@@ -172,6 +187,23 @@ def serve(inp: Any, out: Any) -> None:
                 m = models[request["key"]]
                 enhanced = np.ascontiguousarray(m.enhance(arrays, request), dtype=np.uint8)
                 write_message(out, {"ok": True}, [enhanced])
+            elif op == "sharpness":
+                m = models[request["key"]]
+                sizes = [(int(w), int(h)) for w, h in request["sizes"]]
+                maps = m.sharpness_batch(
+                    [(a, w, h) for a, (w, h) in zip(arrays, sizes, strict=True)]
+                )
+                fields = ("e1", "e2", "edge_sigma", "sigma_by_angle", "count_by_angle")
+                write_message(
+                    out,
+                    {"ok": True, "noise": [r["noise"] for r in maps], "per_image": len(fields)},
+                    [np.ascontiguousarray(r[f]) for r in maps for f in fields],
+                )
+                del arrays  # виды на общую память отправителя
+            elif op == "faces":
+                m = models[request["key"]]
+                found = m.detect(arrays, request)
+                write_message(out, {"ok": True}, found)
             elif op == "stats":
                 write_message(
                     out,

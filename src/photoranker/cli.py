@@ -53,7 +53,7 @@ from photoranker.pipeline.models import (
     WorkerDiedError,
     default_models_dir,
 )
-from photoranker.pipeline.runner import Runner, default_workers
+from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.setup import analysis_setup
 from photoranker.server.config import ServerConfig
 from photoranker.server.datadir import DataDir
@@ -138,7 +138,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         for warning in setup.warnings:
             print(warning, file=sys.stderr)
         pipeline, runtime, roles = setup.pipeline, setup.runtime, args.role or None
-        runner = Runner(catalog, pipeline, workers=args.workers, models=runtime)
+        runner = Runner(catalog, pipeline, workers=args.workers, models=runtime, auto=True)
         try:
             report = runner.run(
                 shoot,
@@ -155,6 +155,8 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         f"посчитано {report.computed}, из кэша {report.cached}, ошибок {report.failed}, "
         f"пропущено {report.skipped}, {report.elapsed_s:.1f} с{device}"
     )
+    if report.plan is not None:
+        print(f"план: процессов {report.plan['workers']}, {report.plan['reason']}")
     for scope, role, error in report.failures[:20]:
         print(f"  {scope} {role}: {error}")
     return 1 if report.failed else 0
@@ -723,7 +725,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("shoot")
     p.add_argument("--role", action="append", help="только эти роли (и их зависимости)")
     p.add_argument(
-        "--workers", type=int, default=default_workers(), help="процессов (0 — в главном процессе)"
+        "--workers",
+        type=int,
+        default=None,
+        help="процессов (0 — в главном процессе; по умолчанию — по машине, pipeline.scheduler)",
     )
     p.add_argument("--force", action="store_true", help="пересчитать даже готовое")
     p.add_argument("--retry-failed", action="store_true", help="повторить завершившиеся ошибкой")
@@ -819,8 +824,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument(
             "--workers",
             type=int,
-            default=default_workers(),
-            help="процессов анализа (0 — в сервере)",
+            default=None,
+            help="процессов анализа (0 — в сервере; по умолчанию — по машине)",
         )
         p.add_argument(
             "--sharpness-mp",

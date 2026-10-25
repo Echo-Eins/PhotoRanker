@@ -23,6 +23,9 @@ class PhotoTask:
     record: PhotoRecord
     path: str
     roles: tuple[str, ...]  # в порядке исполнения
+    # результаты зависимостей, посчитанные в этом же запуске: задача получает их сразу, а не
+    # ждёт, пока главный процесс запишет их в каталог
+    inputs: tuple[tuple[str, Encoded], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +37,7 @@ class StageResult:
     payload: Encoded | None
     error: str | None
     elapsed_s: float
+    device: str | None = None  # где посчитан: cpu, dml:0, cuda:0
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,12 +53,19 @@ def describe_error(exc: BaseException) -> str:
 
 
 def artifact_loader(
-    catalog: Catalog, pipeline: Pipeline, record: PhotoRecord
+    catalog: Catalog,
+    pipeline: Pipeline,
+    record: PhotoRecord,
+    inputs: tuple[tuple[str, Encoded], ...] = (),
 ) -> Callable[[Role[Any]], object]:
-    """Загрузчик готовых результатов других стадий для кадра (из каталога)."""
+    """Загрузчик готовых результатов других стадий для кадра: из входов задачи (посчитаны в
+    этом запуске), иначе из каталога."""
     scope = photo_scope(record.id)
+    fresh = dict(inputs)
 
     def load(role: Role[Any]) -> object:
+        if role.name in fresh:
+            return decode(role.output, fresh[role.name])
         stored = catalog.artifact(scope, role.name, pipeline.fingerprint(role))
         if stored is None or stored.payload is None:
             raise MissingArtifactError(f"нет готового результата {role.name!r} для {scope}")

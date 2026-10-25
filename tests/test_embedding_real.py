@@ -22,7 +22,7 @@ from photoranker.pipeline.runner import Runner
 from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.series import SeriesStage
 from photoranker.stages.subjects import SubjectsStage
@@ -50,7 +50,14 @@ def test_dinov2_series(tmp_path: Path, photo_factory: Callable[..., Path]) -> No
     write_jpeg(tmp_path / "shoot" / "1.jpg", shifted, taken=datetime(2026, 10, 7, 12, 0, 1))
     photo_factory("2.jpg", "coffee", taken=datetime(2026, 10, 7, 12, 0, 2))
     photo_factory("3.jpg", "chelsea", taken=datetime(2026, 10, 7, 12, 0, 3), orientation=6)
-    stages = (FaceStage(), YoloDetectionStage(), YoloPoseStage(), AnimalStage(), SubjectsStage())
+    stages = (
+        FaceDetectionStage(),
+        FaceStage(),
+        YoloDetectionStage(),
+        YoloPoseStage(),
+        AnimalStage(),
+        SubjectsStage(),
+    )
     pipeline = Pipeline((*stages, EmbeddingStage(), SeriesStage()))
     with Catalog(tmp_path / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")

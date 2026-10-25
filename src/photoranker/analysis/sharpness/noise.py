@@ -14,14 +14,18 @@ QUANTIZATION_NOISE = 1.0 / (255.0 * math.sqrt(12.0))
 поправок, даже если оценка дала меньше (идеально чистая или синтетическая картинка)."""
 
 _IMMERKAER = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], dtype=np.float32)
+# Полосы оценки и доля исключаемых краёв — их же берёт ядро видеокарты (compute.kernel_params).
+STRIP_ROWS = 256
+EDGE_FRACTION = 0.1
+MAX_PIXELS = 6_000_000
 
 
 def estimate_noise_sigma(
     lum: npt.NDArray[np.float32],
     *,
-    strip_rows: int = 256,
-    edge_fraction: float = 0.1,
-    max_pixels: int = 6_000_000,
+    strip_rows: int = STRIP_ROWS,
+    edge_fraction: float = EDGE_FRACTION,
+    max_pixels: int = MAX_PIXELS,
 ) -> float:
     """σ белого шума яркости по Иммеркеру (1996) с исключением краёв (Tai, Yang, 2008).
 
@@ -44,9 +48,9 @@ def estimate_noise_sigma(
 def estimate_noise_sigma_rgb(
     rgb: npt.NDArray[np.uint8],
     *,
-    strip_rows: int = 256,
-    edge_fraction: float = 0.1,
-    max_pixels: int = 6_000_000,
+    strip_rows: int = STRIP_ROWS,
+    edge_fraction: float = EDGE_FRACTION,
+    max_pixels: int = MAX_PIXELS,
 ) -> float:
     """То же по RGB: яркость считается только для полос, которые идут в оценку, — float-копия
     кадра (272 МБ для 68 Мп) не создаётся. Результат равен оценке по полной яркости бит в бит:

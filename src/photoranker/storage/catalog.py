@@ -353,6 +353,25 @@ _MIGRATIONS: tuple[str, ...] = (
     DELETE FROM artifacts
     WHERE status = 'error' AND lower(error) LIKE '%expr=cudnncreate(%';
     """,
+    # 10: где посчитан результат (cpu или исполнитель видеокарты: dml:0, cuda:0) — у стадий с
+    # двумя исполнениями (карта резкости, детектор лиц) место выбирает планировщик; и цены
+    # стадий для планировщика (pipeline.scheduler): сколько стадия тратит на кадр на этой
+    # машине — по прошлым анализам, с затуханием старых
+    """
+    ALTER TABLE artifacts ADD COLUMN device TEXT;
+
+    CREATE TABLE stage_costs (
+        host            TEXT NOT NULL,     -- отпечаток машины: процессор, потоки, видеокарта
+        implementation  TEXT NOT NULL,
+        version         INTEGER NOT NULL,
+        device          TEXT NOT NULL,     -- cpu или исполнитель видеокарты
+        frames          REAL NOT NULL,     -- вес цены: кадров за ней (с затуханием)
+        seconds         REAL NOT NULL,     -- среднее время стадии на кадр
+        megapixels      REAL NOT NULL,     -- средний размер кадра
+        updated_at      TEXT NOT NULL,
+        PRIMARY KEY (host, implementation, version, device)
+    ) STRICT;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -416,6 +435,21 @@ class StoredArtifact:
     elapsed_s: float
     created_at: str | None = None  # когда записан; у ещё не записанного — None
     inputs: str | None = None  # подпись входов (результаты уровня съёмки)
+    device: str | None = (
+        None  # где посчитан: cpu, dml:0, cuda:0; None — неизвестно (до миграции 10)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StageCostRow:
+    """Цена стадии по прошлым анализам этой машины (таблица stage_costs)."""
+
+    implementation: str
+    version: int
+    device: str
+    frames: float
+    seconds: float
+    megapixels: float
 
 
 class SchemaMismatchError(RuntimeError):
@@ -1061,7 +1095,7 @@ class Catalog:
         rows = self._conn.execute(
             f"""
             SELECT DISTINCT a.scope, a.role, a.fingerprint, a.implementation, a.status,
-                   {body}, a.error, a.elapsed_s, a.created_at, a.inputs, l.photo_id
+                   {body}, a.error, a.elapsed_s, a.created_at, a.inputs, a.device, l.photo_id
             FROM photo_locations AS l
             JOIN artifacts AS a ON a.scope = 'photo:' || l.photo_id
             WHERE l.shoot_id = ? AND a.role = ? AND a.fingerprint = ?
@@ -1147,7 +1181,62 @@ class Catalog:
             row["elapsed_s"],
             row["created_at"],
             row["inputs"],
+            row["device"],
         )
+
+    # ---- цены стадий (планировщик) ----
+
+    def stage_costs(self, host: str) -> list[StageCostRow]:
+        rows = self._conn.execute(
+            "SELECT implementation, version, device, frames, seconds, megapixels"
+            " FROM stage_costs WHERE host = ?",
+            (host,),
+        ).fetchall()
+        return [
+            StageCostRow(
+                r["implementation"],
+                r["version"],
+                r["device"],
+                r["frames"],
+                r["seconds"],
+                r["megapixels"],
+            )
+            for r in rows
+        ]
+
+    def record_stage_costs(
+        self,
+        host: str,
+        totals: Mapping[tuple[str, int, str], tuple[int, float, float]],
+        *,
+        decay: float = 0.5,
+        max_frames: float = 2000.0,
+    ) -> None:
+        """Итоги запуска (реализация, версия, device) → (кадров, сумма секунд, сумма
+        мегапикселей) — в средние цены: прежние весят decay от своего веса, вес не больше
+        max_frames (машина меняется: драйверы, нагрев, другие программы)."""
+        with self.transaction() as conn:
+            for (impl, version, device), (n, seconds, mp) in totals.items():
+                if n <= 0:
+                    continue
+                old = conn.execute(
+                    "SELECT frames, seconds, megapixels FROM stage_costs"
+                    " WHERE host = ? AND implementation = ? AND version = ? AND device = ?",
+                    (host, impl, version, device),
+                ).fetchone()
+                w_old = 0.0 if old is None else decay * old["frames"]
+                frames = w_old + n
+                mean_s = ((0.0 if old is None else w_old * old["seconds"]) + seconds) / frames
+                mean_mp = ((0.0 if old is None else w_old * old["megapixels"]) + mp) / frames
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO stage_costs
+                        (host, implementation, version, device, frames, seconds, megapixels,
+                         updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (host, impl, version, device, min(frames, max_frames), mean_s, mean_mp, _now()),
+                )
 
     def artifact_statuses(
         self, role: str, fingerprint: str, scopes: Sequence[str]
@@ -1173,8 +1262,8 @@ class Catalog:
                     """
                     INSERT OR REPLACE INTO artifacts
                         (scope, role, fingerprint, implementation, status, body, arrays, error,
-                         elapsed_s, created_at, inputs)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         elapsed_s, created_at, inputs, device)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         a.scope,
@@ -1188,6 +1277,7 @@ class Catalog:
                         a.elapsed_s,
                         _now(),
                         a.inputs,
+                        a.device,
                     ),
                 )
             self._mark_artifacts(conn, [a.scope for a in items])

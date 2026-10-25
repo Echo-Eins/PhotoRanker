@@ -18,7 +18,7 @@ from photoranker.domain.photo import ShootId, ShootKind
 from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError
+from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError, default_workers
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup
 from photoranker.server import jobs
@@ -105,7 +105,7 @@ STAGE_TEXT = {
 
 def analyze(
     setup: Callable[[], AnalysisSetup],
-    workers: int,
+    workers: int | None,
     *,
     memory_limit: int | None = None,
     task_timeout_s: float | None = None,
@@ -138,6 +138,7 @@ def analyze(
             workers=workers,
             models=s.runtime,
             keep_models=True,
+            auto=True,
             memory_limit=memory_limit,
             task_timeout_s=task_timeout_s,
             relieve_memory=relieve_memory,
@@ -290,7 +291,7 @@ def regroup(
     return run
 
 
-def atlas_job(library: Library, atlas: AtlasService, workers: int) -> Handler:
+def atlas_job(library: Library, atlas: AtlasService, workers: int | None) -> Handler:
     """Атлас библиотеки: «Сходство» (UMAP — дорого, поэтому в задании), клетки, миниатюры,
     страницы. Остальные раскладки считаются по запросу."""
 
@@ -305,7 +306,7 @@ def atlas_job(library: Library, atlas: AtlasService, workers: int) -> Handler:
             ctx.catalog,
             a,
             photo_source(library),
-            workers=max(1, workers),
+            workers=max(1, default_workers() if workers is None else workers),
             say=ctx.say,
             progress=ctx.progress,
             cancelled=ctx.cancelled,
@@ -325,7 +326,7 @@ def handlers(
     library: Library,
     objects: ObjectStore,
     *,
-    workers: int,
+    workers: int | None,
     memory_limit: int | None = None,
     task_timeout_s: float | None = None,
     sandbox: Sandbox | None = None,

@@ -22,7 +22,7 @@ from photoranker.server.groups import GroupKind
 from photoranker.server.manifest import _person
 from photoranker.server.regroup import PEOPLE_SETTING, erase_people, persons
 from photoranker.stages.face_embeddings import FaceEmbeddingStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.storage.catalog import Catalog
 from tests.conftest import write_jpeg
 
@@ -55,7 +55,9 @@ def library(tmp_path: Path) -> tuple[Catalog, dict[str, str]]:
     shoot_with_one_person_thrice(tmp_path / "shoot")
     catalog = Catalog(tmp_path / "lib.db")
     shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
-    Runner(catalog, Pipeline((FaceStage(), FaceEmbeddingStage())), workers=0).run(shoot)
+    Runner(
+        catalog, Pipeline((FaceDetectionStage(), FaceStage(), FaceEmbeddingStage())), workers=0
+    ).run(shoot)
     catalog.set_setting(PEOPLE_SETTING, "1")
     paths = {r.id: loc.rel_path for loc, r in catalog.shoot_photos(shoot.id)}
     return catalog, paths
@@ -64,7 +66,9 @@ def library(tmp_path: Path) -> tuple[Catalog, dict[str, str]]:
 @needs_models
 def test_one_person_in_three_photos(library: tuple[Catalog, dict[str, str]]) -> None:
     catalog, paths = library
-    display = Pipeline((FaceStage(),))  # узнавание — не часть показа: отпечаток тот же
+    display = Pipeline(
+        (FaceDetectionStage(), FaceStage())
+    )  # узнавание — не часть показа: отпечаток тот же
     assert persons(catalog, display)
     (person,) = G.groups(catalog, None, GroupKind.PERSON)
     assert sorted(paths[p] for p in person.members) == ["a.jpg", "b.jpg", "c.jpg"]
@@ -83,7 +87,7 @@ def test_one_person_in_three_photos(library: tuple[Catalog, dict[str, str]]) -> 
 @needs_models
 def test_disabling_erases_faces(library: tuple[Catalog, dict[str, str]]) -> None:
     catalog, _ = library
-    persons(catalog, Pipeline((FaceStage(),)))
+    persons(catalog, Pipeline((FaceDetectionStage(), FaceStage())))
     (person,) = G.groups(catalog, None, GroupKind.PERSON)
     G.remove_from(catalog, person, [person.units[-1]])
     blob = catalog.fetch_one(
@@ -155,13 +159,13 @@ def test_new_face_version_keeps_person_name_and_edits(
     """Приёмка Ф2: пересчёт с новой версией стадии лиц — тот же человек (id), имя
     пользователя и правка «это не она» на месте."""
     catalog, paths = library
-    persons(catalog, Pipeline((FaceStage(),)))
+    persons(catalog, Pipeline((FaceDetectionStage(), FaceStage())))
     (person,) = G.groups(catalog, None, GroupKind.PERSON)
     G.rename(catalog, person.id, "Аня")
     small = next(u for u in person.units if paths[u.split("#")[0]] == "c.jpg")
     G.remove_from(catalog, person, [small])
-    persons(catalog, Pipeline((FaceStage(),)))
-    v2 = Pipeline((FaceStage(), SFaceV2()))
+    persons(catalog, Pipeline((FaceDetectionStage(), FaceStage())))
+    v2 = Pipeline((FaceDetectionStage(), FaceStage(), SFaceV2()))
     for shoot in catalog.shoots():
         Runner(catalog, v2, workers=0).run(shoot)
     marker = catalog.setting("groups.person:library")

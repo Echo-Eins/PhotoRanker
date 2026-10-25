@@ -71,7 +71,7 @@ def animal_pose_model(models_dir: Path) -> AnimalPoseModel:
 @dataclass(frozen=True)
 class AnimalStage(PhotoStage[AnimalPoses]):
     implementation: ClassVar[str] = "animals.rtmpose-ap10k"
-    version: ClassVar[int] = 1
+    version: ClassVar[int] = 2  # 2: проба головы — карта резкости с гистерезисом по всему кадру
     provides: ClassVar[Role[Any]] = ANIMALS
     requires: ClassVar[tuple[Role[Any], ...]] = (DETECTIONS,)
 

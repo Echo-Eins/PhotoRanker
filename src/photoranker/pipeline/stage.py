@@ -5,7 +5,11 @@
     implementation — имя реализации ("sharpness.tiled");
     version        — поднимается при любом изменении, влияющем на результат;
     provides       — роль результата; requires — роли, которые нужны на входе;
-    resource       — CPU или GPU: определяет, где исполнять.
+    resource       — CPU или GPU: где исполнять по умолчанию;
+    resources      — где ещё можно: у стадий с двумя исполнениями (карта резкости, детектор
+                     лиц) — (CPU, GPU), место выбирает планировщик (pipeline.scheduler).
+                     Исполнения дают один результат (до округления float32), поэтому место
+                     в отпечаток не входит.
 Стадия ничего не знает о каталоге, файлах и процессах: изображение и результаты других
 стадий она получает из контекста.
 """
@@ -86,6 +90,7 @@ class _StageBase:
     provides: ClassVar[Role[Any]]
     requires: ClassVar[tuple[Role[Any], ...]] = ()
     resource: ClassVar[Resource] = Resource.CPU
+    resources: ClassVar[tuple[Resource, ...]] = ()  # пусто — только resource
 
     def params(self) -> dict[str, object]:
         return {f.name: getattr(self, f.name) for f in fields(self)}  # type: ignore[arg-type]
@@ -104,6 +109,11 @@ def source_digest(*modules: ModuleType) -> str:
             raise ValueError(f"у модуля {module.__name__} нет файла исходника")
         h.update(Path(module.__file__).read_bytes())
     return h.hexdigest()[:16]
+
+
+def resources_of(stage: _StageBase) -> tuple[Resource, ...]:
+    """Где стадию можно исполнить: resources или единственный resource."""
+    return stage.resources or (stage.resource,)
 
 
 class PhotoStage[T](_StageBase, ABC):

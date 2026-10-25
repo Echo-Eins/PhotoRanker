@@ -48,7 +48,7 @@ class ServerConfig:
     # пространства сверх библиотек (кадр 96 Мп — пик 3,5 ГиБ, 400 Мп — с запасом) и сроком на кадр
     worker_memory_bytes: int | None = 12 << 30
     task_timeout_s: float | None = 600.0
-    workers: int = 2
+    workers: int | None = None  # None — по машине (pipeline.scheduler)
     sharpness_mp: float | None = DEFAULT_MAX_MEGAPIXELS
     models_dir: Path | None = None
     geo_dir: Path | None = None  # справочник мест (fetch-geo); None — geo в кэше (paths)

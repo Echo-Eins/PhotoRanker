@@ -27,7 +27,7 @@ from photoranker.server.datadir import DataDir
 from photoranker.server.services import start
 from photoranker.stages.animals import AnimalStage
 from photoranker.stages.exposure import ExposureStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.probes import FaceProbeStage
 from photoranker.stages.ranking import RankingStage
@@ -75,7 +75,14 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     second = tmp_path / "second"
     write_jpeg(second / "x.jpg", real_rgb("camera"), taken=datetime(2026, 10, 7, 13))
 
-    stages = (SharpnessMapStage(), FaceStage(), FaceProbeStage(), FakeDetection(), FakePose())
+    stages = (
+        SharpnessMapStage(),
+        FaceDetectionStage(),
+        FaceStage(),
+        FaceProbeStage(),
+        FakeDetection(),
+        FakePose(),
+    )
     ranking = (ExposureStage(), FakeEmbedding(), SeriesStage(), RankingStage())
     pipeline = Pipeline((*stages, AnimalStage(), SubjectsStage(), FocusStage(), *ranking))
     path = tmp_path / "lib.db"

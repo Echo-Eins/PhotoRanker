@@ -17,6 +17,7 @@
 - если процесс моделей умер, перезапускает его один раз и повторяет пачку.
 """
 
+import itertools
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ import tempfile
 import threading
 import time
 from abc import ABC, abstractmethod
+from collections import deque
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -49,7 +51,7 @@ from photoranker.pipeline.tasks import (
 )
 from photoranker.storage.catalog import Catalog
 from photoranker.storage.codec import encode
-from photoranker_models.protocol import read_message, write_message
+from photoranker_models.protocol import Arena, read_message, write_message
 
 log = logging.getLogger(__name__)
 
@@ -103,8 +105,12 @@ class ModelRuntime:
 
 @dataclass(frozen=True, slots=True)
 class ModelSpec:
-    backend: str  # "yolo", "embed", "siglip", "restore", "osediff" или "fake" (тесты исполнителя)
-    weights: str  # модель в каталоге моделей без точности: yolo26m-seg → yolo26m-seg-fp16.onnx
+    # "yolo", "embed", "siglip", "restore", "osediff", "yunet", "sharpness" (ядро, без файла)
+    # или "fake" (тесты исполнителя)
+    backend: str
+    # модель в каталоге моделей без точности: yolo26m-seg → yolo26m-seg-fp16.onnx; у yunet —
+    # имя файла целиком, у ядра sharpness — пусто
+    weights: str
     task: str  # "segment", "pose", "embed"
     half: bool = True  # fp16 на видеокарте, если такой файл есть
     options: tuple[tuple[str, Any], ...] = ()  # для fake: fail_marker, oom_above
@@ -136,6 +142,7 @@ class ModelWorker:
         self._proc: subprocess.Popen[bytes] | None = None
         self._log: IO[bytes] | None = None
         self._lock = threading.Lock()
+        self._arena = Arena()  # кадры для ядер — через общую память, а не канал
         self.restarts = 0
 
     def start(self) -> None:
@@ -169,7 +176,7 @@ class ModelWorker:
             proc = self._proc
             assert proc is not None and proc.stdin is not None and proc.stdout is not None
             try:
-                write_message(proc.stdin, header, list(arrays))
+                write_message(proc.stdin, header, list(arrays), arena=self._arena)
                 reply, out = read_message(proc.stdout)
             except (BrokenPipeError, EOFError, OSError) as e:
                 proc.kill()
@@ -185,6 +192,10 @@ class ModelWorker:
     def hello(self) -> dict[str, Any]:
         return self.request({"op": "hello"})[0]
 
+    def device(self) -> str:
+        """Исполнитель, на котором пойдут модели (cuda:0, dml:0, cpu), — без загрузки моделей."""
+        return str(self.request({"op": "device", "device": self.runtime.device})[0]["device"])
+
     def load(self, spec: ModelSpec) -> LoadedModel:
         weights = self.runtime.models_dir / spec.weights
         files = [weights.with_name(f"{weights.name}-{p}.onnx") for p in ("fp32", "fp16")]
@@ -193,7 +204,12 @@ class ModelWorker:
                 raise ModelsUnavailableError(
                     f"нет модели {weights}; соберите: tools/export_osediff.py"
                 )
-        elif spec.backend != "fake" and not any(f.is_file() for f in files):
+        elif spec.backend == "yunet":  # файл из реестра как есть, без пары fp16/fp32
+            if not weights.is_file():
+                raise ModelsUnavailableError(
+                    f"нет модели {weights}; установите: photoranker fetch-models"
+                )
+        elif spec.backend not in ("fake", "sharpness") and not any(f.is_file() for f in files):
             raise ModelsUnavailableError(
                 f"нет модели {files[0]}; установите: photoranker fetch-models"
             )
@@ -228,6 +244,7 @@ class ModelWorker:
             if self._log is not None:
                 self._log.close()
                 self._log = None
+            self._arena.close()
 
     def __enter__(self) -> ModelWorker:
         return self
@@ -292,6 +309,40 @@ class LoadedModel:
             raise ModelError(f"векторов {len(vectors)} на {len(images)} изображений")
         return vectors
 
+    def sharpness(
+        self, images: Sequence[npt.NDArray[np.uint8]], sizes: Sequence[tuple[int, int]]
+    ) -> list[dict[str, Any]]:
+        """Карты резкости ядром (photoranker_models.sharpness): кадры RGB в полном разрешении и
+        размеры карт (ширина, высота) → по кадру шум, энергии полос и статистики σ по плиткам."""
+        reply, arrays = self.worker.request(
+            {"op": "sharpness", "key": self.spec.key, "sizes": [list(s) for s in sizes]},
+            list(images),
+        )
+        fields = ("e1", "e2", "edge_sigma", "sigma_by_angle", "count_by_angle")
+        per = int(reply["per_image"])
+        return [
+            {
+                "noise": float(reply["noise"][i]),
+                **dict(zip(fields, arrays[i * per : (i + 1) * per], strict=True)),
+            }
+            for i in range(len(images))
+        ]
+
+    def faces(
+        self,
+        images: Sequence[npt.NDArray[np.uint8]],
+        *,
+        score: float,
+        nms: float,
+        top_k: int = 5000,
+    ) -> list[npt.NDArray[np.float32]]:
+        """Находки YuNet (photoranker_models.yunet) на изображениях BGR: (N, 15) на изображение."""
+        _, arrays = self.worker.request(
+            {"op": "faces", "key": self.spec.key, "score": score, "nms": nms, "top_k": top_k},
+            list(images),
+        )
+        return [np.asarray(a, np.float32).reshape(-1, 15) for a in arrays]
+
     def prompt(self, image: npt.NDArray[np.uint8]) -> str:
         """Подсказка OSEDiff — теги DAPE по области (DAPE_SIZE² RGB uint8)."""
         reply, _ = self.worker.request({"op": "prompt", "key": self.spec.key}, [image])
@@ -316,6 +367,12 @@ class LoadedModel:
         return out
 
 
+def gpu_capable(stage: PhotoStage[Any]) -> bool:
+    """Стадию можно исполнить в процессе моделей: модельная или с исполнением на видеокарте
+    (resources), то есть с model_spec, input_side, predict и batch_size, как у ModelStage."""
+    return isinstance(stage, ModelStage) or Resource.GPU in stage.resources
+
+
 class ModelStage[T](PhotoStage[T], ABC):
     """Стадия с моделью: исполняется только пачками через исполнитель моделей.
 
@@ -328,7 +385,8 @@ class ModelStage[T](PhotoStage[T], ABC):
     def model_spec(self) -> ModelSpec: ...
 
     @abstractmethod
-    def input_side(self) -> int: ...
+    def input_side(self) -> int:
+        """Сторона рабочей копии; 0 — кадр в полном разрешении (ядра)."""
 
     @abstractmethod
     def predict(self, model: LoadedModel, ctxs: Sequence[PhotoContext]) -> list[T]: ...
@@ -338,6 +396,50 @@ class ModelStage[T](PhotoStage[T], ABC):
 
     def run(self, ctx: PhotoContext) -> T:
         raise TypeError(f"{self.implementation}: модельные стадии исполняются пачками")
+
+
+class GpuInbox:
+    """Очередь задач исполнителю моделей. runner кладёт задачу кадра, как только готовы её
+    входы, и закрывает очередь, когда задач больше не будет."""
+
+    def __init__(self) -> None:
+        self._tasks: deque[PhotoTask] = deque()
+        self._cv = threading.Condition()
+        self._closed = False
+
+    def put(self, task: PhotoTask) -> None:
+        with self._cv:
+            self._tasks.append(task)
+            self._cv.notify_all()
+
+    def close(self) -> None:
+        with self._cv:
+            self._closed = True
+            self._cv.notify_all()
+
+    def roles(self, head: int = 64) -> set[str]:
+        """Роли первых head задач очереди — по ним выбирается размер пачки."""
+        with self._cv:
+            return {r for t in itertools.islice(self._tasks, head) for r in t.roles}
+
+    def take(
+        self, n: int, stop: threading.Event, *, block: bool, linger: float = 0.05
+    ) -> list[PhotoTask] | None:
+        """До n задач. block — ждать хотя бы одну и ещё linger секунд, пока пачка не наберётся
+        (если очередь не закрыта); None — очередь закрыта и пуста или остановка."""
+        with self._cv:
+            if block:
+                while not self._tasks and not self._closed and not stop.is_set():
+                    self._cv.wait(0.1)
+                deadline = time.monotonic() + linger
+                while len(self._tasks) < n and not self._closed and not stop.is_set():
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self._cv.wait(left)
+            if stop.is_set() or not self._tasks:
+                return None
+            return [self._tasks.popleft() for _ in range(min(n, len(self._tasks)))]
 
 
 @dataclass(slots=True)
@@ -393,29 +495,44 @@ class ModelExecutor:
         names = {r for t in tasks for r in t.roles}
         stages = [s for s in self.pipeline.order if s.provides.name in names]
         for s in stages:
-            if not isinstance(s, ModelStage):
-                raise TypeError(f"{s.implementation} — не модельная стадия")
+            if not isinstance(s, PhotoStage) or not gpu_capable(s):
+                raise TypeError(f"{s.implementation} — не исполняется в процессе моделей")
         return stages  # type: ignore[return-value]
 
     def execute(self, tasks: Sequence[PhotoTask]) -> Iterator[TaskResult]:
-        """Посчитать модельные роли задач; результаты — по кадру, по мере готовности."""
-        if not tasks:
-            return
-        stages = self._stages(tasks)
-        chunk = max(s.batch_size() for s in stages)
-        sides = sorted({s.input_side() for s in stages})
+        """Посчитать модельные роли готового списка задач; результаты — по кадру."""
+        inbox = GpuInbox()
+        for task in tasks:
+            inbox.put(task)
+        inbox.close()
+        yield from self.serve(inbox)
+
+    def serve(self, inbox: GpuInbox) -> Iterator[TaskResult]:
+        """Считать задачи из очереди по мере поступления (runner кладёт их, когда готовы
+        входы кадра), пачками по наибольшему batch стадий; результаты — по кадру. Пока
+        видеокарта считает пачку, потоки декодируют следующую."""
         catalog = Catalog(self.catalog_path, readonly=True)
         try:
             with ThreadPoolExecutor(max(1, self.runtime.decode_threads)) as pool:
-                chunks = [tasks[i : i + chunk] for i in range(0, len(tasks), chunk)]
-                pending = self._prepare(pool, catalog, chunks[0], sides)
-                for k in range(len(chunks)):
+
+                def prepare(tasks: list[PhotoTask]) -> list[Future[_Item]]:
+                    sides = sorted({s.input_side() for s in self._stages(tasks)})
+                    return self._prepare(pool, catalog, tasks, sides)
+
+                def take(block: bool) -> list[PhotoTask] | None:
+                    return inbox.take(self._chunk(inbox), self.stop, block=block)
+
+                first = take(block=True)
+                if not first:
+                    return
+                pending: list[Future[_Item]] | None = prepare(first)
+                while pending is not None:
                     if self.stop.is_set():
                         return
                     items = [f.result() for f in pending]
-                    if k + 1 < len(chunks):
-                        pending = self._prepare(pool, catalog, chunks[k + 1], sides)
-                    for stage in stages:
+                    ahead = take(block=False)  # уже готовые задачи — декодировать заранее
+                    pending = prepare(ahead) if ahead else None
+                    for stage in self._stages([item.task for item in items]):
                         self._run_stage(stage, items)
                     for item in items:
                         item.ctx.release()
@@ -423,8 +540,22 @@ class ModelExecutor:
                             item.task.record.id,
                             tuple(item.results[r] for r in item.task.roles),
                         )
+                    if pending is None:
+                        nxt = take(block=True)
+                        pending = prepare(nxt) if nxt else None
         finally:
             catalog.close()
+
+    def _chunk(self, inbox: GpuInbox) -> int:
+        """Пачка — наибольший batch стадий, которые сейчас в очереди (у YOLO на DirectML пачка
+        из 4 кадров вдвое быстрее одиночных: 54 мс на кадр против 118)."""
+        names = inbox.roles()
+        sizes = [
+            s.batch_size()  # type: ignore[attr-defined]  # есть у исполнимых в процессе моделей
+            for s in self.pipeline.order
+            if s.provides.name in names and isinstance(s, PhotoStage) and gpu_capable(s)
+        ]
+        return int(max([1, *sizes]))
 
     def _prepare(
         self,
@@ -435,12 +566,17 @@ class ModelExecutor:
     ) -> list[Future[_Item]]:
         def decode_one(task: PhotoTask) -> _Item:
             ctx = LocalPhotoContext(
-                task.record, Path(task.path), artifact_loader(catalog, self.pipeline, task.record)
+                task.record,
+                Path(task.path),
+                artifact_loader(catalog, self.pipeline, task.record, task.inputs),
             )
             item = _Item(task, ctx)
             try:
                 for side in sides:
-                    ctx.working(side)
+                    if side == 0:
+                        ctx.rgb()  # ядру — кадр в полном разрешении
+                    else:
+                        ctx.working(side)
             except Exception as exc:  # битый или исчезнувший файл — ошибка только этого кадра
                 item.error = describe_error(exc)
             return item
@@ -520,13 +656,14 @@ class ModelExecutor:
                 continue
             self._reliefs = 0
             elapsed = seconds / len(group)
+            device = self._model(stage).device
             for item, value in zip(group, values, strict=True):
                 if not isinstance(value, stage.provides.output):
                     message = f"{stage.implementation} вернула {type(value).__name__}"
                     item.results[role] = StageResult(role, "error", None, message, elapsed)
                     continue
                 item.ctx.provide(stage.provides, value)
-                item.results[role] = StageResult(role, "ok", encode(value), None, elapsed)
+                item.results[role] = StageResult(role, "ok", encode(value), None, elapsed, device)
 
     def _call(self, stage: ModelStage[Any], group: list[_Item]) -> tuple[list[Any], float]:
         """predict с одним перезапуском процесса моделей, если он умер. Время — только

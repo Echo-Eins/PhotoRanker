@@ -18,7 +18,7 @@ from photoranker.pipeline.models import default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import FACES
 from photoranker.pipeline.runner import Runner
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.storage.catalog import Catalog, photo_scope
 from photoranker.storage.codec import decode
 from tests.conftest import real_rgb, write_jpeg
@@ -55,7 +55,7 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[Faces, 
         )
     for f in DATA.glob("*.jpg"):
         shutil.copy(f, root / "shoot" / f.name)
-    pipeline = Pipeline((FaceStage(),))
+    pipeline = Pipeline((FaceDetectionStage(), FaceStage()))
     out = {}
     with Catalog(root / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, root / "shoot", "s")

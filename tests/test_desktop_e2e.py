@@ -32,7 +32,9 @@ from tests.test_server_manifest import check
 ROOT = Path(__file__).parents[1]
 DESKTOP = ROOT / "desktop"
 BIN = DESKTOP / "target" / "debug" / "photoranker-desktop"
-NICE = ["nice", "-n", "10"] if shutil.which("nice") else []  # пониже приоритетом, где есть nice
+# пониже приоритетом, где есть nice; в Windows nice из Git — отдельный процесс: terminate()
+# остановил бы его, а сервер остался бы жить
+NICE = ["nice", "-n", "10"] if os.name != "nt" and shutil.which("nice") else []
 RAW_SAMPLE = (
     Path.home()
     / ".cache/photoranker/datasets/raw/Canon__EOS_R6__Canon_EOS_R6_CRAW_ISO_100_crop_nodual.CR3"

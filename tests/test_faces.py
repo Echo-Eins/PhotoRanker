@@ -23,7 +23,7 @@ from photoranker.analysis.facemesh import (
 from photoranker.cli import main
 from photoranker.domain.geometry import Size
 from photoranker.domain.subjects import FACE5, Faces, KeypointRole
-from photoranker.stages.faces import Expression, FaceStage, MeshResult
+from photoranker.stages.faces import Expression, FaceDetectionStage, FaceStage, MeshResult
 from tests.conftest import real_rgb, write_jpeg
 
 FRAME = Size(2400, 1600)
@@ -125,16 +125,30 @@ class FakeRecord:
 class FakeCtx:
     record = FakeRecord(FRAME)
 
+    def __init__(self, detections: Faces | None = None) -> None:
+        self.detections = detections
+
     def rgb(self) -> np.ndarray:
         return np.zeros((FRAME.height, FRAME.width, 3), np.uint8)
+
+    def require(self, role: object) -> Faces:
+        assert self.detections is not None
+        return self.detections
+
+
+DETECTOR_PARAMS = ("scales", "score_threshold", "nms_threshold")
 
 
 def run(
     monkeypatch: pytest.MonkeyPatch, faces: list[TrueFace], **params: Any
 ) -> tuple[Faces, FakeFaceModels]:
+    """Детектор (FaceDetectionStage) и сетка (FaceStage) — на подделке моделей."""
     models = FakeFaceModels(faces)
     monkeypatch.setattr(faces_module, "face_models", lambda _: models)
-    return FaceStage(**params).run(FakeCtx()), models  # type: ignore[arg-type]
+    monkeypatch.setattr(faces_module, "cpu_detector", lambda _: models)
+    detector = {k: params.pop(k) for k in DETECTOR_PARAMS if k in params}
+    found = FaceDetectionStage(**detector).run(FakeCtx())  # type: ignore[arg-type]
+    return FaceStage(**params).run(FakeCtx(found)), models  # type: ignore[arg-type]
 
 
 def expected_points(f: TrueFace) -> np.ndarray:

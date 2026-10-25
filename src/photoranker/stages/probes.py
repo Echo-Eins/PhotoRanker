@@ -35,7 +35,7 @@ MIN_TILE, MAX_TILE = 16, 64
 @dataclass(frozen=True)
 class FaceProbeStage(PhotoStage[FaceProbes]):
     implementation: ClassVar[str] = "probes.faces"
-    version: ClassVar[int] = 1
+    version: ClassVar[int] = 2  # 2: карта резкости с гистерезисом по всему кадру
     provides: ClassVar[Role[Any]] = FACE_PROBES
     requires: ClassVar[tuple[Role[Any], ...]] = (FACES,)
 

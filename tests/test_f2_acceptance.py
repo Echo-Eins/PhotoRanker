@@ -40,7 +40,7 @@ from photoranker.server.services import Services
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.exposure import ExposureStage
 from photoranker.stages.face_embeddings import FaceEmbeddingStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.ranking import RankingStage
 from photoranker.stages.semantic import SemanticStage
@@ -99,8 +99,8 @@ def pipelines(*, v2: bool, people: bool) -> tuple[Pipeline, Pipeline]:
         ((SFaceV2() if v2 else FaceEmbeddingStage()),) if people else ()
     )
     analysis = Pipeline(
-        (FakeEmbedding(), FaceStage(), FacesAndCat(), GrayFrameFocus(), ExposureStage(), meaning,
-         *faces, series, RankingStage())
+        (FakeEmbedding(), FaceDetectionStage(), FaceStage(), FacesAndCat(), GrayFrameFocus(),
+         ExposureStage(), meaning, *faces, series, RankingStage())
     )  # fmt: skip
     fakes: dict[type, PhotoStage[Any]] = {
         EmbeddingStage: FakeEmbedding(),

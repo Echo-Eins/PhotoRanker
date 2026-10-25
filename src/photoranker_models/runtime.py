@@ -132,11 +132,16 @@ def resolve_device(requested: str) -> Device:
 
 
 def session(
-    path: Path, device: Device, *, cpu_threads: int = 0, cuda: dict[str, str] | None = None
+    path: Path | bytes,
+    device: Device,
+    *,
+    cpu_threads: int = 0,
+    cuda: dict[str, str] | None = None,
 ) -> Any:
-    """Сессия на устройстве. Если исполнитель видеокарты не поднялся (нет библиотек CUDA,
-    драйвер старый), ONNX Runtime сам перешёл бы на процессор — это ошибка. cuda — свои
-    параметры исполнителя CUDA поверх общих."""
+    """Сессия на устройстве; path — файл модели или граф байтами (ядра анализа строятся в
+    коде, photoranker_models.sharpness). Если исполнитель видеокарты не поднялся (нет
+    библиотек CUDA, драйвер старый), ONNX Runtime сам перешёл бы на процессор — это ошибка.
+    cuda — свои параметры исполнителя CUDA поверх общих."""
     ort = _ort()
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -160,7 +165,8 @@ def session(
         providers = [("DmlExecutionProvider", {"device_id": device.index}), "CPUExecutionProvider"]
     else:
         providers = ["CPUExecutionProvider"]
-    s = ort.InferenceSession(str(path), sess_options=options, providers=providers)
+    model = path if isinstance(path, bytes) else str(path)
+    s = ort.InferenceSession(model, sess_options=options, providers=providers)
     wanted = providers[0][0] if isinstance(providers[0], tuple) else providers[0]
     if s.get_providers()[0] != wanted:
         raise DeviceUnavailableError(

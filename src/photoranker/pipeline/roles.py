@@ -33,6 +33,7 @@ class Role[T]:
 # Покадровые
 SHARPNESS_MAP = Role("sharpness_map", Scope.PHOTO, SharpnessMap)
 DETECTIONS = Role("detections", Scope.PHOTO, Detections)
+FACE_DETECTIONS = Role("face_detections", Scope.PHOTO, Faces)  # YuNet: рамки и пять точек
 FACES = Role("faces", Scope.PHOTO, Faces)
 POSES = Role("poses", Scope.PHOTO, Poses)
 FACE_PROBES = Role("face_probes", Scope.PHOTO, FaceProbes)

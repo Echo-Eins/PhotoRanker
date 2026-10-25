@@ -35,7 +35,7 @@ from photoranker.server.services import Services
 from photoranker.stages.animals import AnimalStage
 from photoranker.stages.embedding import EmbeddingStage
 from photoranker.stages.exposure import ExposureStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.stages.focus import FocusStage
 from photoranker.stages.probes import FaceProbeStage
 from photoranker.stages.ranking import RankingStage
@@ -399,7 +399,14 @@ def test_full_analysis_in_interface(tmp_path: Path) -> None:
     data = Path(__file__).parent / "data" / "faces"
     (shoot_dir / "closed.jpg").write_bytes((data / "closed_eyes.jpg").read_bytes())
     write_jpeg(shoot_dir / "astronaut.jpg", real_rgb("astronaut"), taken=datetime(2026, 10, 7, 12))
-    stages = (SharpnessMapStage(), FaceStage(), FaceProbeStage(), FakeDetection(), FakePose())
+    stages = (
+        SharpnessMapStage(),
+        FaceDetectionStage(),
+        FaceStage(),
+        FaceProbeStage(),
+        FakeDetection(),
+        FakePose(),
+    )
     pipeline = Pipeline((*stages, AnimalStage(), SubjectsStage(), FocusStage()))
     path = tmp_path / "lib.db"
     with Catalog(path) as catalog:

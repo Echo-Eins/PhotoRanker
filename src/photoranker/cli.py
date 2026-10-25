@@ -6,9 +6,10 @@ import json
 import math
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -25,7 +26,7 @@ from photoranker.analysis.sharpness import (
 from photoranker.analysis.sharpness.render import render_overlay
 from photoranker.assets import ALL_ASSETS, AssetError, fetch, optional
 from photoranker.domain.decisions import Disagreement
-from photoranker.domain.photo import PhotoId
+from photoranker.domain.photo import PhotoId, PhotoRecord
 from photoranker.eval.bootstrap import Summary, bootstrap
 from photoranker.eval.calibrate import (
     STEPS,
@@ -674,11 +675,88 @@ def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
         device=args.device,
         no_models=args.no_models,
         torch_python=getattr(args, "torch_python", None),
+        vlm_url=args.vlm_url,
+        vlm_model=args.vlm_model,
+        vlm_allow_remote=args.vlm_allow_remote,
+        vlm_min_vram=args.vlm_min_vram,
         worker_memory_bytes=args.worker_memory,
         strict=getattr(args, "strict", False),
         stop_on_stdin_eof=getattr(args, "stop_on_stdin_eof", False),
         **extra,
     )
+
+
+def _vlm_arguments(p: argparse.ArgumentParser) -> None:
+    from photoranker.refine import DEFAULT_URL
+
+    p.add_argument(
+        "--vlm-url",
+        default=os.environ.get("PHOTORANKER_VLM_URL", DEFAULT_URL),
+        help="сервер модели VLM, совместимый с OpenAI (LM Studio, llama.cpp, Ollama)",
+    )
+    p.add_argument(
+        "--vlm-model",
+        default=os.environ.get("PHOTORANKER_VLM_MODEL", ""),
+        help="модель для спорных серий; без неё уточнение выключено",
+    )
+    p.add_argument(
+        "--vlm-allow-remote",
+        action="store_true",
+        help="разрешить адрес модели не на этом компьютере (на снимках люди)",
+    )
+    p.add_argument(
+        "--vlm-min-vram",
+        type=float,
+        default=None,
+        help="ГБ свободной видеопамяти, без которых не начинать (модель целиком в ней)",
+    )
+
+
+def _record_and_path(
+    records: Mapping[PhotoId, PhotoRecord], paths: Mapping[PhotoId, Path], pid: PhotoId
+) -> tuple[PhotoRecord, Path]:
+    return records[pid], paths[pid]
+
+
+def cmd_refine(args: argparse.Namespace) -> int:
+    """Спорные серии съёмок — модели VLM: выбор среди равноценных и причина (refine)."""
+    from photoranker.refine import RefineError, VlmEndpoint, refine_shoot
+
+    endpoint = VlmEndpoint(
+        args.vlm_url,
+        args.vlm_model,
+        allow_remote=args.vlm_allow_remote,
+        min_free_vram=args.vlm_min_vram,
+    )
+    pipeline = default_pipeline()
+    with Catalog(args.library) as catalog:
+        for name in args.shoots:
+            shoot = catalog.shoot_by_name(name)
+            if shoot is None:
+                print(f"съёмки {name!r} нет в каталоге", file=sys.stderr)
+                return 1
+            files = {rec.id: loc.rel_path for loc, rec in catalog.shoot_photos(shoot.id)}
+            paths = {pid: shoot.root / rel for pid, rel in files.items()}
+            records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot.id)}
+            try:
+                report = refine_shoot(
+                    catalog,
+                    shoot.id,
+                    pipeline,
+                    endpoint,
+                    partial(_record_and_path, records, paths),
+                    force=args.force,
+                )
+            except RefineError as e:
+                print(e, file=sys.stderr)
+                return 1
+            print(
+                f"{name}: спорных серий {report.series}, спрошено {report.asked}, ответ уже был "
+                f"{report.cached}, не разобрано {report.failed}"
+            )
+            for c in report.choices:
+                print(f"  {files[PhotoId(c.best)]} из {len(c.candidates)}: {c.reason}")
+    return 0
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -920,6 +998,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--name", help="имя сервера в сети (по умолчанию — имя компьютера)")
             p.add_argument("--strict", action="store_true", help="проверять каждый манифест схемой")
         p.add_argument("--no-browser", action="store_true", help="не открывать браузер")
+        _vlm_arguments(p)
         p.add_argument(
             "--workers",
             type=int,
@@ -1023,6 +1102,12 @@ def main(argv: list[str] | None = None) -> int:
         "подсказки системы)",
     )
     p.set_defaults(func=cmd_eval)
+
+    p = sub.add_parser("refine", help="спорные серии — выбор моделью VLM среди равноценных")
+    p.add_argument("shoots", nargs="+", metavar="СЪЁМКА")
+    _vlm_arguments(p)
+    p.add_argument("--force", action="store_true", help="спросить и там, где ответ уже есть")
+    p.set_defaults(func=cmd_refine)
 
     p = sub.add_parser("calibrate", help="подбор порогов и весов по разметке съёмок разработки")
     p.add_argument("items", nargs="+", metavar="СЪЁМКА=РАЗМЕТКА")

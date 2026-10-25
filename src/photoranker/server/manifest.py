@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from photoranker.analysis import findings as rules
+from photoranker.analysis import vlm
 from photoranker.analysis.ranking import REJECT_CODES, WEIGHTS, RankingParams
 from photoranker.domain.decisions import Choice, Decision
 from photoranker.domain.exposure import ExposureReport
@@ -168,7 +169,9 @@ def system_votes(
             elif v.rank == 1:
                 value = "best"
                 reason = "Одиночный кадр без брака" if size == 1 else f"Лучший в серии из {size}"
-                if equal:
+                if equal and v.note:
+                    reason += f"; из {equal + 1} равноценных выбрала модель: {v.note}"
+                elif equal:
                     reason += f"; равноценных ему — {equal}: выбор за вами"
             elif v.outcome is Outcome.EQUAL:
                 value, reason = "review", "Равноценен лучшему: различия только при 100 %"
@@ -334,6 +337,8 @@ def build(
         shoot.id, [(role, display.fingerprint(role)) for role in photo_roles]
     )
     ranking = _shoot_artifact(catalog, shoot, display, "ranking", ShootRanking)
+    if ranking is not None:  # выбор модели среди равноценных — как на странице
+        ranking = vlm.apply(ranking, catalog.vlm_choices(shoot.id))
     voted = system_votes(ranking, subjects)
     no_ranking = (
         "Оценки нет: модели не установлены"

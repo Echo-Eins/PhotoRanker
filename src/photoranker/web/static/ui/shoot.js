@@ -403,6 +403,7 @@ export function badgesHtml(p, grade) {
     const defects = v.findings.map(([c]) => findingText(c)).join(', ');
     if (v.leastBad) bits.push(`<span class="verdict least advice" title="в серии брак у всех кадров, у этого — наименьший: ${defects}">лучший из брака</span>`);
     else if (v.rejected) bits.push(`<span class="verdict bad advice" title="брак: ${defects}">брак</span>`);
+    else if (v.best && v.of > 1 && v.note) bits.push(`<span class="verdict best advice" title="${escapeHtml(`из равноценных выбрала модель: ${v.note}`)}">выбор модели</span>`);
     else if (v.best && v.of > 1) bits.push(`<span class="verdict best advice" title="лучший в серии из ${v.of}${v.disputed ? '; у него есть равноценные — выбор за вами' : ''}">лучший${v.disputed ? '?' : ''}</span>`);
     else if (v.outcome === 'equal') bits.push('<span class="verdict best advice" title="равноценен лучшему: различия только при 100 %">равноценен</span>');
   } else if (p.closed > 0) {
@@ -567,6 +568,13 @@ export class ShootView {
     this.pickBestBtn.innerHTML = `${icon('star')}<span>Отобрать лучшие</span>`;
     this.pickBestBtn.setAttribute('aria-label', 'Отобрать лучшие');
     this.pickBestBtn.classList.add('advice');
+    // спорные серии — модели VLM (выбор среди равноценных); кнопка — если модель задана
+    this.refineBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn advice', hidden: true });
+    this.refineBtn.innerHTML = `${icon('spark')}<span>Спросить модель</span>`;
+    this.refineBtn.title = 'спорные серии (у лучшего есть равноценные) — выбор моделью по моменту и выражению; локально';
+    this.refineBtn.onclick = () => this.refine();
+    this.vlm = false;
+    api.env().then((e) => { this.vlm = Boolean(e.capabilities?.vlm); this.syncToolbar(); }).catch(() => {});
     const primary = Object.assign(document.createElement('div'), { className: 'shoot-primary' });
     const actions = Object.assign(document.createElement('div'), { className: 'shoot-actions' });
     this.undoBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', title: 'Отменить решение (Ctrl+Z)' });
@@ -574,7 +582,7 @@ export class ShootView {
     this.undoBtn.setAttribute('aria-label', 'Отменить решение'); this.redoBtn.setAttribute('aria-label', 'Вернуть решение');
     this.undoBtn.innerHTML = icon('undo'); this.redoBtn.innerHTML = icon('redo');
     this.undoBtn.onclick = () => this.st.undo().catch(reportError); this.redoBtn.onclick = () => this.st.redo().catch(reportError);
-    actions.append(this.undoBtn, this.redoBtn, this.analyzeBtn, this.pickBestBtn, exportBtn);
+    actions.append(this.undoBtn, this.redoBtn, this.analyzeBtn, this.pickBestBtn, this.refineBtn, exportBtn);
     primary.append(seg, actions);
     const secondary = Object.assign(document.createElement('div'), { className: 'shoot-secondary' });
     secondary.id = 'shoot-filters';
@@ -625,6 +633,9 @@ export class ShootView {
     this.chips.boundaries.hidden = !this.st.hasSeries;
     this.pickBestBtn.disabled = !this.st.ranking;
     this.pickBestBtn.title = this.st.ranking ? 'лучший кадр каждой серии и одиночные кадры без брака — «оставить»' : assessmentNote(this.st.assessment) || 'нужен анализ с оценками';
+    const refining = jobs.list().some((j) => j.kind === 'refine' && j.shoot_id === this.st.id && (j.state === 'running' || j.state === 'queued'));
+    this.refineBtn.hidden = !(this.vlm && this.st.ranking?.disputed);
+    this.refineBtn.disabled = refining;
     this.undoBtn.disabled = !this.st.history.done.length;
     this.redoBtn.disabled = !this.st.history.undone.length;
     const activeFilters = Object.keys(this.chips).filter((k) => this.st.filter[k]).length;
@@ -657,6 +668,17 @@ export class ShootView {
       toast(`Отобрано: ${chosen.length}`, 'info');
       return true;
     });
+  }
+
+  async refine() {
+    try {
+      const { job } = await api.refine(this.st.id);
+      await jobs.track(job);
+      toast(`Спорные серии (${this.st.ranking?.disputed ?? 0}) — модели`, 'info', 3000);
+      this.syncToolbar();
+    } catch (e) {
+      reportError(e);
+    }
   }
 
   async analyze() {

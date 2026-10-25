@@ -27,7 +27,7 @@ from typing import Any, Literal
 import numpy as np
 from PIL import Image
 
-from photoranker.analysis import findings
+from photoranker.analysis import findings, vlm
 from photoranker.analysis.findings import FindingParams
 from photoranker.analysis.series import SeriesParams
 from photoranker.analysis.sharpness.render import tile_rgba
@@ -336,6 +336,7 @@ def verdict_summary(p: Placed | None) -> dict[str, Any] | None:
         "outcome": None if v.outcome is None else v.outcome.value,
         "sharpness": None if v.sharpness is None else round(v.sharpness, 3),
         "disputed": p.disputed,
+        "note": v.note,  # выбор модели среди равноценных: её причина
         "findings": [[f.code.value, round(f.severity, 2)] for f in v.findings],
     }
 
@@ -472,7 +473,7 @@ class Library:
         self._series_cache: dict[ShootId, tuple[str | None, SeriesView]] = {}
         self._ranking_fp = display.fingerprint("ranking") if display.has("ranking") else None
         self._exposure_fp = display.fingerprint("exposure") if display.has("exposure") else None
-        self._ranking_cache: dict[ShootId, tuple[str | None, Ranked]] = {}
+        self._ranking_cache: dict[ShootId, tuple[object, Ranked]] = {}
         self._summaries: dict[tuple[PhotoId, str | None, str | None], dict[str, Any]] = {}
 
     def close(self) -> None:
@@ -742,19 +743,22 @@ class Library:
         return value
 
     def _ranking(self, shoot_id: ShootId) -> Ranked | None:
-        """Оценки кадров по сериям; None — ранжирования нет (не считалось или нет моделей).
-        Кэш — по времени записи: пересчёт виден сразу."""
+        """Оценки кадров по сериям с выбором модели VLM среди равноценных (analysis.vlm.apply);
+        None — ранжирования нет (не считалось или нет моделей). Кэш — по времени записи и
+        ответам модели: пересчёт и новый выбор видны сразу."""
         if self._ranking_fp is None:
             return None
         with self._lock:
             a = self._catalog.artifact(shoot_scope(shoot_id), "ranking", self._ranking_fp)
+            choices = self._catalog.vlm_choices(shoot_id) if a is not None else []
         if a is None or a.status != "ok" or a.payload is None:
             return None
+        stamp = (a.created_at, tuple((c.key, c.model, c.best) for c in choices))
         cached = self._ranking_cache.get(shoot_id)
-        if cached is not None and cached[0] == a.created_at:
+        if cached is not None and cached[0] == stamp:
             return cached[1]
-        value = Ranked.of(decode(ShootRanking, a.payload))
-        self._ranking_cache[shoot_id] = (a.created_at, value)
+        value = Ranked.of(vlm.apply(decode(ShootRanking, a.payload), choices))
+        self._ranking_cache[shoot_id] = (stamp, value)
         return value
 
     def _load[T](self, pid: PhotoId, role: str, tp: type[T]) -> T | None:

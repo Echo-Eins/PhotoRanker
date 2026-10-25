@@ -57,6 +57,13 @@ class ServerConfig:
     # интерпретатор среды с torch для OSEDiff («Улучшить детали», docs/RESTORE.md); None —
     # $PHOTORANKER_TORCH_PYTHON или .venv-models рядом с исходниками, если есть
     torch_python: Path | None = None
+    # уточнение спорных серий моделью VLM (refine): сервер, совместимый с OpenAI; без модели —
+    # выключено. Адрес не этого компьютера — только с vlm_allow_remote (на снимках люди);
+    # vlm_min_vram — ГБ свободной видеопамяти, без которых не начинать (модель целиком в ней)
+    vlm_url: str = "http://127.0.0.1:1234/v1"
+    vlm_model: str = ""
+    vlm_allow_remote: bool = False
+    vlm_min_vram: float | None = None
     # остановиться, когда закроется stdin: так останавливает сервер приложение на ПК (в
     # Windows нет SIGTERM), и так же он уходит, если приложение упало
     stop_on_stdin_eof: bool = False

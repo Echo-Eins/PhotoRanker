@@ -12,6 +12,7 @@
 
 import functools
 import hashlib
+import json
 import os
 import sqlite3
 import threading
@@ -45,6 +46,7 @@ from photoranker.domain.photo import (
     ShootId,
     ShootKind,
 )
+from photoranker.domain.ranking import VlmChoice
 from photoranker.storage.codec import Encoded, decode, encode
 
 _MIGRATIONS: tuple[str, ...] = (
@@ -395,6 +397,18 @@ _MIGRATIONS: tuple[str, ...] = (
     ) STRICT;
     CREATE UNIQUE INDEX feedback_key
         ON feedback (shoot_id, kind, photo_id, coalesce(other_id, ''));
+    """,
+    # 12: выбор модели VLM среди равноценных (analysis.vlm, refine) — по составу кандидатов:
+    # правка серии меняет состав, и прежний выбор к ней не прикладывается
+    """
+    CREATE TABLE vlm_choices (
+        shoot_id    TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        candidates  TEXT NOT NULL,      -- ключ состава (domain.ranking.candidates_key)
+        model       TEXT NOT NULL,
+        body        TEXT NOT NULL,      -- VlmChoice в JSON
+        created_at  TEXT NOT NULL,
+        PRIMARY KEY (shoot_id, candidates, model)
+    ) STRICT;
     """,
 )
 
@@ -929,6 +943,44 @@ class Catalog:
                 "DELETE FROM feedback WHERE shoot_id = ? AND id = ?", (shoot, feedback_id)
             )
         return cur.rowcount > 0
+
+    def vlm_choices(self, shoot: ShootId) -> list[VlmChoice]:
+        """Выборы модели VLM в съёмке, по времени ответа (последний — свежее)."""
+        rows = self._conn.execute(
+            "SELECT body FROM vlm_choices WHERE shoot_id = ? ORDER BY created_at, rowid",
+            (shoot,),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = json.loads(r["body"])
+            out.append(
+                VlmChoice(
+                    tuple(d["candidates"]),
+                    d["best"],
+                    tuple(d["order"]),
+                    d["reason"],
+                    d["model"],
+                    int(d["prompt_version"]),
+                )
+            )
+        return out
+
+    def put_vlm_choice(self, shoot: ShootId, choice: VlmChoice) -> None:
+        """Записать выбор модели; ответ той же модели на тот же состав заменяет прежний."""
+        body = {
+            "candidates": list(choice.candidates),
+            "best": choice.best,
+            "order": list(choice.order),
+            "reason": choice.reason,
+            "model": choice.model,
+            "prompt_version": choice.prompt_version,
+        }
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO vlm_choices"
+                " (shoot_id, candidates, model, body, created_at) VALUES (?, ?, ?, ?, ?)",
+                (shoot, choice.key, choice.model, json.dumps(body, ensure_ascii=False), _now()),
+            )
 
     def decision_times(self, shoot: ShootId) -> dict[PhotoId, tuple[str, str | None]]:
         """Когда и каким устройством записано решение (для манифеста: decision.user.at)."""

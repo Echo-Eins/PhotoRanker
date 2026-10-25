@@ -1,6 +1,7 @@
 """Признаки кадра и итог ранжирования серии с объяснением."""
 
-from collections.abc import Mapping
+import hashlib
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -67,3 +68,27 @@ class SeriesRanking:
 class ShootRanking:
     model: str
     items: tuple[SeriesRanking, ...]
+
+
+def candidates_key(photos: Sequence[str]) -> str:
+    """Состав кандидатов без порядка: выбор модели прикладывается, только если состав тот же
+    (правка серии меняет состав)."""
+    return hashlib.sha256("|".join(sorted(photos)).encode()).hexdigest()[:32]
+
+
+@dataclass(frozen=True, slots=True)
+class VlmChoice:
+    """Выбор модели VLM среди равноценных в одной серии (analysis.vlm). candidates —
+    photo_id в том порядке, в каком их видела модель (кадр 1, 2, …); order — они же от
+    лучшего к худшему; reason — почему лучший, словами модели."""
+
+    candidates: tuple[str, ...]
+    best: str
+    order: tuple[str, ...]
+    reason: str
+    model: str
+    prompt_version: int
+
+    @property
+    def key(self) -> str:
+        return candidates_key(self.candidates)

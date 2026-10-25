@@ -57,6 +57,7 @@ export const api = {
   addFeedback: (shoot, kind, photoId, otherId = null) =>
     request('POST', `/api/v1/shoots/${enc(shoot)}/feedback`, { kind, photo_id: photoId, other_id: otherId }),
   removeFeedback: (shoot, id) => request('DELETE', `/api/v1/shoots/${enc(shoot)}/feedback/${id}`),
+  refine: (shoot, force = false) => request('POST', `/api/v1/shoots/${enc(shoot)}/refine`, { force }),
   analyze: (shoot, force = false) => request('POST', `/api/v1/shoots/${enc(shoot)}/analyze`, { force }),
   // серии — группы съёмки: правка (разделить, объединить) пересчитывает серии и выбор лучшего
   seriesGroups: (shoot) => request('GET', `/api/v1/groups?shoot_id=${enc(shoot)}&kind=series`),

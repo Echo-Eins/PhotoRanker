@@ -446,6 +446,7 @@ export function verdictHtml(v, disagree = '') {
     ? `<table class="why"><tbody>${v.contributions.map((c) => `<tr><td class="num ${c.amount >= 0 ? 'plus' : 'minus'}">${c.amount >= 0 ? '+' : '−'}${formatNumber(Math.abs(c.amount))}</td><td>${featureText(c.feature)}</td></tr>`).join('')}</tbody></table>`
     : '';
   const disputed = v.leastBad ? '<div class="warn">в серии брак у всех кадров, у этого — наименьший; оставить ли его, решать вам</div>'
+    : v.best && v.note ? `<div class="sub">из равноценных этот кадр выбрала модель: «${escapeHtml(v.note)}»</div>`
     : v.disputed && (v.best || v.outcome === 'equal') ? `<div class="warn">${v.best ? 'у лучшего есть равноценные' : 'этот кадр равноценен лучшему'}: различия только при 100 % — выбор за вами</div>` : '';
   return `<section class="recommendation advice"><div class="eyebrow">Рекомендация системы</div><h3>Оценка в серии</h3>
     <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}

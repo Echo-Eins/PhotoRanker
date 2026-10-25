@@ -21,6 +21,7 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError, default_workers
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup
+from photoranker.refine import RefineError, VlmEndpoint, refine_shoot
 from photoranker.server import jobs
 from photoranker.server.jobs import Handler, JobContext, JobKind
 from photoranker.server.objects import ObjectStore
@@ -231,6 +232,42 @@ def assess(library: Library) -> Handler:
     return run
 
 
+def refine(library: Library, endpoint: VlmEndpoint | None) -> Handler:
+    """Спорные серии съёмки — модели VLM (refine): ответы в каталог, страница перечитает
+    съёмку по окончании задания. Модель не задана — ошибка с подсказкой, как задать."""
+
+    def run(ctx: JobContext) -> Mapping[str, Any]:
+        if endpoint is None:
+            raise RuntimeError("модель VLM не задана: photoranker serve --vlm-model ИМЯ")
+        started = time.monotonic()
+        shoot = ShootId(str(ctx.job.shoot_id))
+        if ctx.catalog.shoot_by_id(shoot) is None:
+            raise ValueError("съёмка удалена")
+        ctx.say("спорные серии — модели")
+        try:
+            report = refine_shoot(
+                ctx.catalog,
+                shoot,
+                library.display,
+                endpoint,
+                lambda pid: library.source(str(pid)),
+                force=bool(ctx.job.params.get("force", False)),
+                progress=ctx.progress,
+                check=ctx.check,
+            )
+        except RefineError as e:
+            raise RuntimeError(str(e)) from e
+        return {
+            "seconds": round(time.monotonic() - started, 2),
+            "series": report.series,
+            "asked": report.asked,
+            "cached": report.cached,
+            "failed": report.failed,
+        }
+
+    return run
+
+
 def queue_assessment(catalog: Catalog, library: Library, shoot: ShootId) -> jobs.Job | None:
     """Поставить пересчёт оценки, если она устарела и пересчитывается без анализа кадров;
     анализ съёмки, уже стоящий в очереди, посчитает её и сам."""
@@ -385,6 +422,7 @@ def handlers(
     models_dir: Path | None = None,
     atlas: AtlasService | None = None,
     relieve_memory: Callable[[], bool] | None = None,
+    vlm: VlmEndpoint | None = None,
 ) -> dict[JobKind, Handler]:
     return {
         JobKind.INGEST: ingest,
@@ -396,6 +434,7 @@ def handlers(
             relieve_memory=relieve_memory,
         ),
         JobKind.ASSESS: assess(library),
+        JobKind.REFINE: refine(library, vlm),
         JobKind.EXPORT: export(library),
         JobKind.GC: gc(objects),
         JobKind.GROUPS: regroup(library.display, sandbox, geo_dir, models_dir),

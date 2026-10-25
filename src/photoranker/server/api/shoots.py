@@ -228,6 +228,19 @@ def analyze(shoot_id: str, body: AnalyzeIn, request: Request) -> dict[str, Any]:
     return {"job": job_json(request, job)}
 
 
+@router.post("/shoots/{shoot_id}/refine")
+def refine(shoot_id: str, body: AnalyzeIn, request: Request) -> dict[str, Any]:
+    """Спорные серии — модели VLM (выбор среди равноценных); force — спросить и там, где
+    ответ на тот же состав уже есть. Модель не задана — 409."""
+    s = services(request)
+    shoot = s.library.shoot(shoot_id)
+    if not s.config.vlm_model:
+        raise HTTPException(409, "модель VLM не задана: photoranker serve --vlm-model ИМЯ")
+    job = jobs.submit(s.db.catalog(), JobKind.REFINE, shoot.id, {"force": body.force})
+    s.runner.wake()
+    return {"job": job_json(request, job)}
+
+
 @router.post("/shoots/{shoot_id}/export")
 def export(shoot_id: str, body: ExportIn, request: Request, _: LocalOnly) -> dict[str, Any]:
     """Копирование отобранного в папку этого компьютера — только локально."""
@@ -285,6 +298,7 @@ _KIND = {
     JobKind.INGEST: "импорт",
     JobKind.ANALYZE: "анализ",
     JobKind.ASSESS: "пересчёт оценки",
+    JobKind.REFINE: "спорные серии — модели",
     JobKind.EXPORT: "экспорт",
     JobKind.GC: "очистка хранилища",
     JobKind.GROUPS: "пересчёт групп",

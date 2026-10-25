@@ -62,6 +62,7 @@ def env(request: Request) -> dict[str, Any]:
         "capabilities": {
             "path_import": principal(request).local,
             "copy_export": principal(request).local,
+            "vlm": bool(s.config.vlm_model),  # уточнение спорных серий моделью
         },
     }
 

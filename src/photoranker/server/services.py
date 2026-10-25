@@ -15,6 +15,7 @@ from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.sandbox import Sandbox
 from photoranker.pipeline.setup import AnalysisSetup, analysis_setup
+from photoranker.refine import VlmEndpoint
 from photoranker.server import albums, jobs
 from photoranker.server.config import ServerConfig
 from photoranker.server.db import Database
@@ -108,6 +109,18 @@ def _setup(config: ServerConfig, *, people: bool = False) -> AnalysisSetup:
     )
 
 
+def vlm_endpoint(config: ServerConfig) -> VlmEndpoint | None:
+    """Модель уточнения спорных серий; None — не задана (уточнение выключено)."""
+    if not config.vlm_model:
+        return None
+    return VlmEndpoint(
+        config.vlm_url,
+        config.vlm_model,
+        allow_remote=config.vlm_allow_remote,
+        min_free_vram=config.vlm_min_vram,
+    )
+
+
 def start(
     config: ServerConfig,
     *,
@@ -157,6 +170,7 @@ def start(
             models_dir=config.models_dir,
             atlas=atlas,
             relieve_memory=lambda: services.restore is not None and services.restore.release_idle(),
+            vlm=vlm_endpoint(config),
         ),
         notify,
     )

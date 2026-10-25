@@ -53,7 +53,7 @@ from photoranker.pipeline.runner import Runner
 from photoranker.stages.animals import AnimalStage
 from photoranker.stages.detection import YoloDetectionStage
 from photoranker.stages.embedding import EmbeddingStage
-from photoranker.stages.faces import FaceStage
+from photoranker.stages.faces import FaceDetectionStage, FaceStage
 from photoranker.stages.pose import YoloPoseStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog, photo_scope
@@ -311,6 +311,7 @@ def cmd_sheets(args: argparse.Namespace) -> int:
 def bench_pipeline(embedding: EmbeddingStage) -> Pipeline:
     """Стадии, которые нужны сериям: эмбеддинг и объекты кадра (с детекцией, позой, лицами)."""
     stages: tuple[AnyStage, ...] = (
+        FaceDetectionStage(),
         FaceStage(),
         YoloDetectionStage(),
         YoloPoseStage(),
@@ -329,10 +330,12 @@ class Analyzed:
     height: int
 
 
-def analyze(shoots: Sequence[Shoot], pipeline: Pipeline) -> list[list[Analyzed]]:
+def analyze(
+    shoots: Sequence[Shoot], pipeline: Pipeline, device: str = "auto"
+) -> list[list[Analyzed]]:
     """Превью каждой съёмки — съёмка каталога бенчмарка; считается недостающее, результаты
     кадров — в порядке определения съёмки."""
-    runtime = ModelRuntime(models_dir=default_models_dir())
+    runtime = ModelRuntime(models_dir=default_models_dir(), device=device)
     out = []
     with Catalog(bench_dir() / "bench.db") as catalog:
         for shoot in shoots:
@@ -501,7 +504,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         s.labels()
     stage = EmbeddingStage(weights=args.weights, pool=args.pool, short_side=args.short_side)
     print(f"эмбеддинг: {stage.weights}, свёртка {stage.pool}, короткая сторона {stage.short_side}")
-    analyzed = analyze(shoots, bench_pipeline(stage))
+    analyzed = analyze(shoots, bench_pipeline(stage), args.device)
     prepared = [prepare(s, a) for s, a in zip(shoots, analyzed, strict=True)]
     for p in prepared:
         n, k = len(p.frames), len(set(p.reference))
@@ -566,6 +569,7 @@ def main() -> int:
     p.add_argument("--pool", default=EmbeddingStage().pool, help="cls, mean, gridG, cls+gridG")
     p.add_argument("--short-side", type=int, default=EmbeddingStage().short_side)
     p.add_argument("--errors", action="store_true", help="разобрать ошибки разбивки")
+    p.add_argument("--device", default="auto", help="модели: auto, cpu, cuda, dml")
     p.set_defaults(func=cmd_eval)
     args = parser.parse_args()
     result: int = args.func(args)

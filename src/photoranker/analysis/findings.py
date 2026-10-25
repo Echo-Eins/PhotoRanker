@@ -83,6 +83,13 @@ class FindingParams:
     # невозможные 0,47–0,73. Судим по ближнему. Наклон головы читающих не выделяет: у них
     # тангаж −8…−10°, у смотрящих в камеру с открытыми глазами бывает −11…−19°.
     eye_profile_yaw: float = 45.0
+    # В профиль и ближний глаз сетка видит сбоку и ненадёжно: у девушки в очках (Dep1
+    # 181850(0), рыскание 50°) точки глаза легли на шарнир оправы, открытость 0,06 при
+    # 0,13–0,64 в соседних кадрах — ложный брак лучшего по разметке кадра. Без очков в
+    # профиль глаза бывают закрыты и по-настоящему (Open Images: поющий, задремавшая — 51–55°).
+    # Поэтому «закрыты» в профиль остаются находкой (видна в интерфейсе, понижает место), но
+    # сами в брак не уводят: тяжесть не выше этой (брак — от RankingParams.reject_severity 0,7).
+    eye_profile_closed_severity: float = 0.6
     # Подмигивание — только у лица близко к анфасу, когда оба глаза видны уверенно: у лиц
     # вполоборота (NRW-151, −245: рыскание 41° и −44°) дальний глаз за переносицей и очками
     # мерился «открытым» при закрытом ближнем, и моргание выходило «подмигиванием».
@@ -467,6 +474,9 @@ class FrameFacts:
     # Направленность кадра от shake_soft_ratio (слабее frame_motion): у кадра, мягкого в
     # серии, она отличает шевелёнку от расфокуса.
     frame_skew: Motion | None = None
+    # Subject.index людей, у которых глаза «закрыты» в профиль (near_side): мера ненадёжна, и
+    # в брак это не уводит (eye_profile_closed_severity).
+    profile_closed: tuple[int, ...] = ()
 
 
 def frame_facts(
@@ -543,6 +553,11 @@ def frame_facts(
         main_motion=motion,
         closed_eyes=eyes("closed"),
         half_eyes=eyes("half"),
+        profile_closed=tuple(
+            s.index
+            for s, st in states
+            if st == "closed" and s.face is not None and near_side(s.face, p) is not None
+        ),
         face_cut=subject is not None
         and subject.face is not None
         and _face_cut(subject.face.box, size, p),
@@ -891,7 +906,10 @@ def findings(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> tuple[Findi
     if not shake and f.main_motion is None:
         out += _focus_findings(f, ctx, p, subject, region)
     for index, is_main in f.closed_eyes:
-        out.append(Finding(FindingCode.EYES_CLOSED, 1.0 if is_main else 0.7, 0.6, index, None, {}))
+        severity = 1.0 if is_main else 0.7
+        if index in f.profile_closed:  # в профиль мера ненадёжна: находка, но не брак
+            severity = min(severity, p.eye_profile_closed_severity)
+        out.append(Finding(FindingCode.EYES_CLOSED, severity, 0.6, index, None, {}))
     for index, is_main in f.half_eyes:  # полузакрыты — дефект, но не брак (LABELING, уровень 1)
         out.append(
             Finding(FindingCode.EYES_HALF_CLOSED, 0.5 if is_main else 0.35, 0.5, index, None, {})

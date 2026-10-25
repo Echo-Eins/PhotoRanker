@@ -465,6 +465,26 @@ def test_half_closed_eyes_are_a_defect_not_a_reject() -> None:
     assert not ranked.verdicts[0].rejected
 
 
+def test_closed_eyes_in_profile_are_a_finding_not_a_reject() -> None:
+    """В профиль сетка видит и ближний глаз сбоку: у девушки в очках (Dep1 181850(0)) точки
+    глаза легли на оправу — ложный брак. «Закрыты» в профиль — находка ниже порога брака;
+    вполоборота — по-прежнему брак."""
+    shut, wild = eye(0.06, 0.04), eye(0.08, 0.38)
+
+    def turned(yaw: float) -> Subject:
+        f = Face(FACE_BOX, 0.9, None, eye_left=wild, eye_right=shut,
+                 head_pose=HeadPose(yaw, -2.0, 0.0))  # fmt: skip
+        return person(0, 0.5, f)
+
+    profile = facts(SHARP, turned(50.0))
+    (found,) = findings(profile, series_context([profile]), P)
+    assert found.code is FindingCode.EYES_CLOSED
+    assert found.severity == pytest.approx(P.eye_profile_closed_severity)
+    assert not rank_series(0, IDS[:1], [profile]).verdicts[0].rejected
+    half_turned = facts(SHARP, turned(40.0))  # вполоборота: видны оба, моргание — брак
+    assert rank_series(0, IDS[:1], [half_turned]).verdicts[0].rejected
+
+
 def test_cut_face_and_joint() -> None:
     """Лицо срезано боковым или нижним краем — дефект; срезана макушка при крупном плане —
     нет (портретное кадрирование); колено у самого нижнего края — край режет по суставу."""

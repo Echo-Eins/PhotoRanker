@@ -13,11 +13,18 @@ import numpy as np
 
 from photoranker.domain.geometry import Box, Size
 from photoranker.domain.series import Embedding, SeriesSet
-from photoranker.domain.subjects import Face, Subject, SubjectCategory, Subjects
+from photoranker.domain.subjects import (
+    Detections,
+    Face,
+    Poses,
+    Subject,
+    SubjectCategory,
+    Subjects,
+)
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.models import ModelRuntime, ModelSpec
 from photoranker.pipeline.pipeline import Pipeline
-from photoranker.pipeline.roles import EMBEDDING, SERIES, SUBJECTS, Role
+from photoranker.pipeline.roles import DETECTIONS, EMBEDDING, POSES, SERIES, SUBJECTS, Role
 from photoranker.pipeline.runner import Runner
 from photoranker.pipeline.stage import PhotoContext, PhotoStage
 from photoranker.stages.embedding import EmbeddingStage, embed_size
@@ -43,6 +50,28 @@ class NoSubjects(PhotoStage[Subjects]):
 
     def run(self, ctx: PhotoContext) -> Subjects:
         return Subjects(())
+
+
+@dataclass(frozen=True)
+class NoDetections(PhotoStage[Detections]):
+    """Детектор ничего не нашёл: люди — только по лицам (SubjectsStage)."""
+
+    implementation: ClassVar[str] = "detections.none"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = DETECTIONS
+
+    def run(self, ctx: PhotoContext) -> Detections:
+        return Detections("none", ())
+
+
+@dataclass(frozen=True)
+class NoPoses(PhotoStage[Poses]):
+    implementation: ClassVar[str] = "poses.none"
+    version: ClassVar[int] = 1
+    provides: ClassVar[Role[Any]] = POSES
+
+    def run(self, ctx: PhotoContext) -> Poses:
+        return Poses("none", ())
 
 
 @dataclass(frozen=True)

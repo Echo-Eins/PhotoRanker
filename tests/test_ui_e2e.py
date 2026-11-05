@@ -36,8 +36,7 @@ from photoranker.stages.sharpness import SharpnessMapStage
 from photoranker.stages.subjects import SubjectsStage
 from photoranker.storage.catalog import Catalog
 from tests.conftest import real_rgb, write_jpeg
-from tests.test_pose import FakeDetection, FakePose
-from tests.test_series_stage import FakeEmbedding
+from tests.test_series_stage import FakeEmbedding, NoDetections, NoPoses
 from tests.test_web_e2e import CHROME, NODE, free_port, wait_http
 
 pytestmark = pytest.mark.slow
@@ -75,13 +74,16 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     second = tmp_path / "second"
     write_jpeg(second / "x.jpg", real_rgb("camera"), taken=datetime(2026, 10, 7, 13))
 
+    # детектора людей нет: человек — по лицу, и он же главный объект (поддельный детектор
+    # ставил «человека» посреди кадра мимо лица, и моргнувший становился не-главным — а у
+    # не-главного закрытые глаза не брак)
     stages = (
         SharpnessMapStage(),
         FaceDetectionStage(),
         FaceStage(),
         FaceProbeStage(),
-        FakeDetection(),
-        FakePose(),
+        NoDetections(),
+        NoPoses(),
     )
     ranking = (ExposureStage(), FakeEmbedding(), SeriesStage(), RankingStage())
     pipeline = Pipeline((*stages, AnimalStage(), SubjectsStage(), FocusStage(), *ranking))

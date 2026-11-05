@@ -1,0 +1,27 @@
+{
+  "//": "Проверка страниц типами без сборки: npx -p typescript tsc -p jsconfig.json (JSDoc — подсказки типов; строгость наращивается по мере аннотирования).",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": [
+      "es2022",
+      "dom",
+      "dom.iterable"
+    ],
+    "strict": false,
+    "noImplicitAny": false,
+    "skipLibCheck": true
+  },
+  "include": [
+    "tools/jstypes/*.d.ts",
+    "src/photoranker/web/static/ui/**/*.js",
+    "src/photoranker/web/static/*.js"
+  ],
+  "exclude": [
+    "src/photoranker/web/static/vendor/**"
+  ]
+}

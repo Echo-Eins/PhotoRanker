@@ -38,6 +38,7 @@ directml = ["onnxruntime-directml>=1.24"]
 cpu = ["onnxruntime>=1.31"]
 dev = [
     "pytest>=9.0",
+    "pytest-cov>=7",  # покрытие тестами: CI и tools/check.py --cov (MIT)
     "scikit-image>=0.26",  # только реальные тестовые фотографии из skimage.data
     "httpx>=0.28",  # сетевые тесты, загрузочный прогон tools/upload_drill.py
     "httpx2>=2.13",  # TestClient для веб-сервера (Starlette ≥ 1.7 ждёт httpx2)

@@ -873,13 +873,21 @@ Pillow остаётся только для кадров с ICC-профилем
 ## 9. Тесты
 
 ```bash
-.venv/bin/python -m pytest          # 294 теста, ~15 с (процесс моделей на поддельной модели, определения бенчмарка серий)
-.venv/bin/python -m pytest -m slow  # кадры 68 Мп, страницы в Chrome без окна, настоящие YOLO и DINOv2; ~50 с
+.venv/bin/python -m pytest          # ~690 тестов, ~3 мин в Linux и ~4,5 в Windows (процесс моделей на поддельной модели, ядро приложения — cargo)
+.venv/bin/python -m pytest -m slow  # кадры 68 Мп, страницы в Chrome без окна, настоящие модели, окно приложения; минуты
+.venv/bin/python -m pytest --cov=photoranker --cov-report=term-missing:skip-covered  # покрытие
 node --test tests/web/*.test.mjs    # чистая логика страниц
 .venv/bin/python tools/series_bench.py eval bench/series/*.json   # серии на размеченных съёмках
 .venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
 .venv/bin/mypy                      # strict
+.venv/bin/python tools/js_types.py  # страницы типами (TypeScript поверх JS, храповик)
+.venv/bin/python tools/check.py [--e2e] [--types]   # всё разом, как в CI (.github/workflows/check.yml)
 ```
+
+CI (`.github/workflows/check.yml`) гоняет то же на каждый push в main и pull request: ruff,
+mypy, быстрый набор pytest в Linux и Windows (с покрытием в Linux), тесты страниц в Node,
+ядро приложения на Rust (fmt, test, clippy). Медленные тесты (`slow`: модели, Chrome, окно)
+— локально, `tools/check.py --e2e`.
 
 Принципы:
 

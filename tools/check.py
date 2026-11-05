@@ -20,6 +20,9 @@ def run(*args: str, cwd: Path = ROOT) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--e2e", action="store_true", help="нужен Chrome/Chromium")
+    parser.add_argument(
+        "--types", action="store_true", help="страницы типами (tools/js_types.py, нужен npx)"
+    )
     args = parser.parse_args()
     node, cargo = shutil.which("node"), shutil.which("cargo")
     if node is None or cargo is None:
@@ -38,6 +41,8 @@ def main() -> None:
     tests = sorted((ROOT / "tests/web").glob("*.test.mjs"))
     tests.append(ROOT / "tests/web/graphlayout_test.mjs")
     run(node, "--test", "--test-reporter=tap", *(str(p.relative_to(ROOT)) for p in tests))
+    if args.types:
+        run(sys.executable, str(ROOT / "tools" / "js_types.py"))
     run(sys.executable, "-m", "pytest", "-q")
     run(cargo, "fmt", "--all", "--check", cwd=ROOT / "desktop")
     run(cargo, "test", "--locked", "-p", "photoranker-desktop", cwd=ROOT / "desktop")

@@ -28,6 +28,7 @@ from photoranker.server.auth import Device
 from photoranker.server.objects import Busy, ObjectError, WrongOffset
 from photoranker.server.services import Services
 from photoranker.server.uploads import Incomplete, UploadError
+from photoranker.web import headers
 from photoranker.web.library import NotFound
 from photoranker.web.statics import RevalidatedStaticFiles
 
@@ -142,6 +143,8 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
             # _CachedRequest передаёт сохранённое тело дальше без второго чтения сети.
             request._body = b"".join(chunks)
         return await call_next(request)
+
+    headers.install(app)  # снаружи guard: заголовки и на его отказах
 
     @app.exception_handler(ObjectError)
     async def object_error(_: Request, exc: ObjectError) -> JSONResponse:

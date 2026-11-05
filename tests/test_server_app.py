@@ -130,6 +130,17 @@ def test_local_listener_rules(tmp_path: Path) -> None:
         schema = client.get("/api/v1/openapi.json").json()
         assert "/api/v1/shoots/{shoot_id}/decisions" in schema["paths"]
         assert client.get("/api/v1/nope").status_code == 404
+        # заголовки безопасности — на странице, в API, на файлах и на отказах guard
+        for r in (
+            client.get("/"),
+            client.get("/api/v1/shoots"),
+            client.get("/static/app.js"),
+            client.get("/api/v1/shoots", headers={"host": "evil.example"}),
+        ):
+            csp = r.headers["content-security-policy"]
+            assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
+            assert r.headers["x-frame-options"] == "DENY"
+            assert r.headers["x-content-type-options"] == "nosniff"
 
 
 def read_events(url: str, last_id: int | None, until: str, timeout: float = 10) -> list[str]:

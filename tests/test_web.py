@@ -218,3 +218,13 @@ def test_frontend_core_logic() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_security_headers_on_page_and_api(env: dict[str, Any]) -> None:
+    """Страница разметки и её API — с теми же заголовками безопасности, что сервер
+    (web.headers): CSP со своим адресом, без фреймов и угадывания типов."""
+    for r in (env["client"].get("/"), env["client"].get("/api/session")):
+        assert r.status_code == 200
+        assert "default-src 'self'" in r.headers["content-security-policy"]
+        assert r.headers["x-frame-options"] == "DENY"
+        assert r.headers["x-content-type-options"] == "nosniff"

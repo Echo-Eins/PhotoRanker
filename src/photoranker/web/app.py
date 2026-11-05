@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 import photoranker
 from photoranker.domain.photo import ImageFormat
 from photoranker.pipeline.runner import code_version
+from photoranker.web import headers
 from photoranker.web.previews import PREVIEW_SIZES, PreviewCache
 from photoranker.web.session import (
     MAX_COMMENT,
@@ -58,6 +59,7 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="PhotoRanker — разметка", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", RevalidatedStaticFiles(directory=STATIC), name="static")
+    headers.install(app)
 
     def photo(index: int) -> Any:
         if not 0 <= index < len(session.photos):

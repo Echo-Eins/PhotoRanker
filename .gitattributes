@@ -1,0 +1,14 @@
+# Окончания строк — LF везде (репозиторий правится и в Windows, и в Linux); двоичные файлы
+# не трогаются. Проверка: git ls-files --eol — у текста i/lf.
+* text=auto eol=lf
+*.png -text
+*.jpg -text
+*.jpeg -text
+*.webp -text
+*.ico -text
+*.icns -text
+*.pptx -text
+*.npy -text
+*.npz -text
+*.db -text
+*.onnx -text

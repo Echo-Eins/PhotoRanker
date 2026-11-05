@@ -881,6 +881,7 @@ node --test tests/web/*.test.mjs    # чистая логика страниц
 .venv/bin/ruff check src tests && .venv/bin/ruff format --check src tests
 .venv/bin/mypy                      # strict
 .venv/bin/python tools/js_types.py  # страницы типами (TypeScript поверх JS, храповик)
+.venv/bin/python -m pytest -m slow tests/test_metrics_lock.py  # замок метрик на съёмках разработки (data/)
 .venv/bin/python tools/check.py [--e2e] [--types]   # всё разом, как в CI (.github/workflows/check.yml)
 ```
 

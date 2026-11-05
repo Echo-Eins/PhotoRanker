@@ -7,6 +7,7 @@
 """
 
 import hashlib
+import logging
 import math
 import pickle
 import warnings
@@ -17,6 +18,8 @@ from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+
+log = logging.getLogger(__name__)
 
 RADIUS = 60.0
 SEED = 20261011
@@ -245,13 +248,36 @@ def save_positions(path: Path, s: Similarity) -> None:
     tmp.replace(path)
 
 
+# pickle исполняет при чтении то, что записано: файл раскладки лежит в каталоге данных, и
+# каталог из чужой копии (резервная копия, перенесённая библиотека) не должен исполнять
+# ничего. Разрешены только классы модели UMAP и массивов; остальное — отказ и пересчёт.
+_SAFE_MODULES = frozenset(
+    {"numpy", "scipy", "umap", "pynndescent", "sklearn", "numba", "collections", "copyreg"}
+)
+_SAFE_BUILTINS = frozenset(
+    {"set", "frozenset", "slice", "range", "bytearray", "complex", "object",
+     "tuple", "list", "dict", "int", "float", "bool", "str", "bytes"}
+)  # fmt: skip
+
+
+class _LayoutUnpickler(pickle.Unpickler):
+    def find_class(self, module: str, name: str) -> Any:
+        if module == "builtins" and name in _SAFE_BUILTINS:
+            return super().find_class(module, name)
+        if module.partition(".")[0] in _SAFE_MODULES:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"в файле раскладки не разрешён {module}.{name}")
+
+
 def load_similarity(path: Path) -> Similarity | None:
-    """Своя раскладка в своём каталоге данных (pickle — модель UMAP иначе не сохранить)."""
+    """Своя раскладка в своём каталоге данных (pickle — модель UMAP иначе не сохранить);
+    читается ограниченно (_LayoutUnpickler): чужое содержимое — None, раскладка считается
+    заново."""
     if not path.is_file():
         return None
     try:
         with path.open("rb") as f:
-            d = pickle.load(f)
+            d = _LayoutUnpickler(f).load()
         return Similarity(
             d["ids"],
             np.asarray(d["positions"], np.float32),
@@ -260,6 +286,9 @@ def load_similarity(path: Path) -> Similarity | None:
             d.get("train_ids", d["ids"]),
             d.get("space", ""),
         )
+    except pickle.UnpicklingError as e:
+        log.warning("раскладка %s не прочитана: %s", path.name, e)
+        return None
     except Exception:
         return None
 

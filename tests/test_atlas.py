@@ -1,6 +1,7 @@
 """Атлас на сервере (docs/ATLAS.md, разделы 2, 3 и 8): раскладки детерминированы и
 устойчивы, клетки миниатюр постоянны, API отдаёт столбцы, позиции и страницы."""
 
+import pickle
 import time
 from pathlib import Path
 from typing import Any
@@ -80,6 +81,17 @@ def test_full_refit_is_aligned_with_previous() -> None:
     back = L.load_similarity(path)
     assert back is not None and back.ids == b.ids and np.array_equal(back.positions, b.positions)
     assert L.load_similarity(path.with_name("нет.pkl")) is None
+    # чужой pickle не исполняется: здесь он создал бы файл при чтении
+    marker = path.with_name("метка.txt")
+
+    class Payload:
+        def __reduce__(self) -> tuple[Any, tuple[str, str]]:
+            return (open, (str(marker), "w"))
+
+    evil = path.with_name("evil.pkl")
+    evil.write_bytes(pickle.dumps({"ids": [], "positions": Payload(), "model": None,
+                                   "fingerprint": "", "train_ids": [], "space": ""}))  # fmt: skip
+    assert L.load_similarity(evil) is None and not marker.exists()
 
 
 def test_procrustes_recovers_similarity_transform() -> None:

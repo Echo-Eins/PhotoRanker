@@ -141,6 +141,10 @@ def test_local_listener_rules(tmp_path: Path) -> None:
             assert "default-src 'self'" in csp and "frame-ancestors 'none'" in csp
             assert r.headers["x-frame-options"] == "DENY"
             assert r.headers["x-content-type-options"] == "nosniff"
+        # карта импортов страницы — встроенный скрипт, разрешённый по хэшу содержимого
+        page = client.get("/")
+        assert "script-src 'self' 'sha256-" in page.headers["content-security-policy"]
+        assert "'sha256-" not in client.get("/api/v1/shoots").headers["content-security-policy"]
 
 
 def read_events(url: str, last_id: int | None, until: str, timeout: float = 10) -> list[str]:

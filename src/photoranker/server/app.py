@@ -177,8 +177,9 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         return _error(422, detail or "неверный запрос")
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def index() -> str:
-        return (STATIC / "ui" / "index.html").read_text(encoding="utf-8")
+    def index() -> Response:
+        # карта импортов страницы — встроенный скрипт: в политике — по хэшу
+        return headers.page((STATIC / "ui" / "index.html").read_text(encoding="utf-8"))
 
     @app.get("/about", response_class=HTMLResponse, include_in_schema=False)
     def about() -> str:

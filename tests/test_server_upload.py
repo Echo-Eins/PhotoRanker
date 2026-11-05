@@ -506,12 +506,12 @@ def test_sandbox_survives_crash_hang_and_memory_bomb() -> None:
         quick.close()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="RLIMIT_AS — только Linux и macOS")
 def test_sandbox_limit_is_headroom_over_loaded_libraries() -> None:
     """Предел — сверх библиотек: пулы потоков OpenBLAS (в OpenCV и в numpy) резервируют
     адресное пространство по числу ядер — на 24 потоках 4,1 ГиБ до чтения файла, и
     абсолютные 4 ГиБ роняли там каждую проверку загруженного файла. Малый предел пропускает
-    чтение в его пределах и останавливает то, что за ним."""
+    чтение в его пределах и останавливает то, что за ним. В Windows то же через Job Object
+    (предел выделенной памяти процесса, pipeline.limits)."""
     from tests.sandbox_targets import with_opencv
 
     sandbox = Sandbox(max_memory=512 << 20, timeout_s=60)

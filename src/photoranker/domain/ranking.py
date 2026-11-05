@@ -88,6 +88,9 @@ class VlmChoice:
     reason: str
     model: str
     prompt_version: int
+    # лучший совпал и при обратном порядке кадров (analysis.vlm.consensus); False — модель
+    # не определилась: ответ хранится (не спрашивать снова), но к оценке не прикладывается
+    agreed: bool = True
 
     @property
     def key(self) -> str:

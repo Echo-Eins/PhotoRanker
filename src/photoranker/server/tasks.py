@@ -263,6 +263,9 @@ def refine(library: Library, endpoint: VlmEndpoint | None) -> Handler:
             "asked": report.asked,
             "cached": report.cached,
             "failed": report.failed,
+            "undecided": report.undecided,  # ответы в прямом и обратном порядке разошлись
+            "requests": report.requests,
+            "vlm_seconds": round(report.seconds, 2),  # только вопросы модели, без очереди
         }
 
     return run

@@ -961,6 +961,7 @@ class Catalog:
                     d["reason"],
                     d["model"],
                     int(d["prompt_version"]),
+                    bool(d.get("agreed", True)),  # записи до проверки обратным порядком
                 )
             )
         return out
@@ -974,6 +975,7 @@ class Catalog:
             "reason": choice.reason,
             "model": choice.model,
             "prompt_version": choice.prompt_version,
+            "agreed": choice.agreed,
         }
         with self.transaction() as conn:
             conn.execute(

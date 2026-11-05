@@ -679,6 +679,9 @@ def server_config(args: argparse.Namespace, *, network: bool) -> ServerConfig:
         vlm_model=args.vlm_model,
         vlm_allow_remote=args.vlm_allow_remote,
         vlm_min_vram=args.vlm_min_vram,
+        vlm_prompt=args.vlm_prompt,
+        vlm_crops=not args.vlm_no_crops,
+        vlm_double_check=not args.vlm_no_double_check,
         worker_memory_bytes=args.worker_memory,
         strict=getattr(args, "strict", False),
         stop_on_stdin_eof=getattr(args, "stop_on_stdin_eof", False),
@@ -710,6 +713,22 @@ def _vlm_arguments(p: argparse.ArgumentParser) -> None:
         default=None,
         help="ГБ свободной видеопамяти, без которых не начинать (модель целиком в ней)",
     )
+    p.add_argument(
+        "--vlm-prompt",
+        choices=("ru", "en"),
+        default=os.environ.get("PHOTORANKER_VLM_PROMPT", "ru"),
+        help="язык вопроса модели (причина — всегда по-русски)",
+    )
+    p.add_argument(
+        "--vlm-no-crops",
+        action="store_true",
+        help="без лица главного человека крупно: только кадры целиком",
+    )
+    p.add_argument(
+        "--vlm-no-double-check",
+        action="store_true",
+        help="спрашивать один раз, без проверки обратным порядком кадров",
+    )
 
 
 def _record_and_path(
@@ -727,6 +746,9 @@ def cmd_refine(args: argparse.Namespace) -> int:
         args.vlm_model,
         allow_remote=args.vlm_allow_remote,
         min_free_vram=args.vlm_min_vram,
+        language="en" if args.vlm_prompt == "en" else "ru",
+        crops=not args.vlm_no_crops,
+        double_check=not args.vlm_no_double_check,
     )
     pipeline = default_pipeline()
     with Catalog(args.library) as catalog:
@@ -750,12 +772,15 @@ def cmd_refine(args: argparse.Namespace) -> int:
             except RefineError as e:
                 print(e, file=sys.stderr)
                 return 1
+            per_series = report.seconds / report.asked if report.asked else 0.0
             print(
                 f"{name}: спорных серий {report.series}, спрошено {report.asked}, ответ уже был "
-                f"{report.cached}, не разобрано {report.failed}"
+                f"{report.cached}, не разобрано {report.failed}, не определилась "
+                f"{report.undecided}; {per_series:.1f} с на серию"
             )
             for c in report.choices:
-                print(f"  {files[PhotoId(c.best)]} из {len(c.candidates)}: {c.reason}")
+                tail = c.reason if c.agreed else "не определилась (обратный порядок — другой)"
+                print(f"  {files[PhotoId(c.best)]} из {len(c.candidates)}: {tail}")
     return 0
 
 

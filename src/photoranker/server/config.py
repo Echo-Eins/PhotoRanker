@@ -64,6 +64,9 @@ class ServerConfig:
     vlm_model: str = ""
     vlm_allow_remote: bool = False
     vlm_min_vram: float | None = None
+    vlm_prompt: str = "ru"  # язык вопроса: ru или en (причина — всегда по-русски)
+    vlm_crops: bool = True  # к кадрам — лицо главного человека крупно
+    vlm_double_check: bool = True  # тот же вопрос в обратном порядке кадров; расхождение — ничья
     # остановиться, когда закроется stdin: так останавливает сервер приложение на ПК (в
     # Windows нет SIGTERM), и так же он уходит, если приложение упало
     stop_on_stdin_eof: bool = False

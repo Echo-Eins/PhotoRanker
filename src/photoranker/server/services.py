@@ -118,6 +118,9 @@ def vlm_endpoint(config: ServerConfig) -> VlmEndpoint | None:
         config.vlm_model,
         allow_remote=config.vlm_allow_remote,
         min_free_vram=config.vlm_min_vram,
+        language="en" if config.vlm_prompt == "en" else "ru",
+        crops=config.vlm_crops,
+        double_check=config.vlm_double_check,
     )
 
 

@@ -27,7 +27,48 @@ def test_answer_is_parsed_and_order_completed() -> None:
     assert parse_answer('{"best": "3"}', ids, "m").best == "c"  # type: ignore[union-attr]
     for bad in ("нет JSON", '{"best": 4}', '{"best": 0}', '{"best": true}', "[1, 2]", "{oops}"):
         assert parse_answer(bad, ids, "m") is None, bad
-    assert "3 кадров" in prompt(3) and '"best"' in prompt(3)
+    assert "3 кадров" in prompt(3) and '"best"' in prompt(3) and "лицо" not in prompt(3)
+    assert "лицо главного человека крупно" in prompt(3, crops=True)
+    en = prompt(3, crops=True, language="en")
+    assert "3 frames" in en and "close-up" in en and "in Russian" in en
+
+
+def test_face_crop_square_with_margin_inside_frame() -> None:
+    """Кроп лица — квадрат с полями 0,6 размера лица с каждой стороны, не мельче 256 px, в
+    пределах кадра: у края сдвигается внутрь, а не режется."""
+    from photoranker.analysis.vlm import face_crop
+    from photoranker.domain.geometry import Box, Size
+
+    frame = Size(4000, 3000)
+    c = face_crop(Box(1000, 1000, 1200, 1300), frame)  # 200×300: сторона 300 × 2,2 = 660
+    assert (c.x1 - c.x0, c.y1 - c.y0) == (660, 660)
+    assert (c.x0 + c.x1) / 2 == 1100 and (c.y0 + c.y1) / 2 == 1150
+    tiny = face_crop(Box(10, 10, 50, 50), frame)  # мелкое лицо у угла: 256 px, от угла
+    assert (tiny.x0, tiny.y0, tiny.x1 - tiny.x0) == (0, 0, 256)
+    huge = face_crop(Box(0, 0, 3900, 2900), frame)  # больше кадра — весь кадр по меньшей стороне
+    assert (huge.x1 - huge.x0, huge.y1 - huge.y0) == (3000, 3000)
+
+
+def test_consensus_and_request_content() -> None:
+    """Ответ принимается, если лучший совпал при обратном порядке; расхождение — «не
+    определилась». В вопросе — подписанные кадры, а с лицами — и они, по одному на кадр."""
+    from photoranker.analysis.vlm import consensus
+    from photoranker.refine import request_content
+
+    ids = ["a", "b", "c"]
+    first = parse_answer('{"best": 3, "reason": "улыбка"}', ids, "m")
+    assert first is not None and first.agreed
+    same = parse_answer('{"best": 1}', list(reversed(ids)), "m")  # в обратной нумерации — c
+    other = parse_answer('{"best": 2}', list(reversed(ids)), "m")
+    assert consensus(first, same).agreed and consensus(first, None).agreed
+    assert not consensus(first, other).agreed
+    plain = request_content([b"x", b"y"], None, "ru")
+    assert [p["type"] for p in plain] == ["text", "text", "image_url", "text", "image_url"]
+    assert plain[1]["text"] == "Кадр 1:" and "лицо" not in str(plain[0]["text"])
+    with_faces = request_content([b"x", b"y"], [b"f", b"g"], "en")
+    assert [p["type"] for p in with_faces].count("image_url") == 4
+    assert with_faces[3]["text"] == "Frame 1, close-up of the main person's face:"
+    assert "close-up" in str(with_faces[0]["text"])
 
 
 def test_only_this_computer_without_permission() -> None:
@@ -79,23 +120,47 @@ def test_refine_asks_once_per_disputed_series_and_keeps_answers(
     catalog, shoot, pipeline, source = analyzed_disputed(tmp_path, photo_factory)
     groups = list(disputed(_ranking(catalog, shoot, pipeline)))
     assert len(groups) == 1 and len(groups[0][1]) == 3
-    Stub.answers = ['{"best": 3, "order": [3, 1, 2], "reason": "все смотрят в камеру"}']
+    # прямой порядок: лучший — 3-й; обратный порядок (3, 2, 1): тот же кадр — 1-й
+    Stub.answers = ['{"best": 3, "order": [3, 1, 2], "reason": "все смотрят в камеру"}',
+                    '{"best": 1}']  # fmt: skip
     endpoint = VlmEndpoint(stub, "gemma", ttl_s=30)
     report = refine_shoot(catalog, shoot, pipeline, endpoint, source)
     assert (report.series, report.asked, report.cached, report.failed) == (1, 1, 0, 0)
-    (body,) = Stub.seen
-    assert body["model"] == "gemma" and body["ttl"] == 30 and body["temperature"] == 0
-    parts = body["messages"][0]["content"]
+    assert (report.undecided, report.requests) == (0, 2) and report.seconds > 0
+    forward, backward = Stub.seen
+    assert forward["model"] == "gemma" and forward["ttl"] == 30 and forward["temperature"] == 0
+    parts = forward["messages"][0]["content"]
     images = [p for p in parts if p["type"] == "image_url"]
     assert len(images) == 3 and images[0]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    reversed_images = [p for p in backward["messages"][0]["content"] if p["type"] == "image_url"]
+    assert reversed_images == images[::-1]  # те же кадры, в обратном порядке
     (stored,) = catalog.vlm_choices(shoot)
     assert stored.best == groups[0][1][2] and stored.reason == "все смотрят в камеру"
-    # тот же состав и модель — не спрашивается снова; force — спрашивается
+    assert stored.agreed
+    # тот же состав, модель и версия вопроса — не спрашивается снова; force — спрашивается
     again = refine_shoot(catalog, shoot, pipeline, endpoint, source)
-    assert (again.asked, again.cached) == (0, 1) and len(Stub.seen) == 1
+    assert (again.asked, again.cached) == (0, 1) and len(Stub.seen) == 2
     Stub.answers = ["не знаю"]
     forced = refine_shoot(catalog, shoot, pipeline, endpoint, source, force=True)
-    assert (forced.asked, forced.failed) == (1, 1) and len(catalog.vlm_choices(shoot)) == 1
+    assert (forced.asked, forced.failed, forced.requests) == (1, 1, 1)  # второй вопрос не нужен
+    assert len(catalog.vlm_choices(shoot)) == 1
+    # ответы разошлись: хранится как «не определилась», к оценке не прикладывается
+    from photoranker.analysis.vlm import apply
+
+    Stub.answers = ['{"best": 3, "reason": "улыбка"}', '{"best": 3}']  # обратный: 3-й — это 1-й
+    undecided = refine_shoot(catalog, shoot, pipeline, endpoint, source, force=True)
+    assert (undecided.asked, undecided.undecided) == (1, 1)
+    (stored,) = catalog.vlm_choices(shoot)
+    assert not stored.agreed and stored.best == groups[0][1][2]
+    ranking = _ranking(catalog, shoot, pipeline)
+    assert apply(ranking, catalog.vlm_choices(shoot)) == ranking
+    assert refine_shoot(catalog, shoot, pipeline, endpoint, source).cached == 1  # не заново
+    # без проверки обратным порядком — один вопрос, ответ принимается
+    Stub.answers = ['{"best": 2, "reason": "взгляд"}']
+    once = VlmEndpoint(stub, "gemma", double_check=False)
+    single = refine_shoot(catalog, shoot, pipeline, once, source, force=True)
+    assert (single.asked, single.requests, single.undecided) == (1, 1, 0)
+    assert catalog.vlm_choices(shoot)[0].agreed
 
 
 def test_unreachable_model_is_an_error(tmp_path: Path, photo_factory: Any) -> None:
@@ -128,7 +193,7 @@ def test_choice_reorders_the_series_only_for_the_same_candidates(
     ranking = current_ranking(catalog, shoot, pipeline)
     (series,) = ranking.items
     ids = [str(v.photo) for v in series.verdicts]
-    Stub.answers = ['{"best": 3, "order": [3, 2, 1], "reason": "улыбается"}']
+    Stub.answers = ['{"best": 3, "order": [3, 2, 1], "reason": "улыбается"}', '{"best": 1}']
     refine_shoot(catalog, shoot, pipeline, VlmEndpoint(stub, "gemma"), source)
     (applied,) = apply(ranking, catalog.vlm_choices(shoot)).items
     assert [str(v.photo) for v in applied.verdicts] == [ids[2], ids[1], ids[0]]
@@ -156,7 +221,7 @@ def test_server_job_page_and_manifest_show_the_choice(
     catalog.close()
     with server(tmp_path, catalog=path, display=display) as (services, client):
         assert client.get("/api/v1/env").json()["capabilities"]["vlm"] is False
-    Stub.answers = ['{"best": 2, "order": [2, 1, 3], "reason": "взгляд в камеру"}']
+    Stub.answers = ['{"best": 2, "order": [2, 1, 3], "reason": "взгляд в камеру"}', '{"best": 2}']
     with server(tmp_path, catalog=path, display=display, vlm_url=stub, vlm_model="gemma") as (
         services,
         client,
@@ -172,6 +237,7 @@ def test_server_job_page_and_manifest_show_the_choice(
             time.sleep(0.05)
         (job,) = [j for j in jobs.recent(services.db.catalog()) if j.kind.value == "refine"]
         assert job.state.value == "done" and job.result is not None and job.result["asked"] == 1
+        assert job.result["requests"] == 2 and job.result["undecided"] == 0
         photos = client.get(f"/api/v1/shoots/{shoot}/photos").json()["photos"]
         (best,) = [p for p in photos if p["verdict"]["best"]]
         assert best["verdict"]["note"] == "взгляд в камеру" and best["path"] == "1.jpg"
@@ -202,9 +268,10 @@ def test_cli_refine(
     path = catalog.path
     catalog.close()
     monkeypatch.setattr(cli, "default_pipeline", lambda: display)
-    Stub.answers = ['{"best": 1, "reason": "все глаза открыты"}']
+    Stub.answers = ['{"best": 1, "reason": "все глаза открыты"}', '{"best": 3}']
     base = ["--library", str(path), "refine", "s", "--vlm-url", stub]
     assert cli.main([*base, "--vlm-model", "gemma"]) == 0
     out = capsys.readouterr().out
     assert "спорных серий 1, спрошено 1" in out and "0.jpg из 3: все глаза открыты" in out
+    assert "с на серию" in out
     assert cli.main(base) == 1 and "модель" in capsys.readouterr().err

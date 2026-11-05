@@ -46,16 +46,23 @@ def main() -> int:
     ap.add_argument("--vlm-min-vram", type=float, default=None)
     ap.add_argument("--vlm-allow-remote", action="store_true")
     ap.add_argument("--force", action="store_true", help="спросить заново, даже если ответ есть")
+    ap.add_argument("--prompt", choices=("ru", "en"), default="ru", help="язык вопроса")
+    ap.add_argument("--no-crops", action="store_true", help="без лица главного крупно")
+    ap.add_argument("--no-double-check", action="store_true", help="без проверки обратным порядком")
     args = ap.parse_args()
     endpoint = VlmEndpoint(
         args.vlm_url,
         args.vlm_model,
         allow_remote=args.vlm_allow_remote,
         min_free_vram=args.vlm_min_vram,
+        language="en" if args.prompt == "en" else "ru",
+        crops=not args.no_crops,
+        double_check=not args.no_double_check,
     )
     pipeline = default_pipeline()
-    total = system = model = 0
-    chance = 0.0
+    total = system = model = undecided = 0
+    chance = seconds = 0.0
+    asked = 0
     with Catalog(args.library) as catalog:
         for item in args.items:
             name, _, path = item.partition("=")
@@ -95,11 +102,16 @@ def main() -> int:
                 seen += 1
                 total += 1
                 system += files[ids[0]] in best
-                model += files[c.best] in best
+                # не определилась — остаётся первое место системы (apply ничего не меняет)
+                model += files[c.best if c.agreed else ids[0]] in best
+                undecided += not c.agreed
                 chance += len(best) / len(ids)
+            asked += report.asked
+            seconds += report.seconds
             print(
                 f"{name}: спорных серий {report.series} (спрошено {report.asked}, ответ уже был "
-                f"{report.cached}, не разобрано {report.failed}); в счёт — {seen}"
+                f"{report.cached}, не разобрано {report.failed}, не определилась "
+                f"{report.undecided}); в счёт — {seen}"
             )
     if not total:
         print("спорных серий с лучшим по разметке среди кандидатов нет")
@@ -108,9 +120,11 @@ def main() -> int:
     def pct(n: float) -> str:
         return f"{100 * n / total:.0f} %"
 
+    per_series = f"; {seconds / asked:.1f} с на серию" if asked else ""
     print(
         f"\nЛучший по разметке — выбор модели: {model} из {total} ({pct(model)}); первое место "
-        f"системы: {system} ({pct(system)}); наугад из кандидатов: {pct(chance)}"
+        f"системы: {system} ({pct(system)}); наугад из кандидатов: {pct(chance)}; "
+        f"не определилась: {undecided}{per_series}"
     )
     return 0
 

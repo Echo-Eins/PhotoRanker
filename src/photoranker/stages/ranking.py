@@ -26,8 +26,10 @@ from photoranker.pipeline.stage import ShootContext, ShootStage, source_digest
 class RankingStage(ShootStage[ShootRanking]):
     implementation: ClassVar[str] = "ranking.rules"
     # 2: экспозиция; 3: главный объект и уровень цели — по серии; 4: смаз и экспозиция — у
-    # живых. Правки правил меняют отпечаток и без версии: в параметрах хэш их исходников.
-    version: ClassVar[int] = 4
+    # живых; 5: закрытые глаза не-главного — ниже порога брака, решатель ничьих
+    # (RankingParams.tie_break). Правки правил меняют отпечаток и без версии: в параметрах
+    # хэш их исходников.
+    version: ClassVar[int] = 5
     provides: ClassVar[Role[Any]] = RANKING
     requires: ClassVar[tuple[Role[Any], ...]] = (SERIES, FOCUS, SUBJECTS, EXPOSURE, EMBEDDING)
 

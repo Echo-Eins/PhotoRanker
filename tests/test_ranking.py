@@ -18,7 +18,7 @@ from photoranker.domain.photo import PhotoId
 from photoranker.domain.ranking import Outcome, ShootRanking
 from photoranker.domain.series import Embedding
 from photoranker.domain.sharpness import FocusReport, RegionSharpness
-from photoranker.domain.subjects import Subjects, TargetLevel
+from photoranker.domain.subjects import Face, HeadPose, Subjects, TargetLevel
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import EMBEDDING, FOCUS, RANKING, SUBJECTS, Role
@@ -30,7 +30,7 @@ from photoranker.stages.series import SeriesStage
 from photoranker.storage.catalog import Catalog, shoot_scope
 from photoranker.storage.codec import decode
 from tests.conftest import write_jpeg
-from tests.test_findings import MAN, SHARP, P, face, facts, person, report, ts
+from tests.test_findings import FACE_BOX, MAN, SHARP, P, eye, face, facts, person, report, ts
 from tests.test_series_stage import ConstEmbedding, SquareFace
 
 IDS = [PhotoId(c) for c in "abcd"]
@@ -91,6 +91,37 @@ def test_outcomes_follow_what_a_culler_would_see() -> None:
     assert [v.outcome for v in rank_series(0, IDS[:1], [a]).verdicts] == [Outcome.BEST]
     strict = rank_series(0, IDS[:2], [a, b], RankingParams(equal_margin=0.0))
     assert strict.disputed is False
+
+
+def test_tie_break_orders_only_the_equal_frames() -> None:
+    """Решатель ничьих (RankingParams.tie_break): среди лучшего и равноценных ему первым
+    встаёт кадр с лучшим выражением — здесь обращённость к камере; балл, вклады и
+    спорность серии те же, запасной остаётся на своём месте. Без tie_break (rules-v1) —
+    порядок съёмки."""
+
+    def facing(yaw: float) -> FrameFacts:
+        f = Face(FACE_BOX, 0.9, None, eye_left=eye(0.9, 0.3), eye_right=eye(0.9, 0.3),
+                 head_pose=HeadPose(yaw, 0.0, 0.0), smile=0.5)  # fmt: skip
+        return facts(SHARP, person(0, 0.5, f))
+
+    half = Face(FACE_BOX, 0.9, None, eye_left=eye(0.55, 0.13), eye_right=eye(0.55, 0.13))
+    frames = [facing(60.0), facing(0.0), facing(20.0), facts(SHARP, person(0, 0.5, half))]
+    plain = rank_series(0, IDS, frames)
+    assert [v.photo for v in plain.verdicts] == IDS
+    assert [v.outcome for v in plain.verdicts] == [
+        Outcome.BEST, Outcome.EQUAL, Outcome.EQUAL, Outcome.SPARE
+    ]  # fmt: skip
+    p = RankingParams(tie_break=(("face.facing", 1.0),))
+    r = rank_series(0, IDS, frames, p)
+    assert [v.photo for v in r.verdicts] == [IDS[1], IDS[2], IDS[0], IDS[3]]
+    assert [v.rank for v in r.verdicts] == [1, 2, 3, 4]
+    assert [v.outcome for v in r.verdicts] == [
+        Outcome.BEST, Outcome.EQUAL, Outcome.EQUAL, Outcome.SPARE
+    ]  # fmt: skip
+    assert r.disputed and [v.score for v in r.verdicts] == [v.score for v in plain.verdicts]
+    assert all("face.facing" not in {c.feature for c in v.contributions} for v in r.verdicts)
+    alone = rank_series(0, IDS[:2], [frames[0], frames[3]], p)  # равноценных нет — как было
+    assert [v.photo for v in alone.verdicts] == IDS[:2]
 
 
 def test_sharpness_is_compared_at_the_same_viewing_size() -> None:

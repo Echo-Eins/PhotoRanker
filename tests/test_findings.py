@@ -400,8 +400,9 @@ def test_frame_sharpness_needs_the_same_view() -> None:
 
 
 def test_closed_eyes_of_group_members() -> None:
-    """Глаза закрыты у главного — тяжесть 1, у другого члена группы — 0,7; у прохожего
-    позади с мелким лицом — не в счёт (он не в группе)."""
+    """Глаза закрыты у главного — тяжесть 1 (брак), у другого члена группы — ниже порога
+    брака (моргнувший сопровождающий не уводит кадр в брак целиком: находка и место ниже);
+    у прохожего позади с мелким лицом — не в счёт (он не в группе)."""
     friend = person(
         1, 0.4, face(Box(1000, 150, 1140, 320), closed=True), box=Box(950, 100, 1250, 1000)
     )
@@ -410,7 +411,15 @@ def test_closed_eyes_of_group_members() -> None:
     f = facts(SHARP, main_closed, friend, passer)
     out = findings(f, series_context([f]), P)
     closed = [(x.subject, x.severity) for x in out if x.code is FindingCode.EYES_CLOSED]
-    assert closed == [(0, 1.0), (1, 0.7)]
+    assert closed == [(0, 1.0), (1, P.eye_other_closed_severity)]
+    assert P.eye_other_closed_severity < RankingParams().reject_severity
+    only_friend = facts(SHARP, person(0, 0.5, face()), friend)
+    fine = facts(SHARP, person(0, 0.5, face()), person(1, 0.4, face(Box(1000, 150, 1140, 320)),
+                                                      box=Box(950, 100, 1250, 1000)))  # fmt: skip
+    ranked = rank_series(0, IDS[:2], [only_friend, fine])
+    blinked = next(v for v in ranked.verdicts if v.photo == IDS[0])
+    assert not blinked.rejected and blinked.rank == 2
+    assert [x.code for x in blinked.findings] == [FindingCode.EYES_CLOSED]
 
 
 def test_eyes_only_when_the_main_subject_is_a_person() -> None:

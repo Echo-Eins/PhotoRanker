@@ -90,6 +90,14 @@ class FindingParams:
     # Поэтому «закрыты» в профиль остаются находкой (видна в интерфейсе, понижает место), но
     # сами в брак не уводят: тяжесть не выше этой (брак — от RankingParams.reject_severity 0,7).
     eye_profile_closed_severity: float = 0.6
+    # Закрытые глаза у члена группы, который не главный: тяжесть ниже, чем у главного
+    # (1,0). На пороге брака (RankingParams.reject_severity 0,7) моргнувший сопровождающий
+    # за спиной главного уводил бы кадр в брак целиком (ROADMAP, раздел 9 — вопрос
+    # команде «свита в репортаже»); ниже порога кадр остаётся в серии как «слабый», а
+    # находка видна и понижает место (вклад −0,8 × 0,6 — запасной). Замер 2026-11-05
+    # (4 съёмки телефона, 4 с подмешанными дефектами, syn_defects): ни одного кадра с таким
+    # браком — метрики те же; решение команды по «свите» (LABELING) может поднять обратно.
+    eye_other_closed_severity: float = 0.6
     # Подмигивание — только у лица близко к анфасу, когда оба глаза видны уверенно: у лиц
     # вполоборота (NRW-151, −245: рыскание 41° и −44°) дальний глаз за переносицей и очками
     # мерился «открытым» при закрытом ближнем, и моргание выходило «подмигиванием».
@@ -906,7 +914,7 @@ def findings(f: FrameFacts, ctx: SeriesContext, p: FindingParams) -> tuple[Findi
     if not shake and f.main_motion is None:
         out += _focus_findings(f, ctx, p, subject, region)
     for index, is_main in f.closed_eyes:
-        severity = 1.0 if is_main else 0.7
+        severity = 1.0 if is_main else p.eye_other_closed_severity
         if index in f.profile_closed:  # в профиль мера ненадёжна: находка, но не брак
             severity = min(severity, p.eye_profile_closed_severity)
         out.append(Finding(FindingCode.EYES_CLOSED, severity, 0.6, index, None, {}))

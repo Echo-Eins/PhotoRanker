@@ -22,7 +22,7 @@
 
 import math
 import statistics
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from photoranker.analysis.findings import (
@@ -115,6 +115,13 @@ class RankingParams:
     # одного и того же кадра в соседних снимках (замер 2026-10-08, NRW) — разница меньше не
     # в счёт.
     fine_noise: float = 0.05
+    # Решатель ничьих: среди лучшего и равноценных ему порядок — по этим признакам с этими
+    # весами (сумма вес × значение, больше — лучше). Балл, вклады и итоги кадров не
+    # меняются: серия остаётся спорной, а первым в ней встаёт кадр с лучшим моментом —
+    # улыбка, обращённость к камере, открытость глаз (findings.Expression). Пусто — порядок
+    # по баллу, как в rules-v1; веса в общем балле у выражения остаются нулевыми до
+    # разметки команды.
+    tie_break: tuple[tuple[str, float], ...] = ()
     findings: FindingParams = FindingParams()
 
 
@@ -300,6 +307,7 @@ def rank_series(
     m = measure_series(facts, p)
     rows: list[tuple[tuple[int, float, int], PhotoVerdict]] = []
     sharps = m.sharpness or (None,) * len(photos)
+    vectors: dict[PhotoId, FeatureVector] = {}
     for order, (photo, f, found, vec, sh) in enumerate(
         zip(photos, m.facts, m.found, m.vectors, sharps, strict=True)
     ):
@@ -307,6 +315,7 @@ def rank_series(
             empty = PhotoVerdict(photo, 0, 0.0, False, (), (), None, None, analyzed=False)
             rows.append(((2, 0.0, order), empty))
             continue
+        vectors[photo] = vec
         contrib = contributions(vec, p)
         score = sum(c.amount for c in contrib)
         bad = rejected(found, p)
@@ -321,5 +330,31 @@ def rank_series(
     verdicts = tuple(
         replace(v, outcome=o) for v, o in zip(placed, outcomes(placed, p), strict=True)
     )
+    verdicts = break_ties(verdicts, vectors, p)
     disputed = any(v.outcome is Outcome.EQUAL for v in verdicts)
     return SeriesRanking(index, verdicts, disputed)
+
+
+def tie_score(v: FeatureVector, p: RankingParams) -> float:
+    """Балл решателя ничьих (RankingParams.tie_break); признака нет — 0."""
+    return sum(w * v.values.get(name, 0.0) for name, w in p.tie_break)
+
+
+def break_ties(
+    verdicts: Sequence[PhotoVerdict], vectors: Mapping[PhotoId, FeatureVector], p: RankingParams
+) -> tuple[PhotoVerdict, ...]:
+    """Лучший и равноценные ему — в порядке балла решателя ничьих (при равном балле — как
+    были); они занимают свои прежние места в серии (между ними могут стоять запасные —
+    равноценность судится без мелочей при 100 %, а порядок — по полному баллу). Первый из
+    них — лучший, остальные — равноценные; прочие кадры не трогаются."""
+    if not p.tie_break:
+        return tuple(verdicts)
+    slots = [i for i, v in enumerate(verdicts) if v.outcome in (Outcome.BEST, Outcome.EQUAL)]
+    if len(slots) < 2:
+        return tuple(verdicts)
+    group = [verdicts[i] for i in slots]
+    ordered = sorted(group, key=lambda v: -tie_score(vectors[v.photo], p))
+    out = list(verdicts)
+    for k, (i, v) in enumerate(zip(slots, ordered, strict=True)):
+        out[i] = replace(v, rank=i + 1, outcome=Outcome.BEST if k == 0 else Outcome.EQUAL)
+    return tuple(out)

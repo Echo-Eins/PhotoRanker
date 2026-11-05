@@ -149,6 +149,7 @@ def test_profile_json_roundtrip() -> None:
         replace(
             RankingParams(),
             weights=(("focus.visible", -1.2), ("face.smile", 0.3)),
+            tie_break=(("face.facing", 1.0),),
             reject_severity=0.8,
             findings=replace(RankingParams().findings, soft_ratio=1.5),
         ),
@@ -157,6 +158,7 @@ def test_profile_json_roundtrip() -> None:
     data = p.to_json()
     assert data["series"] == {"similarity": 0.8, "transient": 1}
     assert data["ranking"]["findings"] == {"soft_ratio": 1.5}
+    assert data["ranking"]["tie_break"] == [["face.facing", 1.0]]
     assert data["visible"] == {"shake": 0.6}
     assert Profile.from_json(data) == p
     assert Profile().to_json() == {}

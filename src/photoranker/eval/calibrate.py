@@ -202,6 +202,10 @@ class Profile:
         )
 
 
+# Поля «признак → вес» (RankingParams.weights, tie_break): в JSON — списками пар.
+PAIR_FIELDS = frozenset({"weights", "tie_break"})
+
+
 def _diff(value: Any, default: Any) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for f in fields(value):
@@ -210,7 +214,7 @@ def _diff(value: Any, default: Any) -> dict[str, Any]:
             if d := _diff(a, b):
                 out[f.name] = d
         elif a != b:
-            out[f.name] = [list(x) for x in a] if f.name == "weights" else a
+            out[f.name] = [list(x) for x in a] if f.name in PAIR_FIELDS else a
     return out
 
 
@@ -223,7 +227,7 @@ def _apply[T](default: T, data: Mapping[str, Any]) -> T:
         current = getattr(default, name)
         if is_dataclass(current):
             changes[name] = _apply(current, value)
-        elif name == "weights":
+        elif name in PAIR_FIELDS:
             changes[name] = tuple((str(k), float(w)) for k, w in value)
         else:
             changes[name] = type(current)(value)

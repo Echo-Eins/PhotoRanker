@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Кадр с отметкой выбора: рамка снимка и галочка цвета «лучший» -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F1F2F4"
+        android:strokeWidth="5"
+        android:strokeLineJoin="round"
+        android:pathData="M30,34 h48 a4,4 0 0 1 4,4 v32 a4,4 0 0 1 -4,4 h-48 a4,4 0 0 1 -4,-4 v-32 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#9BBFFF"
+        android:pathData="M30,66 l14,-14 l10,10 l8,-8 l16,16 v4 h-48 z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#86D9B7"
+        android:strokeWidth="6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M58,43 l7,7 l13,-14" />
+</vector>

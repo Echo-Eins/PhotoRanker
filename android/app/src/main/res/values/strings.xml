@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">PhotoRanker</string>
+
+    <!-- общее -->
+    <string name="back">Назад</string>
+    <string name="cancel">Отмена</string>
+    <string name="ok">Готово</string>
+    <string name="retry">Повторить</string>
+    <string name="refresh">Обновить</string>
+    <string name="pause">Пауза</string>
+    <string name="resume">Продолжить</string>
+    <string name="hide">Убрать</string>
+    <string name="open_shoot">Открыть съёмку</string>
+    <string name="analyze">Анализ</string>
+    <string name="eta">осталось %1$s</string>
+    <string name="errors_n">ошибок: %1$d</string>
+    <string name="picks_n">отобрано %1$d</string>
+    <string name="rejects_n">брак %1$d</string>
+    <plurals name="stars_n">
+        <item quantity="one">%d звезда</item>
+        <item quantity="few">%d звезды</item>
+        <item quantity="many">%d звёзд</item>
+        <item quantity="other">%d звёзд</item>
+    </plurals>
+    <plurals name="frames">
+        <item quantity="one">%d кадр</item>
+        <item quantity="few">%d кадра</item>
+        <item quantity="many">%d кадров</item>
+        <item quantity="other">%d кадров</item>
+    </plurals>
+
+    <!-- решения -->
+    <string name="decision_best">лучший</string>
+    <string name="decision_keep">оставить</string>
+    <string name="decision_review">спорный</string>
+    <string name="decision_reject">брак</string>
+    <string name="decision_duplicate">дубликат</string>
+    <string name="decision_best_pl">Лучшие</string>
+    <string name="decision_keep_pl">Оставить</string>
+    <string name="decision_review_pl">Спорные</string>
+    <string name="decision_reject_pl">Брак</string>
+    <string name="filter_all">Все</string>
+    <string name="series_contested">спорная серия</string>
+
+    <!-- уведомления -->
+    <string name="channel_uploads">Отправка снимков</string>
+    <string name="channel_uploads_description">Ход отправки на сервер</string>
+    <string name="channel_done">Готово</string>
+    <string name="channel_done_description">Отправка закончена</string>
+
+    <!-- серверы -->
+    <string name="servers_title">Серверы</string>
+    <string name="servers_add">Добавить сервер</string>
+    <string name="servers_paired">Сопряжённые</string>
+    <string name="servers_found">В сети сейчас</string>
+    <string name="servers_pair">Сопрячь</string>
+    <string name="servers_online">в сети · %1$s</string>
+    <string name="servers_forget">Забыть</string>
+    <string name="servers_forget_title">Забыть «%1$s»?</string>
+    <string name="servers_forget_text">Телефон выйдет с сервера: токен устройства отзывается. Снимки и решения на сервере остаются.</string>
+    <string name="servers_empty_title">Серверов пока нет</string>
+    <string name="servers_empty_text">На компьютере с PhotoRanker откройте страницу «Сервер» → «Добавить устройство» и покажите QR телефону. Сервер в той же сети появится здесь сам.</string>
+    <string name="servers_hint" tools:ignore="TypographyDashes">Сервер запускают командой photoranker serve --network. Телефон подключается по HTTPS, сертификат сервера прикалывается при сопряжении.</string>
+
+    <!-- сопряжение -->
+    <string name="pair_title">Сопряжение</string>
+    <string name="pair_scan">Сканировать QR с экрана сервера</string>
+    <string name="pair_scan_hint">Наведите камеру на QR: страница сервера → «Сервер» → «Добавить устройство».</string>
+    <string name="pair_camera_denied">Без камеры QR не прочитать — введите адрес и код вручную.</string>
+    <string name="pair_manual">Или вручную</string>
+    <string name="pair_address">Адрес сервера</string>
+    <string name="pair_code">Код с экрана сервера</string>
+    <string name="pair_device_name">Имя этого телефона</string>
+    <string name="pair_check">Проверить сервер</string>
+    <string name="pair_connect">Подключиться</string>
+    <string name="pair_confirm_title">Это «%1$s»?</string>
+    <string name="pair_confirm_text">Сверьте отпечаток сертификата с тем, что показывает экран сервера. Совпал — сервер настоящий; нет — кто-то в сети выдаёт себя за него.</string>
+    <string name="pair_confirm_yes">Да, отпечаток совпал</string>
+    <string name="pair_confirm_no">Не совпал</string>
+    <string name="pair_help">Код действует 5 минут. Токен устройства хранится в защищённом хранилище телефона; отозвать его можно на сервере в списке устройств.</string>
+
+    <!-- библиотека -->
+    <string name="library_title">Библиотека</string>
+    <string name="library_offline">нет связи · %1$s</string>
+    <string name="library_new_shoot">Новая съёмка</string>
+    <string name="library_no_server">Сервер не выбран</string>
+    <string name="library_empty_title">Съёмок пока нет</string>
+    <string name="library_empty_text">Отправьте снимки из галереи или папки — сервер разберёт их на серии и отметит лучшие.</string>
+    <string name="library_unauthorized_title">Сервер больше не узнаёт телефон</string>
+    <string name="library_unauthorized_text">Устройство отозвано или сервер переустановлен. Нужно сопряжение заново.</string>
+    <string name="library_pair_again">Сопрячь заново</string>
+    <string name="assessment_stale">оценка устарела — пересчитывается</string>
+    <string name="assessment_needed">нужен анализ кадров</string>
+    <string name="assessment_error">оценка не удалась</string>
+    <string name="job_queued">%1$s: в очереди</string>
+    <string name="job_analyze">анализ</string>
+    <string name="job_assess">пересчёт оценки</string>
+    <string name="job_groups">группы</string>
+    <string name="job_atlas">атлас</string>
+    <string name="job_refine">спорные серии — модель</string>
+    <string name="job_ingest">импорт</string>
+    <string name="job_export">экспорт</string>
+
+    <!-- новая съёмка -->
+    <string name="newshoot_title">Новая съёмка</string>
+    <string name="newshoot_add_title">Добавить кадры</string>
+    <string name="newshoot_gallery">Галерея</string>
+    <string name="newshoot_folder">Папка</string>
+    <string name="newshoot_permission_text">Чтобы отправить снимки, приложению нужен доступ к фотографиям.</string>
+    <string name="newshoot_permission_button">Разрешить доступ</string>
+    <string name="newshoot_dates">Даты</string>
+    <string name="newshoot_from">с…</string>
+    <string name="newshoot_to">по…</string>
+    <string name="newshoot_all_dates">все</string>
+    <string name="newshoot_no_albums">В галерее нет снимков</string>
+    <string name="newshoot_folder_text">Любая папка телефона или карта памяти через переходник: RAW рядом с JPEG того же имени поедет спутником кадра.</string>
+    <string name="newshoot_choose_folder">Выбрать папку</string>
+    <string name="newshoot_folder_chosen">Папка: %1$s</string>
+    <string name="newshoot_name">Название съёмки</string>
+    <string name="newshoot_counting">считаю…</string>
+    <string name="newshoot_dedupe_hint">Что уже есть на сервере, повторно не передаётся.</string>
+    <string name="newshoot_send">Отправить</string>
+
+    <!-- отправки -->
+    <string name="uploads_title">Отправки</string>
+    <string name="uploads_empty">Отправок ещё не было</string>
+    <string name="upload_preparing">Подготовка…</string>
+    <string name="upload_queued">В очереди</string>
+    <string name="upload_hashing">считаю хэши: %1$d из %2$d</string>
+    <string name="upload_paused">Пауза</string>
+    <string name="upload_waiting">Жду сеть…</string>
+    <string name="upload_present">уже было на сервере: %1$d</string>
+    <string name="upload_done">Отправлено</string>
+    <string name="upload_done_text">Отправлено кадров: %1$d, ошибок: %2$d. Сервер досчитывает серии и оценку.</string>
+    <string name="upload_cancelled">Остановлено. Принятое сервером осталось: при повторе оно не передаётся заново.</string>
+    <string name="upload_failed">Не удалось</string>
+
+    <!-- съёмка -->
+    <string name="shoot_title">Съёмка</string>
+    <string name="shoot_loading">Загружаю разметку…</string>
+    <string name="shoot_load_failed">Разметка не загрузилась</string>
+    <string name="shoot_add_photos">Добавить кадры</string>
+    <string name="shoot_empty_title">Кадров пока нет</string>
+    <string name="shoot_empty_text">Отправьте снимки — они появятся здесь по мере загрузки.</string>
+    <string name="shoot_filter_empty">По этому фильтру кадров нет</string>
+
+    <!-- кадр -->
+    <string name="photo_n_of">%1$d из %2$d</string>
+    <string name="photo_regions">Области находок</string>
+    <string name="photo_system">Система:</string>
+    <string name="photo_rank">%1$s в серии</string>
+    <string name="photo_suggested_stars">система предлагает %1$d</string>
+    <string name="photo_no_assessment">Оценки нет: серии ещё не посчитаны.</string>
+    <string name="photo_not_analyzed">Кадр ещё анализируется.</string>
+    <string name="photo_contributions">Из чего сложился балл</string>
+    <string name="photo_people">людей: %1$d · закрыты глаза: %2$d · улыбаются: %3$d</string>
+</resources>

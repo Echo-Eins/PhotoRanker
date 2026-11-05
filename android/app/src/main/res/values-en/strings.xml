@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <string name="app_name">PhotoRanker</string>
+
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="ok">Done</string>
+    <string name="retry">Retry</string>
+    <string name="refresh">Refresh</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="hide">Dismiss</string>
+    <string name="open_shoot">Open shoot</string>
+    <string name="analyze">Analyze</string>
+    <string name="eta">%1$s left</string>
+    <string name="errors_n">errors: %1$d</string>
+    <string name="picks_n">picked %1$d</string>
+    <string name="rejects_n">rejected %1$d</string>
+    <plurals name="stars_n">
+        <item quantity="one">%d star</item>
+        <item quantity="other">%d stars</item>
+    </plurals>
+    <plurals name="frames">
+        <item quantity="one">%d frame</item>
+        <item quantity="other">%d frames</item>
+    </plurals>
+
+    <string name="decision_best">best</string>
+    <string name="decision_keep">keep</string>
+    <string name="decision_review">review</string>
+    <string name="decision_reject">reject</string>
+    <string name="decision_duplicate">duplicate</string>
+    <string name="decision_best_pl">Best</string>
+    <string name="decision_keep_pl">Keep</string>
+    <string name="decision_review_pl">Review</string>
+    <string name="decision_reject_pl">Rejects</string>
+    <string name="filter_all">All</string>
+    <string name="series_contested">contested series</string>
+
+    <string name="channel_uploads">Photo upload</string>
+    <string name="channel_uploads_description">Upload progress to the server</string>
+    <string name="channel_done">Done</string>
+    <string name="channel_done_description">Upload finished</string>
+
+    <string name="servers_title">Servers</string>
+    <string name="servers_add">Add server</string>
+    <string name="servers_paired">Paired</string>
+    <string name="servers_found">On the network now</string>
+    <string name="servers_pair">Pair</string>
+    <string name="servers_online">online · %1$s</string>
+    <string name="servers_forget">Forget</string>
+    <string name="servers_forget_title">Forget “%1$s”?</string>
+    <string name="servers_forget_text">The phone signs out: its device token is revoked. Photos and decisions stay on the server.</string>
+    <string name="servers_empty_title">No servers yet</string>
+    <string name="servers_empty_text">On the PhotoRanker computer open the “Server” page → “Add device” and show the QR code to the phone. A server on the same network appears here by itself.</string>
+    <string name="servers_hint" tools:ignore="TypographyDashes">The server is started with photoranker serve --network. The phone connects over HTTPS; the server certificate is pinned at pairing.</string>
+
+    <string name="pair_title">Pairing</string>
+    <string name="pair_scan">Scan the QR code on the server screen</string>
+    <string name="pair_scan_hint">Point the camera at the QR code: server page → “Server” → “Add device”.</string>
+    <string name="pair_camera_denied">Without the camera the QR code cannot be read — enter the address and code by hand.</string>
+    <string name="pair_manual">Or by hand</string>
+    <string name="pair_address">Server address</string>
+    <string name="pair_code">Code from the server screen</string>
+    <string name="pair_device_name">Name of this phone</string>
+    <string name="pair_check">Check the server</string>
+    <string name="pair_connect">Connect</string>
+    <string name="pair_confirm_title">Is this “%1$s”?</string>
+    <string name="pair_confirm_text">Compare the certificate fingerprint with the one on the server screen. Equal — the server is genuine; different — someone on the network is impersonating it.</string>
+    <string name="pair_confirm_yes">Yes, it matches</string>
+    <string name="pair_confirm_no">Does not match</string>
+    <string name="pair_help">The code is valid for 5 minutes. The device token is kept in the phone’s secure storage; it can be revoked on the server in the device list.</string>
+
+    <string name="library_title">Library</string>
+    <string name="library_offline">offline · %1$s</string>
+    <string name="library_new_shoot">New shoot</string>
+    <string name="library_no_server">No server selected</string>
+    <string name="library_empty_title">No shoots yet</string>
+    <string name="library_empty_text">Send photos from the gallery or a folder — the server splits them into series and marks the best ones.</string>
+    <string name="library_unauthorized_title">The server no longer recognizes this phone</string>
+    <string name="library_unauthorized_text">The device was revoked or the server was reinstalled. Pair again.</string>
+    <string name="library_pair_again">Pair again</string>
+    <string name="assessment_stale">assessment outdated — recomputing</string>
+    <string name="assessment_needed">frames need analysis</string>
+    <string name="assessment_error">assessment failed</string>
+    <string name="job_queued">%1$s: queued</string>
+    <string name="job_analyze">analysis</string>
+    <string name="job_assess">reassessment</string>
+    <string name="job_groups">groups</string>
+    <string name="job_atlas">atlas</string>
+    <string name="job_refine">contested series — model</string>
+    <string name="job_ingest">import</string>
+    <string name="job_export">export</string>
+
+    <string name="newshoot_title">New shoot</string>
+    <string name="newshoot_add_title">Add frames</string>
+    <string name="newshoot_gallery">Gallery</string>
+    <string name="newshoot_folder">Folder</string>
+    <string name="newshoot_permission_text">To send photos the app needs access to your pictures.</string>
+    <string name="newshoot_permission_button">Allow access</string>
+    <string name="newshoot_dates">Dates</string>
+    <string name="newshoot_from">from…</string>
+    <string name="newshoot_to">to…</string>
+    <string name="newshoot_all_dates">all</string>
+    <string name="newshoot_no_albums">The gallery has no photos</string>
+    <string name="newshoot_folder_text">Any folder on the phone or a memory card through an adapter: a RAW next to a JPEG of the same name travels as the frame’s companion.</string>
+    <string name="newshoot_choose_folder">Choose folder</string>
+    <string name="newshoot_folder_chosen">Folder: %1$s</string>
+    <string name="newshoot_name">Shoot name</string>
+    <string name="newshoot_counting">counting…</string>
+    <string name="newshoot_dedupe_hint">Whatever the server already has is not sent again.</string>
+    <string name="newshoot_send">Send</string>
+
+    <string name="uploads_title">Uploads</string>
+    <string name="uploads_empty">No uploads yet</string>
+    <string name="upload_preparing">Preparing…</string>
+    <string name="upload_queued">Queued</string>
+    <string name="upload_hashing">hashing: %1$d of %2$d</string>
+    <string name="upload_paused">Paused</string>
+    <string name="upload_waiting">Waiting for the network…</string>
+    <string name="upload_present">already on the server: %1$d</string>
+    <string name="upload_done">Sent</string>
+    <string name="upload_done_text">Frames sent: %1$d, errors: %2$d. The server is finishing series and assessment.</string>
+    <string name="upload_cancelled">Stopped. What the server accepted stays: a retry does not send it again.</string>
+    <string name="upload_failed">Failed</string>
+
+    <string name="shoot_title">Shoot</string>
+    <string name="shoot_loading">Loading the markup…</string>
+    <string name="shoot_load_failed">The markup did not load</string>
+    <string name="shoot_add_photos">Add frames</string>
+    <string name="shoot_empty_title">No frames yet</string>
+    <string name="shoot_empty_text">Send photos — they appear here as they upload.</string>
+    <string name="shoot_filter_empty">No frames match this filter</string>
+
+    <string name="photo_n_of">%1$d of %2$d</string>
+    <string name="photo_regions">Finding regions</string>
+    <string name="photo_system">System:</string>
+    <string name="photo_rank">%1$s in series</string>
+    <string name="photo_suggested_stars">system suggests %1$d</string>
+    <string name="photo_no_assessment">No assessment: series are not computed yet.</string>
+    <string name="photo_not_analyzed">The frame is still being analyzed.</string>
+    <string name="photo_contributions">What the score is made of</string>
+    <string name="photo_people">people: %1$d · eyes closed: %2$d · smiling: %3$d</string>
+</resources>

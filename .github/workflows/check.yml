@@ -70,6 +70,29 @@ jobs:
           name: coverage
           path: coverage.xml
 
+  android:
+    name: Приложение для телефона (Kotlin)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Ядро (тесты на JVM)
+        run: ./gradlew --console=plain :core:test
+      - name: Приложение (сборка)
+        run: ./gradlew --console=plain :app:assembleDebug :app:lintDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photoranker-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+
   rust:
     name: Ядро приложения (Rust)
     runs-on: ubuntu-24.04

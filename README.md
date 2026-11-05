@@ -147,6 +147,26 @@ photoranker-desktop layout undo ~/Фото/"2026-10-07 Свадьба"
 Обновления приложения раздаёт свой сервер: `photoranker app-update publish
 desktop/target-docker/release/bundle`.
 
+## Приложение для телефона
+
+Android (Kotlin, Compose; Android 10+) на том же API v1: сопряжение по QR с экрана сервера
+или кодом (сертификат приколот, токен — в Keystore), сервер в домашней сети находится по
+mDNS, удалённый — по адресу через VPN или проброс порта. Отправка альбомов галереи и
+папок (карта памяти через переходник) по хэшам с продолжением после обрыва — в фоне, с
+уведомлением; то, что на сервере уже есть, не передаётся. Съёмка показывается по сериям,
+лучший первым, с причиной словами и областями находок на кадре; решения (лучший /
+оставить / брак, звёзды) уходят на сервер и видны в браузере и в приложении на ПК
+([docs/ANDROID.md](docs/ANDROID.md)).
+
+```bash
+android/gradlew -p android :core:test          # ядро без Android: тесты на JVM
+android/gradlew -p android :app:assembleDebug  # APK → android/app/build/outputs/apk/debug/
+android/gradlew -p android :core:installDist   # ядро командами: probe, pair, import, manifest, events
+```
+
+Нужны JDK 17+ и Android SDK (`android/local.properties`: `sdk.dir`); сквозная проверка
+ядра с настоящим сервером — `pytest -m slow tests/test_android_core.py`.
+
 ## Командная строка
 
 ```bash
@@ -206,6 +226,8 @@ src/photoranker/
 desktop/core/             ядро приложения на ПК (Rust): источник, хэши, загрузка, манифест, раскладка, XMP
 desktop/app/              окно Tauri 2: посредник к серверу, стартовая страница, значок, обновление
 desktop/build.sh          сборка окна и установщиков в контейнере (desktop/docker/)
+android/core/             ядро приложения для телефона (Kotlin/JVM): хэши, API v1, сопряжение, загрузка, манифест
+android/app/              приложение Android (Compose): серверы, галерея и папки, отправки, сетка съёмки, кадр
 src/photoranker_models/   процесс моделей: ONNX Runtime, разбор выхода YOLO26; без зависимостей от photoranker
 tools/models_env.py       среда сборки моделей (torch, ultralytics, transformers — точные версии) и исходные веса
 tools/export_onnx.py      сборка моделей ONNX (воспроизводимая) и эталон для контрактного теста

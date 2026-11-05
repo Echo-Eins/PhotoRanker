@@ -663,7 +663,8 @@ class ModelExecutor:
                     item.results[role] = StageResult(role, "error", None, message, elapsed)
                     continue
                 item.ctx.provide(stage.provides, value)
-                item.results[role] = StageResult(role, "ok", encode(value), None, elapsed, device)
+                payload = encode(value, stage.provides.half)
+                item.results[role] = StageResult(role, "ok", payload, None, elapsed, device)
 
     def _call(self, stage: ModelStage[Any], group: list[_Item]) -> tuple[list[Any], float]:
         """predict с одним перезапуском процесса моделей, если он умер. Время — только

@@ -1,6 +1,7 @@
 """Стадии эмбеддинга и серий в конвейере: поддельный эмбеддер в процессе моделей и
 поддельные объекты кадра."""
 
+import io
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -108,9 +109,11 @@ def test_series_from_embeddings(tmp_path: Path, photo_factory: Callable[..., Pat
         vectors = {}
         for pid, name in names.items():
             a = catalog.artifact(photo_scope(pid), "embedding", pipeline.fingerprint(EMBEDDING))
-            assert a is not None and a.payload is not None
-            e = decode(Embedding, a.payload)  # норму проверяет домен
-            assert e.model == "fake@0"
+            assert a is not None and a.payload is not None and a.payload.arrays is not None
+            with np.load(io.BytesIO(a.payload.arrays)) as stored:  # в каталоге — float16
+                assert {str(stored[k].dtype) for k in stored.files} == {"float16"}
+            e = decode(Embedding, a.payload)  # норму проверяет домен; в памяти — float32
+            assert e.model == "fake@0" and e.vector.dtype == np.float32
             vectors[name] = e.vector
         assert float(vectors["5.jpg"] @ vectors["6.jpg"]) > 0.999
         a = catalog.artifact(shoot_scope(shoot.id), "series", pipeline.fingerprint(SERIES))

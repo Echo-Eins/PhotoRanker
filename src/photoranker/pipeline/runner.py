@@ -197,7 +197,7 @@ def execute_photo_task(task: PhotoTask, pipeline: Pipeline, catalog: Catalog) ->
                         f"{stage.implementation} вернула {type(value).__name__}, "
                         f"ожидался {stage.provides.output.__name__}"
                     )
-                payload = encode(value)
+                payload = encode(value, stage.provides.half)
             except Exception as exc:  # ошибка на одном кадре не останавливает съёмку
                 failed.add(name)
                 elapsed = time.perf_counter() - started
@@ -943,7 +943,7 @@ class Runner:
         started = time.perf_counter()
         try:
             value = stage.run(ctx)
-            payload: Encoded | None = encode(value)
+            payload: Encoded | None = encode(value, stage.provides.half)
             status: Literal["ok", "error"] = "ok"
             error = None
         except Exception as exc:

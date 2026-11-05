@@ -28,6 +28,11 @@ class Role[T]:
     name: str
     scope: Scope
     output: type[T]
+    # Поля-массивы результата, которые в каталоге лежат в float16 (storage.codec.encode);
+    # в памяти они float32 — доменный тип приводит при чтении, и отпечаток стадии не
+    # меняется (старые записи float32 читаются так же). Только там, где замер показал, что
+    # округление не меняет выводов.
+    half: frozenset[str] = frozenset()
 
 
 # Покадровые
@@ -39,7 +44,11 @@ POSES = Role("poses", Scope.PHOTO, Poses)
 FACE_PROBES = Role("face_probes", Scope.PHOTO, FaceProbes)
 ANIMALS = Role("animals", Scope.PHOTO, AnimalPoses)  # позы животных и пробы их голов
 SUBJECTS = Role("subjects", Scope.PHOTO, Subjects)
-EMBEDDING = Role("embedding", Scope.PHOTO, Embedding)
+# Эмбеддинг серий — в float16: 6912 чисел на кадр, вдвое меньше места. Замер 2026-11-05
+# (1609 кадров, 10 размеченных съёмок): сходства уходят не больше чем на 3,5·10⁻⁵, серии
+# всех съёмок те же. Смысл кадра (SigLIP 2) остаётся float32: сгустки HDBSCAN от округления
+# меняются (56 сгустков, другой состав).
+EMBEDDING = Role("embedding", Scope.PHOTO, Embedding, half=frozenset({"vector"}))
 SEMANTIC = Role("semantic", Scope.PHOTO, Embedding)  # SigLIP 2: смысл кадра (сгустки, поиск)
 FACE_EMBEDDINGS = Role("face_embeddings", Scope.PHOTO, FaceEmbeddings)  # только с узнаванием
 FOCUS = Role("focus", Scope.PHOTO, FocusReport)

@@ -1,3 +1,4 @@
+import io
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -155,3 +156,23 @@ def test_datetimes_survive_without_timezone() -> None:
     for dt in (naive, aware):
         info = CaptureInfo(dt, TimeSource.FILE_MTIME, CameraId())
         assert roundtrip(CaptureInfo, info).captured_at == dt
+
+
+def test_half_precision_storage_for_declared_fields() -> None:
+    """Role.half: объявленное поле-массив хранится в float16 (вдвое меньше), читается как
+    float32 — доменный тип приводит; без half — как есть. У эмбеддинга серий округление
+    меняет сходства не больше чем на 3,5·10⁻⁵, серии те же (замер в pipeline.roles)."""
+    rng = np.random.default_rng(7)
+    v = rng.normal(size=6912).astype(np.float32)
+    v /= np.linalg.norm(v)
+    e = Embedding("m", v)
+    plain, half = encode(e), encode(e, half={"vector"})
+    assert plain.arrays is not None and half.arrays is not None
+    with np.load(io.BytesIO(half.arrays)) as z:
+        assert z["a0"].dtype == np.float16
+    with np.load(io.BytesIO(plain.arrays)) as z:
+        assert z["a0"].dtype == np.float32
+    assert len(half.arrays) < 0.6 * len(plain.arrays)
+    back = decode(Embedding, half)
+    assert back.vector.dtype == np.float32 and float(back.vector @ v) > 1 - 1e-4
+    assert decode(Embedding, plain) == e

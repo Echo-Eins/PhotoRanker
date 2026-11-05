@@ -19,7 +19,7 @@ import json
 import math
 import types
 import typing
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields, is_dataclass
 from datetime import datetime
 from enum import Enum
@@ -43,10 +43,14 @@ class Encoded:
     arrays: bytes | None  # npz; None, если массивов нет
 
 
-def to_jsonable(obj: object, arrays: dict[str, np.ndarray] | None = None) -> Any:
+def to_jsonable(
+    obj: object, arrays: dict[str, np.ndarray] | None = None, half: Collection[str] = ()
+) -> Any:
     """Объект → значение, которое можно передать в json.dumps.
 
-    Если arrays не передан, массивы запрещены (так кодируются параметры стадий)."""
+    Если arrays не передан, массивы запрещены (так кодируются параметры стадий). half —
+    поля-массивы самого объекта (Role.half), которые хранятся в float16: float32 округляется
+    при записи, а читается, каким записан, — доменный тип приводит к своему."""
 
     def enc(v: object, path: str) -> Any:
         if v is None or isinstance(v, (bool, int, str)):
@@ -72,7 +76,11 @@ def to_jsonable(obj: object, arrays: dict[str, np.ndarray] | None = None) -> Any
         if is_dataclass(v) and not isinstance(v, type):
             out: dict[str, Any] = {_TYPE_TAG: type(v).__name__}
             for f in fields(v):
-                out[f.name] = enc(getattr(v, f.name), f"{path}.{f.name}")
+                value = getattr(v, f.name)
+                halve = path == "$" and f.name in half and isinstance(value, np.ndarray)
+                if halve and value.dtype == np.float32:
+                    value = value.astype(np.float16)
+                out[f.name] = enc(value, f"{path}.{f.name}")
             return out
         if isinstance(v, (tuple, list)):
             return [enc(x, f"{path}[{i}]") for i, x in enumerate(v)]
@@ -88,10 +96,10 @@ def to_jsonable(obj: object, arrays: dict[str, np.ndarray] | None = None) -> Any
     return enc(obj, "$")
 
 
-def encode(obj: object) -> Encoded:
+def encode(obj: object, half: Collection[str] = ()) -> Encoded:
     arrays: dict[str, np.ndarray] = {}
     body = json.dumps(
-        to_jsonable(obj, arrays), ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        to_jsonable(obj, arrays, half), ensure_ascii=False, separators=(",", ":"), allow_nan=False
     )
     blob = None
     if arrays:

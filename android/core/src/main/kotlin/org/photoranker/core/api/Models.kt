@@ -175,3 +175,81 @@ data class AnalyzeIn(val force: Boolean = false, @SerialName("retry_failed") val
 
 @Serializable
 data class ErrorBody(val error: String? = null, val detail: String? = null)
+
+/** Правки групп: номера правок — для отмены (`DELETE /api/v1/edits/{id}`). */
+@Serializable
+data class EditsOut(val edits: List<Long> = emptyList())
+
+@Serializable
+data class KeywordsOut(val keywords: List<String> = emptyList(), val revision: Long? = null)
+
+/** `GET /api/v1/status` — очередь, модели, видеокарта, место (SERVER.md, раздел 11). */
+@Serializable
+data class ServerStatus(
+    @SerialName("uptime_s") val uptimeS: Long = 0,
+    val version: String = "",
+    val jobs: StatusJobs = StatusJobs(),
+    val models: StatusModels = StatusModels(),
+    val gpu: List<GpuInfo> = emptyList(),
+    val disk: DiskInfo = DiskInfo(),
+    val sizes: SizesInfo = SizesInfo(),
+    val uploads: UploadsInfo = UploadsInfo(),
+)
+
+@Serializable
+data class StatusJobs(val queued: Int = 0, val running: List<Job> = emptyList(), val failed: List<Job> = emptyList())
+
+@Serializable
+data class StatusModels(val available: Boolean = false, val warnings: List<String> = emptyList())
+
+@Serializable
+data class GpuInfo(
+    val name: String = "",
+    @SerialName("memory_used_mb") val memoryUsedMb: Int? = null,
+    @SerialName("memory_total_mb") val memoryTotalMb: Int? = null,
+    val utilization: Int? = null,
+)
+
+@Serializable
+data class DiskInfo(
+    val path: String? = null,
+    @SerialName("free_bytes") val freeBytes: Long = 0,
+    @SerialName("total_bytes") val totalBytes: Long = 0,
+    @SerialName("reserve_bytes") val reserveBytes: Long = 0,
+)
+
+@Serializable
+data class SizesInfo(
+    @SerialName("catalog_bytes") val catalogBytes: Long = 0,
+    @SerialName("objects_bytes") val objectsBytes: Long = 0,
+    @SerialName("parts_bytes") val partsBytes: Long = 0,
+)
+
+@Serializable
+data class UploadsInfo(val objects: Int = 0, val unreadable: Int = 0, @SerialName("open_batches") val openBatches: Int = 0)
+
+/** `GET /api/v1/env` — что умеет сервер для этого клиента. */
+@Serializable
+data class ServerEnv(
+    val version: String = "",
+    val models: EnvModels = EnvModels(),
+    val warnings: List<String> = emptyList(),
+    val workers: Int? = null,
+    val capabilities: Capabilities = Capabilities(),
+)
+
+@Serializable
+data class EnvModels(
+    val available: Boolean = false,
+    val gpu: Boolean? = null,
+    @SerialName("device_requested") val deviceRequested: String? = null,
+    val faces: Boolean = false,
+    val focus: Boolean = false,
+)
+
+@Serializable
+data class Capabilities(
+    @SerialName("path_import") val pathImport: Boolean = false,
+    @SerialName("copy_export") val copyExport: Boolean = false,
+    val vlm: Boolean = false,
+)

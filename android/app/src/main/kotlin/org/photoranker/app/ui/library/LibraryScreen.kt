@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
@@ -70,6 +72,8 @@ fun LibraryScreen(
     onUploads: () -> Unit,
     onOpenShoot: (String) -> Unit,
     onPairAgain: (String) -> Unit,
+    onAtlas: (String) -> Unit,
+    onStatus: () -> Unit,
 ) {
     val graph = LocalGraph.current
     val vm: LibraryViewModel = viewModel(key = serverId) { LibraryViewModel(graph, serverId) }
@@ -93,11 +97,16 @@ fun LibraryScreen(
                 title = server?.name ?: stringResource(R.string.library_title),
                 subtitle = server?.url?.removePrefix("https://")?.let { if (state.connected) it else stringResource(R.string.library_offline, it) },
                 actions = {
+                    val libraryTitle = stringResource(R.string.atlas_library)
+                    IconButton(onClick = { onAtlas(libraryTitle) }, enabled = server != null && !state.unauthorized) {
+                        Icon(Icons.Filled.Map, contentDescription = stringResource(R.string.atlas_title))
+                    }
                     IconButton(onClick = onUploads) {
                         BadgedBox(badge = { if (active > 0) Badge { Text(active.toString()) } }) {
                             Icon(Icons.Filled.CloudUpload, contentDescription = stringResource(R.string.uploads_title))
                         }
                     }
+                    IconButton(onClick = onStatus, enabled = server != null && !state.unauthorized) { Icon(Icons.Filled.Insights, contentDescription = stringResource(R.string.status_title)) }
                     IconButton(onClick = onServers) { Icon(Icons.Filled.Dns, contentDescription = stringResource(R.string.servers_title)) }
                 },
             )

@@ -59,6 +59,10 @@ class LibraryViewModel(private val graph: Graph, serverId: String) : ViewModel()
                     _state.update { it.copy(shoots = shoots, jobs = jobs, loading = false, error = null, unauthorized = false) }
                 } catch (e: ApiError) {
                     _state.update { it.copy(loading = false, error = e.message, unauthorized = e.unauthorized) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName) }
                 }
             }
         }

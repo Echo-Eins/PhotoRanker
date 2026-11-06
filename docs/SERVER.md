@@ -390,6 +390,10 @@ JSON и CSV сжимаются gzip, если клиент принимает. J
   нескольких съёмок; ответ содержит `items` и `revisions` по съёмкам.
 - `POST /api/v1/decisions/read`: только чтение `{items: [{shoot_id, photo_id}]}`; ответ `items`
   с пользовательскими решениями. Нужен Атласу для истории без загрузки результатов анализа.
+- `PUT /api/v1/shoots/{id}/photos/{photo_id}/keywords` `{keywords: [...]}`: ключевые слова
+  кадра целиком (пустые и повторы отбрасываются); ответ — `keywords` и новая `revision`
+  съёмки; чужой кадр — 404. Нужен телефону (ANDROID.md, раздел 5); манифест и CSV слова
+  отдают, как прежде.
 - `GET|POST /api/v1/shoots/{id}/feedback`, `DELETE …/feedback/{fid}`: несогласия с оценкой
   системы — `{kind: prefer|not_reject, photo_id, other_id?}` («photo_id лучше other_id», «не
   брак»); записывается с версией оценки (`model`), то же самое заменяет прежнее, обратная

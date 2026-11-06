@@ -12,12 +12,16 @@ import androidx.navigation.toRoute
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import org.photoranker.app.LocalGraph
+import org.photoranker.app.ui.atlas.AtlasScreen
+import org.photoranker.app.ui.atlas.TowerScreen
+import org.photoranker.app.ui.compare.CompareScreen
 import org.photoranker.app.ui.library.LibraryScreen
 import org.photoranker.app.ui.newshoot.NewShootScreen
 import org.photoranker.app.ui.pair.PairScreen
 import org.photoranker.app.ui.photo.PhotoScreen
 import org.photoranker.app.ui.servers.ServersScreen
 import org.photoranker.app.ui.shoot.ShootScreen
+import org.photoranker.app.ui.status.StatusScreen
 import org.photoranker.app.ui.uploads.UploadsScreen
 
 @Serializable
@@ -40,6 +44,18 @@ data class ShootRoute(val serverId: String, val shootId: String)
 
 @Serializable
 data class PhotoRoute(val serverId: String, val shootId: String, val photoId: String, val filter: String = "ALL")
+
+@Serializable
+data class CompareRoute(val serverId: String, val shootId: String, val a: String, val b: String)
+
+@Serializable
+data class AtlasRoute(val serverId: String, val scope: String, val title: String)
+
+@Serializable
+data class TowerRoute(val serverId: String, val scope: String, val hub: Int, val order: String)
+
+@Serializable
+data class StatusRoute(val serverId: String)
 
 @Composable
 fun AppNav(pairLinks: MutableStateFlow<String?>) {
@@ -77,6 +93,8 @@ fun AppNav(pairLinks: MutableStateFlow<String?>) {
                 onUploads = { nav.navigate(UploadsRoute(route.serverId)) },
                 onOpenShoot = { shootId -> nav.navigate(ShootRoute(route.serverId, shootId)) },
                 onPairAgain = { url -> nav.navigate(PairRoute(url = url)) },
+                onAtlas = { title -> nav.navigate(AtlasRoute(route.serverId, "library", title)) },
+                onStatus = { nav.navigate(StatusRoute(route.serverId)) },
             )
         }
         composable<NewShootRoute> { entry ->
@@ -103,6 +121,8 @@ fun AppNav(pairLinks: MutableStateFlow<String?>) {
                 shootId = route.shootId,
                 onOpenPhoto = { photoId, filter -> nav.navigate(PhotoRoute(route.serverId, route.shootId, photoId, filter)) },
                 onAddPhotos = { nav.navigate(NewShootRoute(route.serverId, route.shootId)) },
+                onAtlas = { title -> nav.navigate(AtlasRoute(route.serverId, "shoot:${route.shootId}", title)) },
+                onCompare = { a, b -> nav.navigate(CompareRoute(route.serverId, route.shootId, a, b)) },
                 onBack = { nav.popBackStack() },
             )
         }
@@ -113,8 +133,39 @@ fun AppNav(pairLinks: MutableStateFlow<String?>) {
                 shootId = route.shootId,
                 photoId = route.photoId,
                 filter = route.filter,
+                onCompare = { a, b -> nav.navigate(CompareRoute(route.serverId, route.shootId, a, b)) },
                 onBack = { nav.popBackStack() },
             )
+        }
+        composable<CompareRoute> { entry ->
+            val route = entry.toRoute<CompareRoute>()
+            CompareScreen(serverId = route.serverId, shootId = route.shootId, photoA = route.a, photoB = route.b, onBack = { nav.popBackStack() })
+        }
+        composable<AtlasRoute> { entry ->
+            val route = entry.toRoute<AtlasRoute>()
+            AtlasScreen(
+                serverId = route.serverId,
+                scope = route.scope,
+                title = route.title,
+                onOpenPhoto = { shootId, photoId -> nav.navigate(PhotoRoute(route.serverId, shootId, photoId)) },
+                onTower = { scope, hub, order -> nav.navigate(TowerRoute(route.serverId, scope, hub, order)) },
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable<TowerRoute> { entry ->
+            val route = entry.toRoute<TowerRoute>()
+            TowerScreen(
+                serverId = route.serverId,
+                scope = route.scope,
+                hub = route.hub,
+                order = route.order,
+                onOpenPhoto = { shootId, photoId -> nav.navigate(PhotoRoute(route.serverId, shootId, photoId)) },
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable<StatusRoute> { entry ->
+            val route = entry.toRoute<StatusRoute>()
+            StatusScreen(serverId = route.serverId, onBack = { nav.popBackStack() })
         }
     }
 }

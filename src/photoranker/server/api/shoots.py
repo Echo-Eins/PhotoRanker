@@ -1,7 +1,7 @@
 """Съёмки, кадры, решения, анализ и экспорт (данные страницы отбора и клиентов)."""
 
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from photoranker.domain.decisions import MAX_RATING, Disagreement
+from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
@@ -171,6 +172,25 @@ def _patch_decisions(items: list[dict[str, Any]], request: Request) -> dict[str,
         )
     except DecisionConflict as e:
         raise HTTPException(409, str(e)) from e
+
+
+class KeywordsIn(BaseModel):
+    keywords: list[Annotated[str, Field(max_length=100)]] = Field(max_length=200)
+
+
+@router.put("/shoots/{shoot_id}/photos/{photo_id}/keywords")
+def set_keywords(
+    shoot_id: str, photo_id: str, body: KeywordsIn, request: Request
+) -> dict[str, Any]:
+    """Ключевые слова кадра целиком (пустые и повторы отбрасываются); ответ — что записано и
+    новая ревизия съёмки. Нет кадра в съёмке — 404."""
+    catalog = services(request).db.catalog()
+    try:
+        revision = catalog.set_keywords(ShootId(shoot_id), PhotoId(photo_id), body.keywords)
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0])) from e
+    keywords = catalog.keywords(ShootId(shoot_id)).get(PhotoId(photo_id), ())
+    return {"keywords": list(keywords), "revision": revision}
 
 
 @router.get("/shoots/{shoot_id}/feedback")

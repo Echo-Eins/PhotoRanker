@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.StrictMode
 import androidx.compose.runtime.staticCompositionLocalOf
 
 class PhotoRankerApp : Application() {
@@ -12,6 +14,12 @@ class PhotoRankerApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            // отладочная сборка: диск и сеть в главном потоке — в журнал (ищется при проверках)
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder().detectDiskWrites().detectNetwork().detectCustomSlowCalls().penaltyLog().build(),
+            )
+        }
         graph = Graph(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(

@@ -43,6 +43,12 @@ class Graph(val app: Application) {
     private val loaders = HashMap<String, ImageLoader>()
     private val repos = HashMap<String, ShootRepo>()
 
+    init {
+        // первый клиент HTTPS строит индекс доверенных корней (сотни миллисекунд) — не в
+        // главном потоке и не при первом экране, а заранее
+        servers.current()?.let { s -> Thread({ runCatching { api(s); imageLoader(s) } }, "api-warmup").start() }
+    }
+
     /** Состояние съёмки, общее для сетки и просмотра кадра. */
     @Synchronized
     fun shoot(server: PairedServer, shootId: String): ShootRepo =

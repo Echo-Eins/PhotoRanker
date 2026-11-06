@@ -152,6 +152,17 @@ fun Stars(rating: Int, modifier: Modifier = Modifier, size: Int = 14, onRate: ((
     }
 }
 
+/** Цветные метки Lightroom (пять): постоянные цвета, независимые от темы. */
+val LABEL_COLORS: List<Pair<String, Color>> = listOf(
+    "red" to Color(0xFFE5484D),
+    "yellow" to Color(0xFFF2C94C),
+    "green" to Color(0xFF46B870),
+    "blue" to Color(0xFF4C8DF5),
+    "purple" to Color(0xFFA56EE0),
+)
+
+fun labelColor(name: String): Color = LABEL_COLORS.firstOrNull { it.first == name }?.second ?: Color.Gray
+
 /** Отпечаток сертификата группами по четыре — сверить с экраном сервера. */
 @Composable
 fun FingerprintText(fingerprint: String, modifier: Modifier = Modifier) {

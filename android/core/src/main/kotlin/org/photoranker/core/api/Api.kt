@@ -125,6 +125,73 @@ class Api(
     suspend fun analyze(shootId: String, params: AnalyzeIn = AnalyzeIn()): Job =
         post("/api/v1/shoots/$shootId/analyze", AnalyzeIn.serializer(), params, JobOut.serializer()).job
 
+    /** Манифест таблицей CSV (UTF-8 с BOM, столбцы PLATFORM 4.4). */
+    suspend fun manifestCsv(shootId: String): ByteArray =
+        call(request("GET", "/api/v1/shoots/$shootId/manifest?format=csv", null)) { it.body.bytes() }
+
+    suspend fun setKeywords(shootId: String, photoId: String, keywords: List<String>): KeywordsOut {
+        val body = buildJsonObject { put("keywords", JsonArray(keywords.map { JsonPrimitive(it) })) }
+        return put("/api/v1/shoots/$shootId/photos/$photoId/keywords", JsonObject.serializer(), body, KeywordsOut.serializer())
+    }
+
+    // -- группы: правка серий --
+
+    suspend fun mergeGroups(groupId: String, into: String): List<Long> {
+        val body = buildJsonObject { put("into", JsonPrimitive(into)) }
+        return post("/api/v1/groups/$groupId/merge", JsonObject.serializer(), body, EditsOut.serializer()).edits
+    }
+
+    suspend fun splitGroup(groupId: String, photos: List<String>): List<Long> {
+        val body = buildJsonObject { put("photos", JsonArray(photos.map { JsonPrimitive(it) })) }
+        return post("/api/v1/groups/$groupId/split", JsonObject.serializer(), body, EditsOut.serializer()).edits
+    }
+
+    suspend fun undoEdit(editId: Long) {
+        call(request("DELETE", "/api/v1/edits/$editId", EMPTY)) {}
+    }
+
+    // -- Атлас --
+
+    /** Снимок области целиком; `etag` совпал — null (прежний годится). */
+    suspend fun atlas(scope: String, etag: String? = null): Pair<org.photoranker.core.atlas.AtlasSnapshot?, String?> {
+        val b = Request.Builder().url(url("/api/v1/atlas?scope=${java.net.URLEncoder.encode(scope, "UTF-8")}"))
+        etag?.let { b.header("If-None-Match", it) }
+        return call(b.build()) { r ->
+            if (r.code == 304) null to etag
+            else JSON.decodeFromString(org.photoranker.core.atlas.AtlasSnapshot.serializer(), r.body.string()) to r.header("ETag")
+        }
+    }
+
+    /** Позиции раскладки Float32 N×3; раскладки нет (404) — null. */
+    suspend fun atlasLayout(name: String, scope: String): FloatArray? = try {
+        call(request("GET", "/api/v1/atlas/layout/$name?scope=${java.net.URLEncoder.encode(scope, "UTF-8")}", null)) { r ->
+            org.photoranker.core.atlas.AtlasModel.parseLayout(r.body.bytes())
+        }
+    } catch (e: ApiError.Http) {
+        if (e.status == 404) null else throw e
+    }
+
+    fun atlasPageUrl(page: Int, version: String, small: Boolean): String =
+        url("/api/v1/atlas/page/$page?v=$version" + if (small) "&small=1" else "")
+
+    suspend fun bytes(fullUrl: String): ByteArray = call(Request.Builder().url(fullUrl).build()) { it.body.bytes() }
+
+    /** Подготовить превью кадров на сервере заранее — к листанию они готовы. */
+    suspend fun warm(ids: List<String>, sizes: List<Int>) {
+        if (ids.isEmpty()) return
+        val body = buildJsonObject {
+            put("ids", JsonArray(ids.take(2000).map { JsonPrimitive(it) }))
+            put("sizes", JsonArray(sizes.take(3).map { JsonPrimitive(it) }))
+        }
+        runCatching { post("/api/v1/photos/warm", JsonObject.serializer(), body, JsonObject.serializer()) }
+    }
+
+    // -- состояние --
+
+    suspend fun status(): ServerStatus = get("/api/v1/status", ServerStatus.serializer())
+
+    suspend fun env(): ServerEnv = get("/api/v1/env", ServerEnv.serializer())
+
     // -- задания --
 
     suspend fun jobs(): List<Job> = get("/api/v1/jobs", JobsOut.serializer()).jobs

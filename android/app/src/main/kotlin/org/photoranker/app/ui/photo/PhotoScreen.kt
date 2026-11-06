@@ -1,6 +1,8 @@
 package org.photoranker.app.ui.photo
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,37 +14,48 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +64,7 @@ import org.photoranker.app.LocalGraph
 import org.photoranker.app.R
 import org.photoranker.app.ui.components.AppBar
 import org.photoranker.app.ui.components.DecisionBadge
+import org.photoranker.app.ui.components.LABEL_COLORS
 import org.photoranker.app.ui.components.Loading
 import org.photoranker.app.ui.components.Placeholder
 import org.photoranker.app.ui.components.Stars
@@ -65,10 +79,12 @@ import kotlin.math.roundToInt
 
 /**
  * Кадр: снимок с масштабом и областями находок, предложение системы с причиной и вкладами,
- * решение пользователя (лучший / оставить / брак, звёзды), листание по порядку сетки.
+ * решение пользователя (лучший / оставить / брак, звёзды, цветная метка, ключевые слова),
+ * сравнение с соседом по серии, листание по порядку сетки.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: String, onBack: () -> Unit) {
+fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: String, onCompare: (String, String) -> Unit, onBack: () -> Unit) {
     val graph = LocalGraph.current
     val vm: ShootViewModel = viewModel(key = "$serverId/$shootId") { ShootViewModel(graph, serverId, shootId) }
     val server = vm.server
@@ -92,14 +108,35 @@ fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: Stri
     var showRegions by rememberSaveable { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
     val current = photos.getOrNull(pager.currentPage)
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.error) {
+        // решение, метка или слово не приняты сервером — сказать здесь же, экран уже откатил
+        val text = state.error ?: return@LaunchedEffect
+        if (!state.unauthorized) {
+            snackbar.showSnackbar(text)
+            vm.repo?.clearError()
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             AppBar(
                 title = stringResource(R.string.photo_n_of, pager.currentPage + 1, photos.size),
                 subtitle = current?.fileName,
                 onBack = onBack,
                 actions = {
+                    if (current != null) {
+                        val neighbour = remember(current, manifest) {
+                            val series = current.series?.id
+                            Order.flat(manifest).firstOrNull { it.photoId != current.photoId && (series == null || it.series?.id == series) }
+                        }
+                        if (neighbour != null) {
+                            IconButton(onClick = { onCompare(current.photoId, neighbour.photoId) }) {
+                                Icon(Icons.Filled.Compare, contentDescription = stringResource(R.string.compare_title))
+                            }
+                        }
+                    }
                     IconButton(onClick = { showRegions = !showRegions }) {
                         Icon(
                             Icons.Outlined.CropFree,
@@ -126,11 +163,14 @@ fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: Stri
                 onZoomed = { if (page == pager.currentPage) zoomed = it },
                 onChoose = { choice -> vm.choose(p.photoId, p.decision.user?.value, choice) },
                 onRate = { stars -> vm.rate(p.photoId, stars) },
+                onColor = { color -> vm.repo?.setColor(p.photoId, if (p.decision.color == color) null else color) },
+                onKeywords = { words -> vm.repo?.setKeywords(p.photoId, words) },
             )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PhotoPage(
     photo: Photo,
@@ -140,6 +180,8 @@ private fun PhotoPage(
     onZoomed: (Boolean) -> Unit,
     onChoose: (String) -> Unit,
     onRate: (Int) -> Unit,
+    onColor: (String) -> Unit,
+    onKeywords: (List<String>) -> Unit,
 ) {
     val colors = Decisions.colors
     val regions = remember(photo) {
@@ -150,6 +192,7 @@ private fun PhotoPage(
                 ?.let { Region(it, colors.best.copy(alpha = 0.9f), "") },
         )
     }
+    var addKeyword by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         // снимку — не меньше 55 % высоты; сведения под ним листаются
         Box(Modifier.fillMaxWidth().weight(1.1f).background(Color.Black)) {
@@ -186,6 +229,24 @@ private fun PhotoPage(
                     Text(stringResource(R.string.photo_suggested_stars, photo.decision.system!!.rating), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            // цветная метка и ключевые слова
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(R.string.photo_label), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                for ((name, c) in LABEL_COLORS) {
+                    val on = photo.decision.color == name
+                    Box(
+                        Modifier.size(26.dp).clip(CircleShape).background(c.copy(alpha = if (on) 1f else 0.45f))
+                            .then(if (on) Modifier.border(2.dp, Color.White, CircleShape) else Modifier)
+                            .clickable { onColor(name) },
+                    )
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                for (k in photo.keywords) {
+                    InputChip(selected = false, onClick = { onKeywords(photo.keywords - k) }, label = { Text(k) }, trailingIcon = { Icon(Icons.Filled.Block, contentDescription = stringResource(R.string.remove), modifier = Modifier.size(14.dp)) })
+                }
+                AssistChip(onClick = { addKeyword = true }, label = { Text(stringResource(R.string.photo_keyword_add)) }, leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp)) })
+            }
             HorizontalDivider(color = colors.hairline)
             // предложение системы
             val sys = photo.decision.system
@@ -206,13 +267,13 @@ private fun PhotoPage(
             }
             if (photo.findings.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (f in photo.findings) {
+                    for (fnd in photo.findings) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            val c = when (f.effect) { "reject" -> colors.reject; "warn" -> colors.review; else -> colors.muted }
+                            val c = when (fnd.effect) { "reject" -> colors.reject; "warn" -> colors.review; else -> colors.muted }
                             Box(Modifier.size(8.dp).clip(CircleShape).background(c))
                             Spacer(Modifier.width(8.dp))
-                            Text(f.text.ifEmpty { f.code }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Text("${(f.severity * 100).roundToInt()} %", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(fnd.text.ifEmpty { fnd.code }, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            Text("${(fnd.severity * 100).roundToInt()} %", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -262,6 +323,22 @@ private fun PhotoPage(
             }
             Spacer(Modifier.height(4.dp))
         }
+    }
+    if (addKeyword) {
+        var text by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addKeyword = false },
+            title = { Text(stringResource(R.string.photo_keyword_add)) },
+            text = { OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val words = text.split(',', ';').map { it.trim() }.filter { it.isNotEmpty() }
+                    if (words.isNotEmpty()) onKeywords((photo.keywords + words).distinct())
+                    addKeyword = false
+                }) { Text(stringResource(R.string.ok)) }
+            },
+            dismissButton = { TextButton(onClick = { addKeyword = false }) { Text(stringResource(R.string.cancel)) } },
+        )
     }
 }
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Файлы для «Поделиться»: оригиналы и таблицы из кэша приложения — другим приложениям через
+     FileProvider, без прав на хранилище -->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

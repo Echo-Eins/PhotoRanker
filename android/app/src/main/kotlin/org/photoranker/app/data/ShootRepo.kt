@@ -94,6 +94,10 @@ class ShootRepo(private val api: Api, val shootId: String) {
             }
         } catch (e: ApiError) {
             _state.update { it.copy(loading = false, error = e.message, unauthorized = e.unauthorized) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(loading = false, error = e.message ?: e.javaClass.simpleName) }
         }
     }
 
@@ -149,6 +153,44 @@ class ShootRepo(private val api: Api, val shootId: String) {
                 load(true)
             }
         }
+    }
+
+    /** Цветная метка: null — снять. */
+    fun setColor(photoId: String, color: String?) {
+        _state.update { s ->
+            s.copy(manifest = s.manifest?.let { m -> m.copy(photos = m.photos.map { p -> if (p.photoId == photoId) p.copy(decision = p.decision.copy(color = color)) else p }) })
+        }
+        scope.launch {
+            try {
+                api.decide(shootId, listOf(DecisionIn(photoId, color = color, clearColor = color == null)))
+            } catch (e: ApiError) {
+                _state.update { it.copy(error = e.message, unauthorized = e.unauthorized) }
+                load(true)
+            }
+        }
+    }
+
+    fun setKeywords(photoId: String, keywords: List<String>) {
+        _state.update { s ->
+            s.copy(manifest = s.manifest?.let { m -> m.copy(photos = m.photos.map { p -> if (p.photoId == photoId) p.copy(keywords = keywords) else p }) })
+        }
+        scope.launch {
+            try {
+                api.setKeywords(shootId, photoId, keywords)
+            } catch (e: ApiError) {
+                _state.update { it.copy(error = e.message, unauthorized = e.unauthorized) }
+                load(true)
+            }
+        }
+    }
+
+    /** Правка серий; возвращает номера правок для отмены. Пересчёт — заданием сервера, по событию. */
+    suspend fun mergeSeries(seriesId: String, into: String): List<Long> = api.mergeGroups(seriesId, into)
+
+    suspend fun splitSeries(seriesId: String, photos: List<String>): List<Long> = api.splitGroup(seriesId, photos)
+
+    suspend fun undo(edits: List<Long>) {
+        for (id in edits) api.undoEdit(id)
     }
 
     fun clearError() = _state.update { it.copy(error = null) }

@@ -7,7 +7,8 @@ import {
   levelName, moveFocus, nextSeriesTarget, pickCandidates, plural, rangeSelect, seriesAcceptPlan, seriesTail, shiftText,
   sharpnessPercent, sharpnessText, visibleRows,
 } from './core.js';
-import { escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { devMode, escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { JournalPanel } from './trace-ui.js';
 import { adviceOn, applyAdvice } from './workbench.js';
 
 // ---- состояние съёмки ----
@@ -468,6 +469,8 @@ export class ShootView {
       else this.st.decide(this.targets(), { type: 'flag', flag: action }).catch(reportError);
     };
     root.append(this.scroll, this.status, this.selectionBar);
+    // журнал решений съёмки (режим разработчика): справа, сетка уступает ему место
+    this.journal = new JournalPanel(root, state.id, { onOpen: (photoId) => go(routes.photo(this.st.id, this.st.resolve(photoId))) });
     this.onScroll = () => this.renderVisible();
     this.scroll.addEventListener('scroll', this.onScroll, { passive: true });
     this.resizer = new ResizeObserver(() => this.relayout());
@@ -490,6 +493,7 @@ export class ShootView {
     try { sessionStorage.setItem(`scroll:${this.st.id}`, String(this.scroll.scrollTop)); } catch {}
     this.unsubscribe();
     this.resizer.disconnect();
+    this.journal.destroy();
   }
 
   restoreScroll() {
@@ -595,7 +599,10 @@ export class ShootView {
     this.undoBtn.setAttribute('aria-label', 'Отменить решение'); this.redoBtn.setAttribute('aria-label', 'Вернуть решение');
     this.undoBtn.innerHTML = icon('undo'); this.redoBtn.innerHTML = icon('redo');
     this.undoBtn.onclick = () => this.st.undo().catch(reportError); this.redoBtn.onclick = () => this.st.redo().catch(reportError);
-    actions.append(this.undoBtn, this.redoBtn, this.analyzeBtn, this.pickBestBtn, this.refineBtn, exportBtn);
+    const journalBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn dev-only', title: 'Журнал решений съёмки (J)' });
+    journalBtn.innerHTML = `${icon('trace')}<span>Журнал решений</span>`;
+    journalBtn.onclick = () => this.journal.toggle();
+    actions.append(this.undoBtn, this.redoBtn, this.analyzeBtn, this.pickBestBtn, this.refineBtn, journalBtn, exportBtn);
     primary.append(seg, actions);
     const secondary = Object.assign(document.createElement('div'), { className: 'shoot-secondary' });
     secondary.id = 'shoot-filters';
@@ -964,6 +971,8 @@ export class ShootView {
         if (st.focus) go(routes.photo(st.id, st.focus));
         return;
       case 'compare': return this.compare();
+      case 'trace': return this.journal.toggle();
+      case 'devmode': return devMode.toggle();
       case 'accept': {
         if (!st.focus) return toast('Встаньте на кадр, который лучший в серии', 'info', 2000);
         const next = await st.acceptSeries(st.focus).catch(reportError);

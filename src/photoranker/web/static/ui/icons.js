@@ -29,6 +29,11 @@ const paths = {
   help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 8a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 3m0 3h.01"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 5-5 4 4 4-7 5 8"/>',
   link: '<path d="m10 13 4-4m-7 6-1 1a3.5 3.5 0 0 0 5 5l4-4a3.5 3.5 0 0 0 0-5M9 12a3.5 3.5 0 0 1 0-5l4-4a3.5 3.5 0 0 1 5 5l-1 1"/>',
+  trace: '<circle cx="5" cy="5" r="2"/><circle cx="19" cy="12" r="2"/><circle cx="5" cy="19" r="2"/><path d="M7 5h6a4 4 0 0 1 4 4v1M17 14v1a4 4 0 0 1-4 4H7"/>',
+  eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/>',
+  scale: '<path d="M12 4v16M6 20h12M4 9l4-4 4 4M12 9l4-4 4 4M4 9a4 3 0 0 0 8 0M12 9a4 3 0 0 0 8 0"/>',
+  person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
+  chat: '<path d="M4 5h16v11H9l-5 4Z"/>',
 };
 export function icon(name, cls = '') {
   return `<svg class="ui-icon ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] ?? paths.image}</svg>`;

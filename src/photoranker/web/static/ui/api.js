@@ -68,6 +68,9 @@ export const api = {
     request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating }),
   exportListUrl: (shoot, which, minRating) =>
     `/api/v1/shoots/${enc(shoot)}/export.txt?which=${enc(which)}&min_rating=${minRating}`,
+  /** Журнал решений (режим разработчика): ход выбора кадра и хроника съёмки. */
+  trace: (shoot, photoId) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos/${enc(photoId)}/trace`),
+  journal: (shoot, limit = 300) => request('GET', `/api/v1/shoots/${enc(shoot)}/journal?limit=${limit}`),
   jobs: () => request('GET', '/api/v1/jobs'),
   server: () => request('GET', '/api/v1/server'),
   status: () => request('GET', '/api/v1/status'),

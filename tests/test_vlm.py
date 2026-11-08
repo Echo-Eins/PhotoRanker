@@ -275,3 +275,48 @@ def test_cli_refine(
     assert "спорных серий 1, спрошено 1" in out and "0.jpg из 3: все глаза открыты" in out
     assert "с на серию" in out
     assert cli.main(base) == 1 and "модель" in capsys.readouterr().err
+
+
+def test_trace_shows_doubt_question_and_check(
+    stub: str, tmp_path: Path, photo_factory: Any
+) -> None:
+    """Журнал решений (docs/SERVER.md, раздел 11): судья сомневается в серии и сам не решает,
+    консультанта спрашивают дважды (прямой и обратный порядок), ход — словами по шагам;
+    в панели кадра и в хронике съёмки виден исполнитель каждого шага."""
+    from photoranker.server.trace import journal, photo_trace
+    from tests.vlm_env import analyzed_disputed
+
+    catalog, shoot_id, display, source = analyzed_disputed(tmp_path, photo_factory)
+    shoot = catalog.shoot_by_id(shoot_id)
+    assert shoot is not None
+    ((_, ids),) = list(disputed(_ranking(catalog, shoot_id, display)))
+    best = str(ids[2])
+
+    def steps(vlm_model: str | None) -> dict[str, dict[str, Any]]:
+        t = photo_trace(catalog, display, shoot, best, names={}, vlm_model=vlm_model)
+        return {s["stage"]: s for s in t["steps"]}
+
+    before = steps(None)
+    assert before["doubt"]["actor"] == "Судья" and "сомневаюсь" in before["doubt"]["summary"]
+    assert before["consultant"]["status"] == "skipped"
+    assert steps("gemma")["consultant"]["status"] == "waiting"
+
+    said: list[str] = []
+    Stub.answers = ['{"best": 3, "reason": "все смотрят в камеру"}', '{"best": 1}']
+    refine_shoot(catalog, shoot_id, display, VlmEndpoint(stub, "gemma"), source, say=said.append)
+    assert any("вопрос модели: 3 кадров" in m for m in said)
+    assert any("проверка — те же кадры в обратном порядке" in m for m in said)
+    assert said[-1].startswith("консультант, серия №1") and "проверка совпала" in said[-1]
+    (choice,) = catalog.vlm_choices(shoot_id)
+    assert choice.agreed and choice.check == choice.best == ids[2]
+
+    after = steps("gemma")
+    assert after["consultant"]["status"] == "ok" and after["consultant"]["kind"] == "consultant"
+    assert "все смотрят в камеру" in after["consultant"]["summary"]
+    assert after["human"]["status"] == "waiting" and after["human"]["kind"] == "human"
+    j = journal(catalog, display, shoot, names={})
+    s = j["summary"]
+    assert (s["disputed"], s["consulted"], s["accepted"]) == (1, 1, 1)
+    kinds = {e["kind"] for e in j["entries"]}
+    assert {"judge", "consultant"} <= kinds
+    assert [e["at"] for e in j["entries"]] == sorted(e["at"] for e in j["entries"])

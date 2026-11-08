@@ -143,7 +143,11 @@ def parse_answer(text: str, candidates: Sequence[str], model: str) -> VlmChoice 
 def consensus(first: VlmChoice, second: VlmChoice | None) -> VlmChoice:
     """Ответ в прямом порядке кадров с отметкой, совпал ли его лучший с ответом в обратном
     порядке (agreed). second None — проверки не было: ответ принимается как есть."""
-    return replace(first, agreed=second is None or second.best == first.best)
+    return replace(
+        first,
+        agreed=second is None or second.best == first.best,
+        check=None if second is None else second.best,
+    )
 
 
 def disputed(ranking: ShootRanking) -> Iterator[tuple[int, list[PhotoId]]]:

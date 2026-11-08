@@ -527,6 +527,8 @@ export function keyAction(e) {
   }
   if (mod || e.altKey) return null;
   if (code === 'KeyN') return { type: 'nextSeries', back: Boolean(e.shiftKey) };
+  // журнал решений: J — панель (в кадре — ход решения, в сетке — журнал съёмки), Shift+J — режим
+  if (code === 'KeyJ') return { type: e.shiftKey ? 'devmode' : 'trace' };
   const digit = /^(?:Digit|Numpad)([0-5])$/.exec(code);
   if (digit) return { type: 'rate', rating: Number(digit[1]) };
   const byCode = {

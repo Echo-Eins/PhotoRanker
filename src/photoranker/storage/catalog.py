@@ -962,9 +962,21 @@ class Catalog:
                     d["model"],
                     int(d["prompt_version"]),
                     bool(d.get("agreed", True)),  # записи до проверки обратным порядком
+                    d.get("check"),  # записи до хранения ответа проверки
                 )
             )
         return out
+
+    def vlm_answers(self, shoot: ShootId) -> list[tuple[VlmChoice, str]]:
+        """Выборы модели с временем ответа — для журнала решений съёмки."""
+        times = [
+            str(r["created_at"])
+            for r in self._conn.execute(
+                "SELECT created_at FROM vlm_choices WHERE shoot_id = ? ORDER BY created_at, rowid",
+                (shoot,),
+            ).fetchall()
+        ]
+        return list(zip(self.vlm_choices(shoot), times, strict=True))
 
     def put_vlm_choice(self, shoot: ShootId, choice: VlmChoice) -> None:
         """Записать выбор модели; ответ той же модели на тот же состав заменяет прежний."""
@@ -976,6 +988,7 @@ class Catalog:
             "model": choice.model,
             "prompt_version": choice.prompt_version,
             "agreed": choice.agreed,
+            "check": choice.check,
         }
         with self.transaction() as conn:
             conn.execute(

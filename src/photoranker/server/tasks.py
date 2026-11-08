@@ -93,6 +93,7 @@ STAGE_TEXT = {
     "semantic": "смысл кадров",
     "detections": "люди и объекты",
     "poses": "позы",
+    "face_detections": "поиск лиц",
     "faces": "лица",
     "face_probes": "глаза",
     "face_embeddings": "узнавание лиц",
@@ -254,6 +255,7 @@ def refine(library: Library, endpoint: VlmEndpoint | None) -> Handler:
                 force=bool(ctx.job.params.get("force", False)),
                 progress=ctx.progress,
                 check=ctx.check,
+                say=ctx.say,  # каждый шаг консультанта — событием job: журнал решений вживую
             )
         except RefineError as e:
             raise RuntimeError(str(e)) from e

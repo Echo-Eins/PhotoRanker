@@ -211,12 +211,13 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         restore,
         shoots,
         system,
+        trace,
         uploads,
     )
 
     for module in (
         system, devices, shoots, jobs, media, events, uploads, manifest, groups, app_updates, atlas,
-        restore,
+        restore, trace,
     ):  # fmt: skip
         app.include_router(module.router)
     app.include_router(devices.page)

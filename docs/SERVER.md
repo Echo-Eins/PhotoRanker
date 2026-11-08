@@ -409,6 +409,35 @@ JSON и CSV сжимаются gzip, если клиент принимает. J
   `capabilities.copy_export` определяют доступность операций с папками сервера.
 - Неизвестные показатели `nvidia-smi` возвращаются как `null`, не как нулевое потребление.
 
+### Журнал решений (режим разработчика)
+
+Как система выбирала кадр — по исполнителям: **наблюдатели** (нейросети и измерения: что
+увидели, сколько заняло, на каком устройстве), **серии** (с чем сравнивать), **судья**
+(правила оценки: решение, причина, вклады и находки), его **сомнение** (лучший и
+равноценные — различия только при 100 %: сам не решает), **консультант** (VLM: ответ на
+кадры в прямом и обратном порядке, принят лишь при совпадении), **человек** (решение,
+несогласие с судьёй — пара для калибровки) и **итог** тем же правилом, что манифест.
+Собирается из уже записанного (результаты стадий, оценка, ответы VLM, правки, решения,
+задания) — анализ ради журнала не идёт. Модуль `server/trace.py`.
+
+- `GET /api/v1/shoots/{id}/photos/{photo_id}/trace` → `{shoot, photo, name, revision, jobs,
+  steps, series, final, actors}`. Шаг: `{id, stage (perception|series|judge|doubt|consultant|
+  human|final), actor, kind (model|measure|rule|judge|consultant|human|system), kindText,
+  what, status (ok|error|pending|blocked|skipped|waiting|running), summary, details,
+  seconds, device, implementation, at}`. Пока идёт анализ, недостающие шаги — `running`;
+  консультанта спрашивают сейчас — тоже. `series` — кадры серии с местом и исходом; `final`
+  — `null`, пока нет оценки. Чужой кадр или съёмка — 404.
+- `GET /api/v1/shoots/{id}/journal?limit=300` (1…2000) → `{shoot, revision, jobs, summary,
+  entries}`: хроника по времени (`{at, actor, kind, kindText, text, photo, photoName, level
+  (info|doubt|ok|warn|error), details}`) и сводка цикла `{photos, perceived, observers,
+  series, disputed, consulted, accepted, human}`.
+- Ход задания `refine` по сериям идёт в `message` события `job` (вопрос, ответ, проверка
+  обратным порядком, итог); ответ VLM хранит `check` — лучший при обратном порядке.
+
+В веб-интерфейсе: Shift+J или справка (?) включает режим разработчика; J в кадре — панель
+«Как решала система», в сетке — журнал съёмки; обе обновляются по событиям `job` и
+`revision`, без перезагрузки.
+
 ## 12. Приёмка Ф1
 
 | Требование PLATFORM | Проверка | Итог |

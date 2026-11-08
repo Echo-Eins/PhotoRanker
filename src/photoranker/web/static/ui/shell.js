@@ -23,6 +23,25 @@ export const prefs = (() => {
   };
 })();
 
+// ---- режим разработчика: журнал решений (trace-ui.js) — Shift+J или справка ----
+const devListeners = new Set();
+export const devMode = {
+  on: () => Boolean(prefs.get('dev')),
+  set(v) {
+    prefs.set('dev', Boolean(v));
+    document.body.classList.toggle('dev-mode', Boolean(v));
+    for (const fn of devListeners) {
+      try { fn(Boolean(v)); } catch (e) { console.warn(e); }
+    }
+  },
+  toggle() {
+    this.set(!this.on());
+    toast(this.on() ? 'Режим разработчика: журнал решений — клавиша J' : 'Режим разработчика выключен', 'info', 3000);
+  },
+  onChange(fn) { devListeners.add(fn); return () => devListeners.delete(fn); },
+};
+document.body.classList.toggle('dev-mode', devMode.on());
+
 // ---- уведомления ----
 // Ошибка висит, пока её не закроют крестиком: её надо успеть прочитать и переписать в отчёт.
 // Остальное уходит само через ms (0 — тоже висит). Такое же уведомление, уже на экране, не
@@ -377,8 +396,10 @@ jobs.onFinished((j) => {
 
 // ---- справка ----
 export function showHelp() {
-  openDialog(`
+  const form = openDialog(`
     <h2>Клавиши</h2>
+    <label class="check dev-toggle"><input type="checkbox" name="dev" ${devMode.on() ? 'checked' : ''}>
+      <span><b>Режим разработчика</b> — журнал решений: кто из моделей что увидел, что решил судья, где он засомневался и кого спросил; вживую во время анализа (<kbd>J</kbd> — панель, <kbd>Shift</kbd>+<kbd>J</kbd> — режим)</span></label>
     <div class="help-grid">
       <h4>Отбор (в сетке — для всех выделенных)</h4>
       <span><kbd>P</kbd></span><span>оставить</span>
@@ -411,10 +432,14 @@ export function showHelp() {
       <span><kbd>Enter</kbd> на подписи группы</span><span>войти в группу; Backspace — на уровень выше</span>
       <span>Перетаскивание подписи</span><span>переместить кластер вместе с кадрами; сброс — в «Виде карты»</span>
       <span>Вид карты</span><span>обложки групп, превью при наведении и видимость связей</span>
+      <h4>Режим разработчика</h4>
+      <span><kbd>J</kbd></span><span>в кадре — «Как решала система», в сетке — журнал решений съёмки</span>
+      <span><kbd>Shift</kbd>+<kbd>J</kbd></span><span>включить / выключить режим</span>
     </div>
     <p class="note">Резкость сравнивается с лучшими кадрами той же серии, по цели одного уровня
       (глаз с глазом). «Глаза закрыты» и «смаз» — предварительно: пороги уточнятся по разметке.</p>
     <div class="buttons"><button class="btn primary" value="cancel">Понятно</button></div>`, () => true);
+  form.querySelector('input[name=dev]').addEventListener('change', (e) => devMode.set(e.target.checked));
 }
 
 export const routes = {

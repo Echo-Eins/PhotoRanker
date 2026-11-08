@@ -182,12 +182,18 @@ def ask_series(
     ids: Sequence[str],
     frames: Sequence[bytes],
     crops: Sequence[bytes] | None,
+    say: Callable[[str], None] | None = None,
 ) -> tuple[VlmChoice | None, int]:
     """Выбор модели для одной серии и число вопросов: в прямом порядке, а при double_check —
-    и в обратном (ответ разбирается в обратной нумерации); None — ответ не разобрать."""
+    и в обратном (ответ разбирается в обратной нумерации); None — ответ не разобрать. say —
+    что сейчас происходит, словами (ход задания на странице, журнал решений)."""
+    if say is not None:
+        say(f"вопрос модели: {len(ids)} кадров по порядку" + (", лица крупно" if crops else ""))
     first = parse_answer(ask(endpoint, frames, crops), ids, endpoint.model)
     if first is None or not endpoint.double_check:
         return (None if first is None else consensus(first, None)), 1
+    if say is not None:
+        say(f"ответ: кадр {ids.index(first.best) + 1}; проверка — те же кадры в обратном порядке")
     reversed_crops = None if crops is None else list(reversed(crops))
     text = ask(endpoint, list(reversed(frames)), reversed_crops)
     second = parse_answer(text, list(reversed(ids)), endpoint.model)
@@ -242,10 +248,12 @@ def refine_shoot(
     force: bool = False,
     progress: Callable[[int, int], None] | None = None,
     check: Callable[[], None] | None = None,
+    say: Callable[[str], None] | None = None,
 ) -> RefineReport:
     """Спросить модель о каждой спорной серии съёмки, ответы — в каталог. force — спросить и
     там, где ответ этой модели на тот же состав уже есть. Лица крупно — только в сериях, где
-    главный человек с лицом есть в каждом кадре: иначе кадры были бы подписаны по-разному."""
+    главный человек с лицом есть в каждом кадре: иначе кадры были бы подписаны по-разному.
+    say — ход словами по каждой серии: вопрос, ответ, проверка, итог (журнал решений)."""
     endpoint.check()
     ranking = current_ranking(catalog, shoot, pipeline)
     groups = list(disputed(ranking))
@@ -266,8 +274,15 @@ def refine_shoot(
         if progress is not None:
             progress(k, len(groups))
         ids = [str(p) for p in candidates]
+        label = f"консультант, серия №{series + 1} ({len(ids)} равноценных)"
+
+        def tell(text: str, label: str = label) -> None:
+            if say is not None:
+                say(f"{label}: {text}")
+
         if not force and (candidates_key(ids), endpoint.model, PROMPT_VERSION) in known:
             report.cached += 1
+            tell("ответ уже есть — не спрашиваю снова")
             continue
         started = time.perf_counter()
         sources = [source(p) for p in candidates]
@@ -279,16 +294,21 @@ def refine_shoot(
                 for p, (record, path) in zip(candidates, sources, strict=True)
             ]
         report.asked += 1
-        choice, requests = ask_series(endpoint, ids, frames, crops)
+        choice, requests = ask_series(endpoint, ids, frames, crops, tell)
         report.requests += requests
         elapsed = time.perf_counter() - started
         report.seconds += elapsed
         log.debug("серия %d: %d кадров, %d вопросов, %.1f с", series, len(ids), requests, elapsed)
         if choice is None:
             report.failed += 1
+            tell("ответ не разобрать — решает человек")
             continue
-        if not choice.agreed:
+        best = ids.index(choice.best) + 1
+        if choice.agreed:
+            tell(f"лучший — кадр {best}: «{choice.reason}»; проверка совпала, принято")
+        else:
             report.undecided += 1
+            tell(f"кадр {best}, а при обратном порядке — другой: не определилась, решает человек")
         catalog.put_vlm_choice(shoot, choice)
         report.choices.append(choice)
     if progress is not None:

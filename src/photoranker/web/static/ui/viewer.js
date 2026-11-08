@@ -5,8 +5,9 @@ import {
   levelName, nextSeriesTarget, OUTCOME_TEXT, relativeSync,
   sharpnessPercent, sharpnessShort, sharpnessText, syncView, zoomAround,
 } from './core.js';
-import { atlasReturn, escapeHtml, go, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { atlasReturn, devMode, escapeHtml, go, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { RestoreTool } from './restore-ui.js';
+import { TracePanel } from './trace-ui.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
 import { icon } from './icons.js';
 import { adviceOn, rememberView, resizePanel } from './workbench.js';
@@ -658,14 +659,21 @@ export class LoupeView {
       else if (action) this.decide({ type: 'flag', flag: this.st.byPath.get(this.path).flag === action ? 'none' : action }, false).catch(reportError);
     };
     stageEl.append(this.dock);
+    // журнал решений (режим разработчика) — слева поверх сцены; вписанный кадр его обходит
+    this.trace = new TracePanel(stageEl, { onOpen: (photoId) => this.show(this.st.resolve(photoId)) });
     // «вписать» — над панелью снизу: она не закрывает край кадра
     const dockInset = () => {
       const sr = stageEl.getBoundingClientRect();
       const dr = this.dock.getBoundingClientRect();
-      this.stage.setInsets({ bottom: dr.height ? Math.max(0, sr.bottom - dr.top + DOCK_GAP) : 0 });
+      const tr = this.trace.el.hidden ? null : this.trace.el.getBoundingClientRect();
+      this.stage.setInsets({
+        bottom: dr.height ? Math.max(0, sr.bottom - dr.top + DOCK_GAP) : 0,
+        left: tr?.width ? Math.max(0, tr.right - sr.left + DOCK_GAP) : 0,
+      });
     };
     this.dockObserver = new ResizeObserver(dockInset);
     this.dockObserver.observe(this.dock);
+    this.dockObserver.observe(this.trace.el);
     dockInset();
     this.restore = new RestoreTool(this);
     this.stage.onClick = (ix, iy) => this.restore.onStageClick(ix, iy);
@@ -724,6 +732,7 @@ export class LoupeView {
     this.restore.destroy();
     this.removeResizer();
     this.dockObserver.disconnect();
+    this.trace.destroy();
     this.stage.destroy();
   }
 
@@ -752,7 +761,10 @@ export class LoupeView {
     this.info = info;
     info.setAttribute('aria-pressed', String(!this.panel.hidden));
     info.classList.add('push');
-    tb.append(back, prev, this.position, next, this.layers.el, info);
+    const trace = Object.assign(document.createElement('button'), { type: 'button', className: 'btn dev-only', title: 'Как решала система (J)' });
+    trace.innerHTML = `${icon('trace')}<span>Ход решения</span>`;
+    trace.onclick = () => this.trace.toggle();
+    tb.append(back, prev, this.position, next, this.layers.el, trace, info);
   }
 
   index() {
@@ -787,6 +799,7 @@ export class LoupeView {
     }
     this.stage.photo = p;
     this.lastIndex = this.index();
+    this.trace?.show(this.st.id, p.id);
     this.refresh();
     const order = this.st.order();
     const i = this.index();
@@ -943,6 +956,8 @@ export class LoupeView {
         this.layers.sync();
         return this.drawLayers();
       case 'panel': return this.togglePanel();
+      case 'trace': return this.trace.toggle();
+      case 'devmode': return devMode.toggle();
       case 'grid':
       case 'back':
         // открыт из Атласа — обратно на место полёта

@@ -102,6 +102,9 @@ export class TracePanel {
       const b = e.target.closest('[data-open]');
       if (b) this.onOpen?.(b.dataset.open);
       if (e.target.closest('[data-close]')) this.toggle(false);
+      // свернуть или раскрыть наблюдателей — выбор запоминается (до щелчка details ещё в прежнем виде)
+      const group = e.target.closest('.stage-perception > summary')?.parentElement;
+      if (group) prefs.set('traceObservers', !group.open);
     });
     for (const type of ['pointerdown', 'wheel', 'dblclick']) this.el.addEventListener(type, (e) => e.stopPropagation());
     this.offs = [
@@ -171,9 +174,19 @@ export class TracePanel {
     };
     let body = '';
     for (const [stage, list] of groups) {
-      const ok = list.filter((s) => s.status === 'ok').length;
-      const counter = stage === 'perception' ? `<span class="trace-count">${ok}/${list.length}</span>` : '';
-      body += `<section class="trace-group stage-${stage}"><h4>${escapeHtml(STAGE_TITLE[stage] ?? stage)}${counter}</h4><ol>${list.map((s) => stepHtml(s, fresh(s))).join('')}</ol>`;
+      const steps = `<ol>${list.map((s) => stepHtml(s, fresh(s))).join('')}</ol>`;
+      if (stage === 'perception') {
+        // наблюдателей много: всё готово — свёрнуты в строку, идёт анализ или ошибка — раскрыты
+        const ok = list.filter((s) => s.status === 'ok').length;
+        const busy = list.some((s) => !['ok', 'skipped'].includes(s.status));
+        const open = prefs.get('traceObservers') ?? busy;
+        const total = list.reduce((sum, s) => sum + (s.seconds ?? 0), 0);
+        const devices = [...new Set(list.map((s) => s.device).filter(Boolean))].join(', ');
+        const brief = [`${ok} из ${list.length}`, total ? seconds(total) : '', devices].filter(Boolean).join(' · ');
+        body += `<details class="trace-group stage-perception" ${open ? 'open' : ''}><summary><h4>${escapeHtml(STAGE_TITLE[stage])}<span class="trace-count">${escapeHtml(brief)}</span></h4></summary>${steps}</details>`;
+        continue;
+      }
+      body += `<section class="trace-group stage-${stage}"><h4>${escapeHtml(STAGE_TITLE[stage] ?? stage)}</h4>${steps}`;
       if (stage === 'judge' && d.series?.length > 1) {
         body += `<div class="trace-series">${d.series.map((m) => `<button type="button" class="${m.self ? 'self' : ''} v-${m.value}" data-open="${escapeHtml(m.id)}" title="${escapeHtml(`${m.name}: место ${m.rank}${m.score != null ? `, балл ${m.score}` : ''}`)}">
           <img alt="" loading="lazy" src="${api.previewUrl(m.id, 128)}"><span>${m.rank}</span></button>`).join('')}</div>`;
@@ -181,7 +194,13 @@ export class TracePanel {
       body += '</section>';
     }
     for (const s of d.steps) this.seen.set(s.id, s.status);
+    // перерисовка по событиям не сбрасывает прокрутку и раскрытые «подробнее»
+    const scroll = this.el.querySelector('.trace-scroll')?.scrollTop ?? 0;
+    const more = new Set([...this.el.querySelectorAll('.trace-more[open]')].map((x) => x.closest('.trace-step')?.dataset.step));
     this.el.innerHTML = `${head}<div class="trace-name">${escapeHtml(d.name)}</div>${cycleHtml(d.steps)}${jobsLine(d.jobs)}<div class="trace-scroll">${body}</div>`;
+    for (const x of this.el.querySelectorAll('.trace-more')) if (more.has(x.closest('.trace-step')?.dataset.step)) x.open = true;
+    const box = this.el.querySelector('.trace-scroll');
+    if (box) box.scrollTop = scroll;
   }
 }
 

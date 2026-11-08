@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
@@ -60,6 +61,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import org.photoranker.app.LocalGraph
 import org.photoranker.app.R
 import org.photoranker.app.ui.components.AppBar
@@ -70,6 +72,7 @@ import org.photoranker.app.ui.components.Placeholder
 import org.photoranker.app.ui.components.Stars
 import org.photoranker.app.ui.shoot.ShootViewModel
 import org.photoranker.app.ui.theme.Decisions
+import org.photoranker.app.ui.trace.TraceSheet
 import org.photoranker.app.util.Format
 import org.photoranker.core.manifest.Filter
 import org.photoranker.core.manifest.Order
@@ -107,6 +110,9 @@ fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: Stri
     val loader = remember(server) { graph.imageLoader(server) }
     var showRegions by rememberSaveable { mutableStateOf(true) }
     var zoomed by remember { mutableStateOf(false) }
+    val dev by graph.dev.on.collectAsState()
+    var trace by rememberSaveable { mutableStateOf(false) }
+    val pagerScope = androidx.compose.runtime.rememberCoroutineScope()
     val current = photos.getOrNull(pager.currentPage)
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.error) {
@@ -135,6 +141,11 @@ fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: Stri
                             IconButton(onClick = { onCompare(current.photoId, neighbour.photoId) }) {
                                 Icon(Icons.Filled.Compare, contentDescription = stringResource(R.string.compare_title))
                             }
+                        }
+                    }
+                    if (dev && current != null) {
+                        IconButton(onClick = { trace = true }) {
+                            Icon(Icons.Filled.AccountTree, contentDescription = stringResource(R.string.trace_title))
                         }
                     }
                     IconButton(onClick = { showRegions = !showRegions }) {
@@ -167,6 +178,22 @@ fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: Stri
                 onKeywords = { words -> vm.repo?.setKeywords(p.photoId, words) },
             )
         }
+    }
+    if (trace && current != null) {
+        // ревизия и ход заданий съёмки — панель обновляется, пока идёт анализ или вопрос консультанту
+        val live = manifest.revision to state.jobs.values.map { Triple(it.id, it.done, it.message) }
+        TraceSheet(
+            api = api,
+            loader = loader,
+            shootId = shootId,
+            photoId = current.photoId,
+            liveKey = live,
+            onOpen = { id ->
+                val i = photos.indexOfFirst { it.photoId == id }
+                if (i >= 0) pagerScope.launch { pager.animateScrollToPage(i) }
+            },
+            onDismiss = { trace = false },
+        )
     }
 }
 

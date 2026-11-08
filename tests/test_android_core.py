@@ -211,6 +211,15 @@ def test_phone_core_against_real_server(tmp_path: Path, core_bin: Path, served: 
     assert shown.returncode == 0, shown.stderr
     assert "IMG_0001.jpg" in shown.stdout and "кадров 3" in shown.stdout
 
+    # журнал решений (режим разработчика): шаги кадра с исполнителями и хроника съёмки
+    first = by_name["phone/DCIM/Camera/IMG_0001.jpg"][1]
+    traced = run(core_bin, "trace", url, shoot_id, first, env=env)
+    assert traced.returncode == 0, traced.stderr
+    assert "IMG_0001" in traced.stdout.splitlines()[0] and "human" in traced.stdout
+    chronicle = run(core_bin, "journal", url, shoot_id, env=env)
+    assert chronicle.returncode == 0, chronicle.stderr
+    assert chronicle.stdout.startswith("кадров 3") and "Сервер" in chronicle.stdout
+
     # та же папка ещё раз — ни байта
     again = run(core_bin, "import", url, str(folder), "Прогулка", env=env)
     assert again.returncode == 0, again.stderr

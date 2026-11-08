@@ -227,4 +227,32 @@
     <string name="yes">yes</string>
     <string name="no">no</string>
     <string name="atlas_enter">Enter: %1$s</string>
+
+    <!-- журнал решений (режим разработчика) -->
+    <string name="dev_mode">Developer mode</string>
+    <string name="dev_mode_text">Decision log: on a photo — “How the system decided”, on a shoot — the timeline. Shows which actor decided what, and what is running now</string>
+    <string name="trace_title">How the system decided</string>
+    <string name="trace_dev">DEVELOPER</string>
+    <string name="trace_loading">Loading…</string>
+    <string name="trace_now">Now</string>
+    <string name="trace_more">details</string>
+    <string name="trace_sees">See</string>
+    <string name="trace_decides">Decides</string>
+    <string name="trace_doubts">Doubts</string>
+    <string name="trace_asks">Asks</string>
+    <string name="trace_human">Human</string>
+    <string name="trace_stage_perception">Observers: what they saw</string>
+    <string name="trace_stage_series">Series: compared with</string>
+    <string name="trace_stage_judge">Judge: decision and reason</string>
+    <string name="trace_stage_doubt">Doubt</string>
+    <string name="trace_stage_consultant">Consultant: choice by meaning</string>
+    <string name="trace_stage_human">Human</string>
+    <string name="trace_stage_final">Result</string>
+    <string name="journal_title">Decision log</string>
+    <string name="journal_observers">neural nets; saw %1$d of %2$d</string>
+    <string name="journal_series">series</string>
+    <string name="journal_doubts">judge doubts</string>
+    <string name="journal_consultant">consultant: accepted / asked</string>
+    <string name="journal_human">human decisions</string>
+    <string name="journal_open">open</string>
 </resources>

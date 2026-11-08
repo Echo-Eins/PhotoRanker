@@ -8,6 +8,7 @@ import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
+import org.photoranker.app.data.DevMode
 import org.photoranker.app.data.HashCacheDb
 import org.photoranker.app.data.ImportStore
 import org.photoranker.app.data.ServerStore
@@ -26,6 +27,7 @@ class Graph(val app: Application) {
     val imports: ImportStore by lazy { ImportStore(app) }
     val uploads: UploadCenter by lazy { UploadCenter(app, this) }
     val discovery: Discovery by lazy { Discovery(app) }
+    val dev = DevMode(app)
 
     val versionName: String by lazy {
         runCatching { app.packageManager.getPackageInfo(app.packageName, 0).versionName }.getOrNull() ?: "0"

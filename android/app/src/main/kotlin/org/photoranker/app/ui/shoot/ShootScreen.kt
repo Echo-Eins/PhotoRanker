@@ -69,6 +69,8 @@ import coil3.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.filled.AccountTree
+import org.photoranker.app.ui.trace.JournalSheet
 import org.photoranker.app.LocalGraph
 import org.photoranker.app.R
 import org.photoranker.app.ui.components.AppBar
@@ -117,6 +119,8 @@ fun ShootScreen(
     val filter by vm.filter.collectAsState()
     val api = remember(server) { graph.api(server) }
     val loader = remember(server) { graph.imageLoader(server) }
+    val dev by graph.dev.on.collectAsState()
+    var journal by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val manifest = state.manifest
@@ -190,6 +194,7 @@ fun ShootScreen(
                     actions = {
                         IconButton(onClick = { manifest?.let { onAtlas(it.shoot.name) } }, enabled = manifest != null) { Icon(Icons.Filled.Map, contentDescription = stringResource(R.string.atlas_title)) }
                         IconButton(onClick = { export = true }, enabled = manifest != null) { Icon(Icons.Filled.IosShare, contentDescription = stringResource(R.string.export_title)) }
+                        if (dev) IconButton(onClick = { journal = true }, enabled = manifest != null) { Icon(Icons.Filled.AccountTree, contentDescription = stringResource(R.string.journal_title)) }
                         IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = null) }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(text = { Text(stringResource(R.string.shoot_add_photos)) }, leadingIcon = { Icon(Icons.Filled.AddPhotoAlternate, null) }, onClick = { menu = false; onAddPhotos() })
@@ -282,6 +287,17 @@ fun ShootScreen(
 
     if (export && manifest != null) {
         ExportSheet(server = server, shootId = shootId, manifest = manifest, onMessage = { scope.launch { snackbar.showSnackbar(it) } }, onDismiss = { export = false })
+    }
+    if (journal && manifest != null) {
+        // ревизия и ход заданий — хроника дописывается, пока идёт анализ или вопрос консультанту
+        val live = manifest.revision to state.jobs.values.map { Triple(it.id, it.done, it.message) }
+        JournalSheet(
+            api = api,
+            shootId = shootId,
+            liveKey = live,
+            onOpen = { photoId -> journal = false; onOpenPhoto(photoId, "ALL") },
+            onDismiss = { journal = false },
+        )
     }
 }
 

@@ -34,6 +34,8 @@ import kotlin.system.exitProcess
  *   photoranker-core import https://host:8767 <папка> <имя съёмки> [--wait]
  *   photoranker-core manifest https://host:8767 <shoot_id>
  *   photoranker-core events https://host:8767
+ *   photoranker-core trace https://host:8767 <shoot_id> <photo_id>   → шаги выбора кадра
+ *   photoranker-core journal https://host:8767 <shoot_id>            → хроника съёмки
  */
 fun main(args: Array<String>) {
     if (args.isEmpty()) usage()
@@ -85,6 +87,19 @@ fun main(args: Array<String>) {
                         }
                     }
                 }
+                "trace" -> {
+                    val t = api(arg(args, 1)).trace(arg(args, 2), arg(args, 3))
+                    println("${t.name} · ревизия ${t.revision}")
+                    for (j in t.jobs) println("сейчас: ${j.kindText} ${j.message}")
+                    for (s in t.steps) println("${s.stage.padEnd(10)} ${s.status.padEnd(8)} ${s.actor}: ${s.summary}")
+                    t.result?.let { println("итог: ${it.text} (${it.source})") }
+                }
+                "journal" -> {
+                    val j = api(arg(args, 1)).journal(arg(args, 2))
+                    val s = j.summary
+                    println("кадров ${s.photos}, видели ${s.perceived}, нейросетей ${s.observers}, серий ${s.series ?: "—"}, сомнений ${s.disputed}, консультант ${s.accepted}/${s.consulted}, человек ${s.human}")
+                    for (e in j.entries) println("${e.at.take(19)} ${e.actor}: ${e.text}")
+                }
                 "events" -> {
                     val api = api(arg(args, 1))
                     api.events().collect { e -> println("${e.id ?: "-"} ${e.type} ${e.data}") }
@@ -134,6 +149,6 @@ private fun arg(args: Array<String>, i: Int): String = args.getOrNull(i) ?: usag
 private fun now(): String = OffsetDateTime.now().toString()
 
 private fun usage(): Nothing {
-    System.err.println("команды: probe | pair | pair-link | import | manifest | events (см. Main.kt)")
+    System.err.println("команды: probe | pair | pair-link | import | manifest | trace | journal | events (см. Main.kt)")
     exitProcess(64)
 }

@@ -241,4 +241,32 @@
     <string name="yes">да</string>
     <string name="no">нет</string>
     <string name="atlas_enter">Войти: %1$s</string>
+
+    <!-- журнал решений (режим разработчика) -->
+    <string name="dev_mode">Режим разработчика</string>
+    <string name="dev_mode_text">Журнал решений: в кадре — «Как решала система», в съёмке — хроника. Видно, кто из исполнителей что решил, и что идёт сейчас</string>
+    <string name="trace_title">Как решала система</string>
+    <string name="trace_dev">РАЗРАБОТЧИК</string>
+    <string name="trace_loading">Загружаю…</string>
+    <string name="trace_now">Сейчас</string>
+    <string name="trace_more">подробнее</string>
+    <string name="trace_sees">Видят</string>
+    <string name="trace_decides">Решает</string>
+    <string name="trace_doubts">Сомневается</string>
+    <string name="trace_asks">Спрашивает</string>
+    <string name="trace_human">Человек</string>
+    <string name="trace_stage_perception">Наблюдатели: что увидели</string>
+    <string name="trace_stage_series">Серия: с чем сравнивать</string>
+    <string name="trace_stage_judge">Судья: решение и причина</string>
+    <string name="trace_stage_doubt">Сомнение</string>
+    <string name="trace_stage_consultant">Консультант: выбор по смыслу</string>
+    <string name="trace_stage_human">Человек</string>
+    <string name="trace_stage_final">Итог</string>
+    <string name="journal_title">Журнал решений</string>
+    <string name="journal_observers">нейросетей; видели %1$d из %2$d</string>
+    <string name="journal_series">серий</string>
+    <string name="journal_doubts">сомнений судьи</string>
+    <string name="journal_consultant">консультант: принято / спрошено</string>
+    <string name="journal_human">решений человека</string>
+    <string name="journal_open">открыть</string>
 </resources>

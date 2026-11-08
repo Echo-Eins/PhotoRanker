@@ -134,6 +134,14 @@ class Api(
         return put("/api/v1/shoots/$shootId/photos/$photoId/keywords", JsonObject.serializer(), body, KeywordsOut.serializer())
     }
 
+    // -- журнал решений (режим разработчика): ход выбора кадра и хроника съёмки --
+
+    suspend fun trace(shootId: String, photoId: String): PhotoTrace =
+        get("/api/v1/shoots/$shootId/photos/$photoId/trace", PhotoTrace.serializer())
+
+    suspend fun journal(shootId: String, limit: Int = 300): Journal =
+        get("/api/v1/shoots/$shootId/journal?limit=$limit", Journal.serializer())
+
     // -- группы: правка серий --
 
     suspend fun mergeGroups(groupId: String, into: String): List<Long> {

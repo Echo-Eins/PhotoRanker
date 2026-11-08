@@ -13,14 +13,17 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -138,6 +141,14 @@ fun StatusScreen(serverId: String, onBack: () -> Unit) {
                     Line(stringResource(R.string.status_parts), "${Format.bytes(s.sizes.partsBytes)} · ${stringResource(R.string.status_open_batches, s.uploads.openBatches)}")
                 }
                 if (s.uploads.unreadable > 0) Line(stringResource(R.string.status_unreadable), s.uploads.unreadable.toString())
+            }
+            // журнал решений в кадре и в съёмке (ANDROID.md, раздел 5в) — для разбора и показа
+            val dev by graph.dev.on.collectAsState()
+            Section(stringResource(R.string.dev_mode)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.dev_mode_text), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    Switch(checked = dev, onCheckedChange = { graph.dev.set(it) })
+                }
             }
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

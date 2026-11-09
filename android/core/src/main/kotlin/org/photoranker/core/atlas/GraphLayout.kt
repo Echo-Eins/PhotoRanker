@@ -503,7 +503,14 @@ object GraphLayout {
             }
             k += 2
         }
-        for (h in hubs) y0 = min(y0, h.labelY - 2)
+        for (h in hubs) {
+            // круг группы и её подпись — тоже в рамке: «Показать всё» не режет край кластера
+            y0 = min(y0, h.labelY - 2)
+            if (h.members.isEmpty()) continue
+            x0 = min(x0, h.x - h.r)
+            x1 = max(x1, h.x + h.r)
+            y1 = max(y1, h.y + h.r)
+        }
         if (!x0.isFinite()) return Bounds(-1.0, -1.0, 1.0, 1.0)
         return Bounds(x0 - 0.5, y0 - 0.5, x1 + 0.5, y1 + 0.5)
     }

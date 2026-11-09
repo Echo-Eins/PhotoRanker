@@ -89,7 +89,9 @@ class MapCamera {
     fun fit(bounds: GraphLayout.Bounds, padPx: Float = 48f) {
         val w = max(1.0, bounds.width).toFloat()
         val h = max(1.0, bounds.height).toFloat()
-        scale = min((viewW - padPx * 2) / w, (viewH - padPx * 2) / h).coerceIn(0.4f, 160f)
+        // подписи групп шире своих кругов и рисуются в пикселях экрана — по бокам место под них
+        val padX = max(padPx, viewW * 0.12f)
+        scale = min((viewW - padX * 2) / w, (viewH - padPx * 2) / h).coerceIn(0.4f, 160f)
         cx = ((bounds.x0 + bounds.x1) / 2).toFloat()
         cy = ((bounds.y0 + bounds.y1) / 2).toFloat()
     }

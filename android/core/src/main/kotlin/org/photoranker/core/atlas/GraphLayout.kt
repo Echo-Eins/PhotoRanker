@@ -31,7 +31,7 @@ object GraphLayout {
     private val DISC_MODES = setOf("similarity", "people", "places")
     val DECISION_ORDER = listOf("best", "keep", "review", "duplicate", "reject")
     val DECISION_TITLES = mapOf("best" to "Лучшие", "keep" to "Оставить", "review" to "Проверить", "duplicate" to "Дубликаты", "reject" to "Брак")
-    private val ORPHAN_TITLES = mapOf("visual" to "Без сгустка", "event" to "Без времени", "person" to "Без людей", "place" to "Без места")
+    private val ORPHAN_TITLES = mapOf("visual" to "Без темы", "event" to "Без времени", "person" to "Без людей", "place" to "Без места")
     const val GAP = 2.2
     private const val LINK_GAP = 7.0
     private const val BLOCK_ASPECT = 1.5
@@ -47,7 +47,7 @@ object GraphLayout {
         val name: String,
         /** visual / event / person / place / decision / orphans / section. */
         val kind: String,
-        /** номер группы снимка; −1 — узел без группы (решения, «без сгустка», раздел). */
+        /** номер группы снимка; −1 — узел без группы (решения, «без темы», раздел). */
         val group: Int,
         val decision: String? = null,
     ) {

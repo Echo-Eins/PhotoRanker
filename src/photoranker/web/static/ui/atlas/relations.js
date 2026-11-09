@@ -21,7 +21,7 @@ const GROUP_COLORS = {
   animal: '#79c0ff', manual: '#ffa657', album: '#ffa657',
 };
 const GROUP_NAMES = {
-  event: 'событие', series: 'серия', person: 'человек', place: 'место', visual: 'сгусток',
+  event: 'событие', series: 'серия', person: 'человек', place: 'место', visual: 'тема',
   animal: 'животное', manual: 'коллекция', album: 'альбом',
 };
 const DECISION = { best: ['лучший', '#3ecf8e'], keep: ['оставить', '#5aa9ff'], review: ['проверить', '#f5b942'], reject: ['брак', '#f2545b'], duplicate: ['дубликат', '#a371f7'] };

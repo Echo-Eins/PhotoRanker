@@ -175,7 +175,7 @@ SEMANTIC_ASSETS: tuple[Asset, ...] = (
         url=_release_url(f"{SIGLIP_VISION}-fp32.onnx"),
         sha256="e3bf5367b7f57f64bf531be2cb5fe94844af66f54734b35668108bf7f5bb3aec",
         license="Apache-2.0",
-        source="SigLIP 2 base-patch16-256 (Google): смысловой вектор кадра — сгустки по темам "
+        source="SigLIP 2 base-patch16-256 (Google): смысловой вектор кадра — темы "
         "и (Ф5) поиск по смыслу; ONNX — export_onnx.py",
         built_from=_SIGLIP_WEIGHTS,
     ),
@@ -185,7 +185,7 @@ SEMANTIC_ASSETS: tuple[Asset, ...] = (
         sha256="1836c03a6919a051ec277369ddfae335f7084750e8d0cc12bbb8f86702b92c8b",
         license="Apache-2.0",
         source="векторы подсказок SigLIP 2 для словаря тем tools/siglip_vocabulary.tsv: "
-        "имена сгустков; export_onnx.py",
+        "имена тем; export_onnx.py",
         built_from=_SIGLIP_WEIGHTS,
     ),
 )

@@ -28,7 +28,7 @@ import { applyOffsets, bindHubDrag, hubKey } from './manual-layout.js';
 const PREFS = 'photoranker.atlas.v2';
 const MODE_TITLES = { graph: '◉ граф', '3d': '◈ 3D', '2d': '▦ плоский' };
 const KEY_LAYOUT = { Digit1: 'similarity', Digit2: 'time', Digit3: 'people', Digit4: 'places', Digit5: 'quality', Digit6: 'custom' };
-const COLOR_BY = { photo: 'снимок', decision: 'решение', event: 'событие', person: 'человек', place: 'место', visual: 'сгусток', finding: 'находка', score: 'балл', rating: 'рейтинг' };
+const COLOR_BY = { photo: 'снимок', decision: 'решение', event: 'событие', person: 'человек', place: 'место', visual: 'тема', finding: 'находка', score: 'балл', rating: 'рейтинг' };
 const SIZE_BY = { none: 'одинаково', score: 'балл', rating: 'рейтинг' };
 
 function prefs() {
@@ -406,7 +406,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   }
 
   /** Подпись узла: группа — перелёт к ней (двойной щелчок — вход); узел без группы
-   * (решение, «без сгустка») — перелёт к его кадрам. */
+   * (решение, «без темы») — перелёт к его кадрам. */
   function pickLabel(target, enter) {
     const t = typeof target === 'number' ? { group: target, hub: -1 } : target;
     if (t.group >= 0 && model.groups[t.group]) return flyToGroup(model.groups[t.group], enter, t.hub);
@@ -541,7 +541,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
 
   /** Пункты цвета и размера без данных — недоступны (с причиной), а не «ничего не меняют». */
   function markOptions() {
-    const why = { rating: 'звёзд ещё нет', score: 'балла ещё нет', person: 'людей нет (узнавание выключено)', place: 'мест нет (нет GPS)', finding: 'находок нет', visual: 'сгустков нет', event: 'событий нет', series: 'серий нет' };
+    const why = { rating: 'звёзд ещё нет', score: 'балла ещё нет', person: 'людей нет (узнавание выключено)', place: 'мест нет (нет GPS)', finding: 'находок нет', visual: 'тем нет', event: 'событий нет', series: 'серий нет' };
     for (const sel of ['[data-color]', '[data-size]']) {
       for (const opt of $(sel).options) {
         const ok = model.hasFeature(opt.value);

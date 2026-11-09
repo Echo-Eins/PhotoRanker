@@ -100,7 +100,7 @@ def analysis_setup(
     )
     if runtime is not None and semantic_absent:
         warnings.append(
-            f"нет SigLIP 2 ({semantic_absent[0].name}) в {models_dir}: сгустки по темам "
+            f"нет SigLIP 2 ({semantic_absent[0].name}) в {models_dir}: темы "
             "строятся по DINOv2 и без имён; установить — photoranker fetch-models"
         )
     people_absent = missing(PEOPLE_ASSETS, models_dir) if people else []

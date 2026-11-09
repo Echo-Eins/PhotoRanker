@@ -545,7 +545,8 @@ def shoot_edges(
 
 VISUAL_MIN_CLUSTER = 5
 VISUAL_PCA = 50
-LABEL_MIN_PROBABILITY = 1e-3  # подпись словаря увереннее — имя, иначе «Сгусток N»
+LABEL_MIN_PROBABILITY = 1e-3  # подпись словаря увереннее — имя, иначе «Тема N»
+VISUAL_NAMES = "тема-1"  # правило имён без словаря: сменилось — пересчёт переименует
 
 
 @dataclass(frozen=True)
@@ -603,7 +604,7 @@ def visual(catalog: Catalog, display: Pipeline, vocabulary: Vocabulary | None) -
         "|".join(
             [role, fp, *(f"{r['scope']}@{r['created_at']}" for r in rows),
              catalog.edits_digest("library", GroupKind.VISUAL.value),
-             vocabulary.version if named and vocabulary else "-"]
+             vocabulary.version if named and vocabulary else "-", VISUAL_NAMES]
         ).encode()
     ).hexdigest()  # fmt: skip
     if catalog.setting(f"groups.{GroupKind.VISUAL.value}:library") == marker:
@@ -645,7 +646,7 @@ def visual(catalog: Catalog, display: Pipeline, vocabulary: Vocabulary | None) -
     edited.sort(key=lambda g: (-len(g), min(g)))
     planned: list[Planned] = []
     for number, members in enumerate(edited, start=1):
-        name = f"Сгусток {number}"
+        name = f"Тема {number}"
         extra: dict[str, object] = {"embedding": role}
         if named and vocabulary is not None:
             centre = vectors[[index[p] for p in members]].mean(axis=0)

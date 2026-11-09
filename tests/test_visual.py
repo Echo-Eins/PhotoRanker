@@ -101,7 +101,7 @@ def test_clusters_named_noise_left_out_ids_stable(library: tuple[Catalog, Path, 
     assert visual(catalog, pipeline, None)
     plain = {g.id: g.name for g in G.groups(catalog, None, GroupKind.VISUAL)}
     assert set(plain) == {red.id, green.id}
-    assert sorted(plain.values()) == ["Сгусток 1", "Сгусток 2"]
+    assert sorted(plain.values()) == ["Тема 1", "Тема 2"]
     catalog.close()
 
 
@@ -123,7 +123,7 @@ def test_vocabulary_of_another_model_leaves_clusters_unnamed(
     catalog, _, pipeline = library
     wide = Vocabulary(("Закаты",), np.ones((1, 768), np.float32) / np.sqrt(768), 10.0, -5.0, "w")
     assert visual(catalog, pipeline, wide)
-    assert sorted(names(catalog)) == ["Сгусток 1", "Сгусток 2"]
+    assert sorted(names(catalog)) == ["Тема 1", "Тема 2"]
     catalog.close()
 
 

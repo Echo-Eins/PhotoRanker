@@ -22,7 +22,7 @@ export const PALETTE = [
   [0.84, 0.37, 0.0], [0.8, 0.47, 0.65], [0.6, 0.6, 0.6], [0.55, 0.34, 0.65], [0.36, 0.78, 0.66],
 ];
 export const KIND_NAMES = {
-  event: 'События', series: 'Серии', place: 'Места', visual: 'Сгустки', person: 'Люди',
+  event: 'События', series: 'Серии', place: 'Места', visual: 'Темы', person: 'Люди',
   animal: 'Животные', manual: 'Коллекции', album: 'Альбомы',
 };
 export const FEATURES = {

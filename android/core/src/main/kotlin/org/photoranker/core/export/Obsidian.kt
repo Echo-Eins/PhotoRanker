@@ -32,7 +32,7 @@ object Obsidian {
 
     private val DECISION_RU = mapOf("best" to "лучший", "keep" to "оставить", "review" to "спорный", "reject" to "брак", "duplicate" to "дубликат")
     private val GROUP_KIND_RU = mapOf(
-        "event" to "Событие", "scene" to "Сцена", "series" to "Серия", "visual" to "Сгусток", "person" to "Человек",
+        "event" to "Событие", "scene" to "Сцена", "series" to "Серия", "visual" to "Тема", "person" to "Человек",
         "animal" to "Животное", "place" to "Место", "finding" to "Находка", "decision" to "Решение", "album" to "Альбом", "manual" to "Коллекция",
     )
 

@@ -14,7 +14,7 @@ export const HUB_KIND = {
 const DISC_MODES = new Set(['similarity', 'people', 'places']);
 const DECISION_ORDER = ['best', 'keep', 'review', 'duplicate', 'reject'];
 const DECISION_TITLES = { best: 'Лучшие', keep: 'Оставить', review: 'Проверить', duplicate: 'Дубликаты', reject: 'Брак' };
-const ORPHAN_TITLES = { visual: 'Без сгустка', event: 'Без времени', person: 'Без людей', place: 'Без места' };
+const ORPHAN_TITLES = { visual: 'Без темы', event: 'Без времени', person: 'Без людей', place: 'Без места' };
 export const GAP = 2.2; // зазор между узлами, клеток
 const LINK_GAP = 7; // длина связи между краями связанных узлов, клеток
 const BLOCK_ASPECT = 1.5; // блок «Время» и «Качество» — шире, чем выше (экран шире)
@@ -102,7 +102,7 @@ export function graphLayout(m, mode) {
   for (const i of visible) if (hubOf[i] >= 0) hubs[hubOf[i]].members.push(i);
   for (const h of hubs) h.core = h.members.length;
   // без группы: в «Сходстве» — к ближайшему по смыслу сгустку (внешние кольца его диска, это
-  // видно); дальше трёх его радиусов или без векторов — в узел «Без сгустка»
+  // видно); дальше трёх его радиусов или без векторов — в узел «Без темы»
   const distOf = new Float32Array(m.n);
   if (orphans.length) {
     const near = kind === 'visual' && m.sim && hubs.length ? nearestHub(m.sim, hubs, orphans, distOf) : null;

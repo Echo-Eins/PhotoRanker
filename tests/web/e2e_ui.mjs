@@ -185,6 +185,10 @@ try {
   // экспорт оставленных копиями
   await evaluate(`[...document.querySelectorAll('#toolbar .btn')].find(b => b.textContent === 'Экспорт').click()`);
   await waitFor(`document.querySelector('dialog[open] input[name=folder]')`);
+  // место по умолчанию (папка снимков пользователя/PhotoRanker/<съёмка>) — заменить своим
+  await waitFor(`document.querySelector('dialog[open] input[name=folder]').value !== ''`, 5000).catch(() => {});
+  out.exportDefault = await evaluate(`document.querySelector('dialog[open] input[name=folder]').value`);
+  await evaluate(`(() => { const i = document.querySelector('dialog[open] input[name=folder]'); i.focus(); i.value = ''; })()`);
   await type('dialog[open] input[name=folder]', exportFolder);
   await click('dialog[open] button[value=copy]');
   await waitFor(`[...document.querySelectorAll('.toast')].some(t => t.textContent.includes('Экспорт в'))`, 30000);

@@ -204,6 +204,7 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         atlas,
         devices,
         events,
+        folders,
         groups,
         jobs,
         manifest,
@@ -217,7 +218,7 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
 
     for module in (
         system, devices, shoots, jobs, media, events, uploads, manifest, groups, app_updates, atlas,
-        restore, trace,
+        restore, trace, folders,
     ):  # fmt: skip
         app.include_router(module.router)
     app.include_router(devices.page)

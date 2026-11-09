@@ -12,6 +12,7 @@ from photoranker.domain.decisions import MAX_RATING, Disagreement
 from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.server import jobs
 from photoranker.server.api import services
+from photoranker.server.api.folders import clean_path
 from photoranker.server.app import LocalOnly, principal
 from photoranker.server.jobs import JobKind
 from photoranker.server.tasks import queue_assessment
@@ -25,6 +26,7 @@ router = APIRouter(prefix="/api/v1", tags=["съёмки"])
 class PathShootIn(BaseModel):
     path: str = Field(min_length=1, max_length=4096)
     name: str | None = Field(default=None, max_length=200)
+    analyze: bool = False  # сразу за импортом — анализ съёмки
 
 
 class DecisionFields(BaseModel):
@@ -119,12 +121,17 @@ def add_path_shoot(body: PathShootIn, request: Request, _: LocalOnly) -> dict[st
     """Режим «по пути»: импорт папки этого компьютера, без загрузки. Только локально: путь
     сервера устройствам сети не раскрывается."""
     s = services(request)
-    folder = Path(body.path).expanduser()
+    folder = Path(clean_path(body.path)).expanduser()
+    if not folder.anchor:  # «/папка» в Windows — от корня текущего диска, не относительный
+        raise HTTPException(422, "нужен полный путь папки")
+    params: dict[str, Any] = {"path": str(folder), "name": (body.name or "").strip() or None}
+    if body.analyze:
+        params["analyze"] = True
     job = jobs.submit(
         s.db.catalog(),
         JobKind.INGEST,
         None,
-        {"path": str(folder), "name": (body.name or "").strip() or None},
+        params,
         device_id=principal(request).device_id,
     )
     s.runner.wake()
@@ -266,7 +273,7 @@ def export(shoot_id: str, body: ExportIn, request: Request, _: LocalOnly) -> dic
     """Копирование отобранного в папку этого компьютера — только локально."""
     s = services(request)
     shoot = s.library.shoot(shoot_id)
-    dest = Path(body.folder).expanduser()
+    dest = Path(clean_path(body.folder)).expanduser()
     if not dest.is_absolute():
         raise HTTPException(422, "укажите полный путь папки")
     job = jobs.submit(

@@ -39,6 +39,9 @@ let lifetime = null;
 async function route() {
   const token = ++routing;
   lifetime?.dispose();
+  // окно прежнего экрана (импорт, экспорт…) с переходом не остаётся висеть над новым
+  const dialog = $('#dialog');
+  if (dialog?.open) dialog.close();
   const scope = lifetime = new ViewLifetime();
   active = null;
   $('#toolbar').replaceChildren();

@@ -186,6 +186,8 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     assert report["compare4Zoom"] == ["100 %"] * 4
     assert report["help"] == "Клавиши"
     assert "скопировано 1" in report["exportToast"]
+    # первый экспорт предлагает место сам: …/PhotoRanker/<съёмка> в папке снимков пользователя
+    assert Path(report["exportDefault"]).parent.name == "PhotoRanker", report["exportDefault"]
 
     with Catalog(path, readonly=True) as catalog:
         by_photo = catalog.decisions(shoot.id)

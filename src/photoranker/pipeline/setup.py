@@ -32,6 +32,7 @@ class AnalysisSetup:
     pipeline: Pipeline
     runtime: ModelRuntime | None
     warnings: tuple[str, ...]
+    notes: tuple[str, ...] = ()  # сведения, а не предупреждения: в итог анализа не идут
 
 
 def analysis_setup(
@@ -80,8 +81,9 @@ def analysis_setup(
         for a in (*DETECTION_ASSETS, *EMBED_ASSETS, *SEMANTIC_ASSETS)
         if is_own_build(a, models_dir)
     ]
+    notes: list[str] = []
     if runtime is not None and own:
-        warnings.append(
+        notes.append(
             f"модели {', '.join(own)} — своя сборка (принята fetch-models --own-build по "
             "закреплённым весам и инструментам; байты — не авторской сборки)"
         )
@@ -115,7 +117,7 @@ def analysis_setup(
         semantic=not semantic_absent,
         people=people and not people_absent,
     )
-    return AnalysisSetup(pipeline, runtime, tuple(warnings))
+    return AnalysisSetup(pipeline, runtime, tuple(warnings), tuple(notes))
 
 
 def _onnxruntime_present() -> bool:

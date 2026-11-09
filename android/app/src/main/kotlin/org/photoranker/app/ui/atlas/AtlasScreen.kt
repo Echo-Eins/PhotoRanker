@@ -136,6 +136,12 @@ fun AtlasScreen(
                         FilterChip(selected = state.mode == l.name, onClick = { if (l.available) vm.setMode(l.name) }, enabled = l.available, label = { Text(label) })
                     }
                 } else {
+                    // башня — первой и с подписью: значок в шапке легко не заметить
+                    androidx.compose.material3.AssistChip(
+                        onClick = { onTower(scope, state.focus!!, state.order) },
+                        label = { Text(stringResource(R.string.atlas_tower)) },
+                        leadingIcon = { Icon(Icons.Filled.ViewInAr, contentDescription = null, Modifier.size(18.dp)) },
+                    )
                     for ((key, name) in GraphLayout.ORDERS) {
                         if (key == "similar" && model.sim == null) continue
                         FilterChip(selected = state.order == key, onClick = { vm.setOrder(key) }, label = { Text(name) })

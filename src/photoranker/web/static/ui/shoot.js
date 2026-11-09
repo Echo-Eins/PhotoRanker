@@ -7,6 +7,7 @@ import {
   levelName, moveFocus, nextSeriesTarget, pickCandidates, plural, rangeSelect, seriesAcceptPlan, seriesTail, shiftText,
   sharpnessPercent, sharpnessText, visibleRows,
 } from './core.js';
+import { attachFolderPicker, cleanPath, defaultExportFolder, examplePath, isFullPath, joinPath } from './folders.js';
 import { devMode, escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { JournalPanel } from './trace-ui.js';
 import { adviceOn, applyAdvice } from './workbench.js';
@@ -1047,8 +1048,10 @@ export async function exportDialog(st) {
     <label class="field" data-rating hidden><span>Звёзд не меньше</span>
       <select name="minRating">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select></label>
     <div class="export-preview" aria-live="polite"></div>
-    <label class="field" ${canCopy ? '' : 'hidden'}><span>Папка для копий · полный путь</span>
-      <input name="folder" type="text" autocomplete="off" spellcheck="false" placeholder="/home/…/Отобранное"></label>
+    <div class="field" ${canCopy ? '' : 'hidden'}><label for="export-folder">Папка для копий</label>
+      <div class="path-row"><input id="export-folder" name="folder" type="text" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(examplePath('Отобранное'))}">
+        <button type="button" class="btn" data-browse aria-expanded="false">${icon('folder')}<span>Обзор…</span></button></div></div>
+    <div class="folder-browser" hidden></div>
     <p class="note">${canCopy ? 'Будут скопированы исходные файлы с сохранением подпапок. Существующие файлы с другим содержимым останутся без изменений.' : 'На этом устройстве доступен список путей. Копирование в папку можно запустить на компьютере сервера.'}</p>
     <div class="export-destination" ${canCopy ? '' : 'hidden'}></div>
     <div class="buttons">
@@ -1067,9 +1070,9 @@ export async function exportDialog(st) {
       save();
       return true;
     }
-    const folder = String(data.get('folder') ?? '').trim();
-    if (!folder) {
-      toast('Укажите папку для копий', 'warn');
+    const folder = cleanPath(data.get('folder'));
+    if (!isFullPath(folder)) {
+      toast(folder ? `Нужен полный путь папки, например ${examplePath('Отобранное')} — или кнопка «Обзор…»` : 'Укажите папку для копий — кнопка «Обзор…»', 'warn');
       return false;
     }
     const { job } = await api.exportCopy(st.id, folder, which, minRating);
@@ -1082,20 +1085,30 @@ export async function exportDialog(st) {
   whichSel.value = ['picks', 'not_rejected', 'rated'].includes(saved.which) ? saved.which : 'picks';
   form.elements.minRating.value = String(Math.max(1, Math.min(5, Number(saved.minRating) || 1)));
   form.elements.folder.value = canCopy ? saved.folder ?? '' : '';
+  if (canCopy) {
+    attachFolderPicker(form.elements.folder, form.querySelector('[data-browse]'), form.querySelector('.folder-browser'), { purpose: 'export' });
+    // первый экспорт: место по умолчанию — «Изображения\PhotoRanker\<съёмка>», папка создастся
+    if (!form.elements.folder.value) {
+      defaultExportFolder(st.shoot.name).then((path) => {
+        const input = form.elements.folder;
+        if (path && !input.value && document.activeElement !== input) { input.value = path; input.oninput(); }
+      }).catch(() => {});
+    }
+  }
   const draw = () => {
     form.querySelector('[data-rating]').hidden = whichSel.value !== 'rated';
     const photos = selected(), preview = form.querySelector('.export-preview');
     preview.innerHTML = `<div class="export-summary"><strong>${photos.length}</strong><span>${plural(photos.length, 'кадр', 'кадра', 'кадров').replace(/^\d+\s*/, '')} в экспорте</span><span class="muted">из ${st.photos.length}</span></div>
       ${photos.length ? `<div class="export-thumbs">${photos.slice(0, 6).map((p) => `<img alt="${escapeHtml(p.path)}" title="${escapeHtml(p.path)}" src="${api.previewUrl(p.id, 320)}">`).join('')}${photos.length > 6 ? `<span>+${photos.length - 6}</span>` : ''}</div>
-      <details class="export-files"><summary>Показать имена файлов</summary><ul>${photos.slice(0, 100).map((p) => `<li>${escapeHtml(p.path)}</li>`).join('')}</ul>${photos.length > 100 ? '<p class="note">Первые 100 имён. Полный перечень — в скачиваемом списке.</p>' : ''}</details>` : '<p class="muted">Пока ни одного кадра. Измените условия или вернитесь к отбору.</p>'}`;
+      <details class="export-files"><summary>Показать имена файлов</summary><ul>${photos.slice(0, 100).map((p) => `<li>${escapeHtml(p.path)}</li>`).join('')}</ul>${photos.length > 100 ? '<p class="note">Первые 100 имён. Полный перечень — в скачиваемом списке.</p>' : ''}</details>` : '<p class="muted">Пока ни одного кадра. Нажмите «Отобрать лучшие» на панели съёмки — система отметит лучший кадр каждой серии, — или выберите «Все, кроме отклонённых».</p>'}`;
     form.querySelectorAll('[value=list], [value=copy]').forEach((b) => { b.disabled = !photos.length; });
-    const folder = form.elements.folder.value.trim().replace(/[\\/]+$/, '');
-    form.querySelector('.export-destination').textContent = folder && photos.length ? `Пример: ${folder}/${photos[0].path}` : '';
+    const folder = cleanPath(form.elements.folder.value);
+    form.querySelector('.export-destination').textContent = folder && photos.length ? `Пример: ${joinPath(folder, photos[0].path)}` : '';
   };
   whichSel.onchange = draw; form.elements.minRating.onchange = draw;
   form.elements.folder.oninput = () => {
-    const folder = form.elements.folder.value.trim().replace(/[\\/]+$/, ''), p = selected()[0];
-    form.querySelector('.export-destination').textContent = folder && p ? `Пример: ${folder}/${p.path}` : '';
+    const folder = cleanPath(form.elements.folder.value), p = selected()[0];
+    form.querySelector('.export-destination').textContent = folder && p ? `Пример: ${joinPath(folder, p.path)}` : '';
   };
   draw();
 }

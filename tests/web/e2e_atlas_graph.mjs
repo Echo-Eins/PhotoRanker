@@ -252,6 +252,25 @@ try {
   await press('Escape', 'Escape', 27);
   await sleep(300);
   out.towerClosed = await evaluate(`({ tower: window.__atlas.tower(), override: window.__atlas.renderer().override, hidden: document.querySelector('.atlas-tower').hidden, mode: window.__atlas.layout().mode })`);
+  // кнопка башни — в панели группы: видна и при свёрнутом навигаторе; второй щелчок — назад
+  out.towerButton = await evaluate(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const open = !document.querySelector('.atlas').classList.contains('navigator-closed');
+    if (open) document.querySelector('.atlas-nav-toggle').click();
+    window.__atlas.model.select([]);
+    await sleep(200);
+    const button = () => document.querySelector('.atlas-selection [data-open-tower]');
+    const visible = Boolean(button()?.offsetParent);
+    button()?.click();
+    await sleep(700);
+    const opened = !document.querySelector('.atlas-tower').hidden;
+    const label = button()?.textContent ?? null;
+    button()?.click();
+    await sleep(400);
+    const shut = document.querySelector('.atlas-tower').hidden;
+    if (open) document.querySelector('.atlas-nav-toggle').click();
+    return { visible, opened, label, shut };
+  })()`);
 
   // связи выбранного: панель над сценой — крупно, миниатюры кадров, фильтр видов связей,
   // размеры, свернуть, щелчок по узлу — выбрать (граф следует, «←» — назад), закрыть

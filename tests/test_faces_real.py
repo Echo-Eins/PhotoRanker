@@ -60,7 +60,8 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, tuple[Faces, 
     with Catalog(root / "lib.db") as catalog:
         shoot, _ = ingest_directory(catalog, root / "shoot", "s")
         report = Runner(catalog, pipeline, workers=2).run(shoot)  # модели — в рабочих процессах
-        assert (report.computed, report.failed) == (6, 0), report.failures
+        # две стадии (поиск лиц и лица) на 6 кадров
+        assert (report.computed, report.failed) == (2 * 6, 0), report.failures
         for loc, rec in catalog.shoot_photos(shoot.id):
             a = catalog.artifact(photo_scope(rec.id), "faces", pipeline.fingerprint(FACES))
             assert a is not None and a.payload is not None

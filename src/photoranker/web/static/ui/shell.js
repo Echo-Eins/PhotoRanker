@@ -376,8 +376,22 @@ jobs.onUpdate(() => {
   }
 });
 
+/** Папка этого компьютера — в Проводнике: в приложении на ПК — его командой, в браузере —
+ *  просьбой к серверу (он на этом же компьютере: копирование доступно только отсюда). */
+function revealFolder(path) {
+  const tauri = window.__TAURI__;
+  return (tauri?.core?.invoke ? tauri.core.invoke('reveal', { path }) : api.revealFolder(path)).catch(reportError);
+}
+
 jobs.onFinished((j) => {
-  if (j.state === 'failed') return toast(`${j.title}: ошибка\n${j.error ?? ''}`, 'error');
+  if (j.state === 'failed') {
+    // анализ продолжается с того же места: посчитанное хранится в каталоге
+    const resume = j.kind === 'analyze' && j.shoot_id;
+    const actions = resume
+      ? [{ label: 'Продолжить анализ', run: () => api.analyze(j.shoot_id).then(({ job }) => jobs.track(job)).catch(reportError) }]
+      : [];
+    return toast(`${j.title}: ошибка\n${j.error ?? ''}${resume ? '\nПосчитанное сохранено — анализ можно продолжить.' : ''}`, 'error', 0, { actions });
+  }
   if (j.state === 'cancelled') return toast(`${j.title}: остановлено${j.kind === 'analyze' ? ', посчитанное сохранено' : ''}`, 'warn');
   const r = j.result ?? {};
   if (j.kind === 'analyze') {
@@ -385,12 +399,14 @@ jobs.onFinished((j) => {
     analysisToasts.set(j.id, entry);
     updateAnalysisToast(entry);
   } else if (j.kind === 'ingest') {
-    toast(`${j.title}: новых ${r.added}, без изменений ${r.unchanged}, убрано ${r.removed}${r.failed_total ? `, не прочитано ${r.failed_total}` : ''}`, r.failed_total ? 'warn' : 'ok', 9000);
+    const open = r.shoot_id ? [{ label: 'Открыть съёмку', run: () => go(routes.shoot(r.shoot_id)) }] : [];
+    toast(`${j.title}: новых ${r.added}, без изменений ${r.unchanged}, убрано ${r.removed}${r.failed_total ? `, не прочитано ${r.failed_total}` : ''}${r.analyze_job_id ? '\nАнализ запущен — ход вверху справа' : ''}`, r.failed_total ? 'warn' : 'ok', 12000, { actions: open });
   } else if (j.kind === 'export') {
     const extra = [];
     if (r.conflicts?.length) extra.push(`не перезаписаны (там другие файлы): ${r.conflicts.length}`);
     if (r.missing?.length) extra.push(`исходных файлов нет: ${r.missing.length}`);
-    toast(`Экспорт в ${r.dest}: скопировано ${r.copied}, уже были ${r.same}${extra.length ? `\n${extra.join('\n')}` : ''}`, extra.length ? 'warn' : 'ok', 12000);
+    toast(`Экспорт в ${r.dest}: скопировано ${r.copied}, уже были ${r.same}${extra.length ? `\n${extra.join('\n')}` : ''}`, extra.length ? 'warn' : 'ok', 15000,
+      { actions: r.dest ? [{ label: 'Открыть папку', keep: true, run: () => revealFolder(r.dest) }] : [] });
   }
 });
 
@@ -430,6 +446,7 @@ export function showHelp() {
       <h4>Атлас</h4>
       <span><kbd>Home</kbd>, <kbd>+</kbd>, <kbd>−</kbd></span><span>показать всю карту, приблизить, отдалить</span>
       <span><kbd>Enter</kbd> на подписи группы</span><span>войти в группу; Backspace — на уровень выше</span>
+      <span><kbd>B</kbd> в группе</span><span>башня: кадры группы по спирали, колесо — вверх и вниз; кнопка «◈ башня» — в панели группы справа; <kbd>Esc</kbd> — назад</span>
       <span>Перетаскивание подписи</span><span>переместить кластер вместе с кадрами; сброс — в «Виде карты»</span>
       <span>Вид карты</span><span>обложки групп, превью при наведении и видимость связей</span>
       <h4>Режим разработчика</h4>

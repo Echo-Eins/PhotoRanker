@@ -79,7 +79,7 @@ export async function renderServer(view, scope = new ViewLifetime()) {
           <dt>Сервер</dt><dd>${escapeHtml(info.name)} · версия ${escapeHtml(st.version)} · работает ${duration(st.uptime_s)}</dd>
           <dt>Сеть</dt><dd>${info.network.enabled ? `включена, порт ${info.network.port}` : 'выключена (только этот компьютер)'}</dd>
           <dt>Задания</dt><dd>${st.jobs.running.length ? st.jobs.running.map((j) => escapeHtml(j.title)).join(', ') : 'ничего не идёт'}${st.jobs.queued ? ` · в очереди ${st.jobs.queued}` : ''}</dd>
-          <dt>Модели</dt><dd>${st.models.available ? 'установлены' : 'не установлены'}${st.models.warnings.length ? `<br><span class="warn">${st.models.warnings.map(escapeHtml).join('<br>')}</span>` : ''}</dd>
+          <dt>Модели</dt><dd>${st.models.available ? 'установлены' : 'не установлены'}${st.models.warnings.length ? `<br><span class="warn">${st.models.warnings.map(escapeHtml).join('<br>')}</span>` : ''}${st.models.notes?.length ? `<br><span class="muted">${st.models.notes.map(escapeHtml).join('<br>')}</span>` : ''}</dd>
           <dt>Восстановление деталей</dt><dd>${restoreText}</dd>
           <dt>Видеокарта</dt><dd>${gpu}</dd>
           <dt>Диск</dt><dd class="${low ? 'warn' : ''}">свободно ${bytes(free)} из ${bytes(st.disk.total_bytes)}${st.disk.path ? ` · ${escapeHtml(st.disk.path)}` : ''}</dd>

@@ -75,9 +75,14 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
     except ShootRootMismatchError as e:
         raise ValueError(str(e)) from e
     after_change(ctx.catalog)
+    analysis = None
+    if ctx.job.params.get("analyze"):
+        # «Импортировать и анализировать» одной кнопкой: анализ — следующим заданием
+        analysis = jobs.submit(ctx.catalog, JobKind.ANALYZE, shoot.id, {})
     return {
         "shoot_id": shoot.id,
         "shoot": shoot.name,
+        "analyze_job_id": None if analysis is None else analysis.id,
         "added": report.added,
         "reread": report.reread,
         "unchanged": report.unchanged,

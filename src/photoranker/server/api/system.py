@@ -58,6 +58,7 @@ def env(request: Request) -> dict[str, Any]:
             "focus": "focus" in roles,
         },
         "warnings": list(setup.warnings),
+        "notes": list(setup.notes),
         "workers": s.config.workers,
         "capabilities": {
             "path_import": principal(request).local,
@@ -131,7 +132,11 @@ def status(request: Request) -> dict[str, Any]:
                 :20
             ],
         },
-        "models": {"available": setup.runtime is not None, "warnings": list(setup.warnings)},
+        "models": {
+            "available": setup.runtime is not None,
+            "warnings": list(setup.warnings),
+            "notes": list(setup.notes),
+        },
         "gpu": _gpu(),
         "disk": {
             "path": str(data.root) if principal(request).local else None,

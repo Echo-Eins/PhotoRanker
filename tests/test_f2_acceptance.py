@@ -29,7 +29,7 @@ from photoranker.domain.geometry import Box
 from photoranker.domain.subjects import Subject, SubjectCategory, Subjects
 from photoranker.ingest import ingest_directory
 from photoranker.pipeline.defaults import default_pipeline
-from photoranker.pipeline.models import ModelRuntime
+from photoranker.pipeline.models import ModelRuntime, default_models_dir
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.roles import FACES, SUBJECTS, Role
 from photoranker.pipeline.setup import AnalysisSetup
@@ -205,7 +205,9 @@ def test_f2_acceptance(tmp_path: Path) -> None:
     gazetteer = geo.fetch(
         tmp_path / "geo", source=str(geonames_dump(tmp_path / "dump")), say=lambda _: None
     )
-    runtime = ModelRuntime(python=Path(sys.executable), models_dir=tmp_path / "models")
+    # настоящие модели: при свободной видеокарте планировщик отдаёт поиск лиц ей (YuNet в
+    # ONNX), и пустой каталог давал «нет модели» на каждом кадре
+    runtime = ModelRuntime(python=Path(sys.executable), models_dir=default_models_dir())
 
     def run(v2: bool, body: Callable[[Session], None]) -> None:
         box: dict[str, Services] = {}

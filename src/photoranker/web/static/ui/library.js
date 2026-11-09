@@ -3,6 +3,7 @@ import { ViewLifetime } from './lifetime.js';
 import { api } from './api.js';
 import { icon } from './icons.js';
 import { assessmentNote, formatDate, plural } from './core.js';
+import { attachFolderPicker, cleanPath, examplePath, isFullPath } from './folders.js';
 import { escapeHtml, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 
 export async function renderLibrary(view, scope = new ViewLifetime()) {
@@ -249,26 +250,40 @@ function shortPath(p) {
 }
 
 export function importDialog() {
-  openDialog(`
+  const form = openDialog(`
     <div class="dialog-eyebrow">НОВАЯ СЪЁМКА</div><h2>Импорт папки</h2>
     <p class="muted" style="margin:0">Папка на этом компьютере. Оригиналы только читаются;
       вложенные папки — тоже часть съёмки. Повторный импорт той же папки добавит новые файлы.</p>
-    <label class="field"><span>Папка (полный путь)</span>
-      <input name="folder" type="text" required placeholder="/home/…/Фото/2026-10-07 свадьба" autocomplete="off" spellcheck="false"></label>
+    <div class="field"><label for="import-folder">Папка с фотографиями</label>
+      <div class="path-row"><input id="import-folder" name="folder" type="text" required placeholder="${escapeHtml(examplePath('2026-10-07 свадьба'))}" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn" data-browse aria-expanded="false">${icon('folder')}<span>Обзор…</span></button></div></div>
+    <div class="folder-browser" hidden></div>
     <label class="field"><span>Название съёмки (по умолчанию — имя папки)</span>
       <input name="name" type="text" autocomplete="off"></label>
+    <label class="check"><input type="checkbox" name="analyze" checked> Сразу запустить анализ</label>
     <div class="buttons">
       <button class="btn" value="cancel" formnovalidate>Отмена</button>
       <button class="btn primary" value="ok">Импортировать</button>
     </div>`, async (data) => {
-    const folder = String(data.get('folder') ?? '').trim();
-    if (!folder.startsWith('/') && !folder.startsWith('~') && !/^[A-Za-z]:\\/.test(folder)) {
-      toast('Нужен полный путь к папке, например /home/user/Фото/съёмка', 'warn');
+    const folder = cleanPath(data.get('folder'));
+    if (!isFullPath(folder)) {
+      toast(`Нужен полный путь к папке, например ${examplePath('съёмка')} — или кнопка «Обзор…»`, 'warn');
       return false;
     }
-    const { job } = await api.addShoot(folder, String(data.get('name') ?? '').trim());
+    const analyze = data.get('analyze') === 'on';
+    const { job } = await api.addShoot(folder, String(data.get('name') ?? '').trim(), analyze);
+    prefs.set('importAnalyze', analyze);
     await jobs.track(job);
-    toast('Импорт запущен: следите за ходом вверху справа', 'info', 3000);
+    toast(analyze ? 'Импорт запущен, за ним — анализ: ход вверху справа' : 'Импорт запущен: следите за ходом вверху справа', 'info', 3000);
     return true;
+  });
+  form.elements.analyze.checked = prefs.get('importAnalyze') !== false;
+  // название по умолчанию — имя выбранной папки: видно до импорта
+  form.elements.folder.addEventListener('input', () => {
+    const base = cleanPath(form.elements.folder.value).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+    form.elements.name.placeholder = base || '';
+  });
+  attachFolderPicker(form.elements.folder, form.querySelector('[data-browse]'), form.querySelector('.folder-browser'), {
+    purpose: 'import', hint: 'вложенные папки тоже войдут в съёмку',
   });
 }

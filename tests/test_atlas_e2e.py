@@ -360,6 +360,13 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert r["towerClosed"] == {"tower": None, "override": None, "hidden": True, "mode": "focus"}, (
         r["towerClosed"]
     )
+    # башня не прячется в свёрнутом навигаторе: кнопка — в панели группы, она же закрывает
+    assert r["towerButton"] == {
+        "visible": True,
+        "opened": True,
+        "label": "✕ закрыть башню",
+        "shut": True,
+    }, r["towerButton"]
     # ползунок места тянется мышью: посередине — середина порядка, внизу — конец
     n = r["trackEnd"][1]
     assert abs(r["trackMid"] - (n - 1) / 2) <= 1, (r["trackMid"], n)

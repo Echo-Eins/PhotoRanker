@@ -596,3 +596,32 @@ body:not(.dev-mode) .dev-only { display: none !important; }
   .journal-actor { grid-column: 2; }
   .journal-text { grid-column: 2; }
 }
+
+/* ---- выбор папки: импорт и экспорт (folders.js) ---- */
+.dialog .field > label { font-size: 12px; color: var(--muted); }
+.dialog label.check { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+.path-row { display: flex; gap: 8px; align-items: stretch; }
+.path-row input { flex: 1; min-width: 0; }
+.path-row .btn { flex: none; gap: 6px; }
+.path-row .btn svg { width: 16px; height: 16px; }
+.folder-browser { border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); padding: 10px; display: grid; gap: 8px; }
+.folder-browser[aria-busy="true"] { opacity: .6; }
+.fb-head { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.fb-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text); }
+.fb-places { display: flex; flex-wrap: wrap; gap: 6px; }
+.fb-place { border: 1px solid var(--hairline); background: var(--surface-2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.fb-place:hover { background: var(--surface-3); }
+.fb-list { list-style: none; margin: 0; padding: 0; max-height: min(240px, 34vh); overflow: auto; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); }
+.fb-list button { display: flex; gap: 8px; align-items: center; width: 100%; border: 0; background: none; color: var(--text); padding: 7px 6px; border-radius: 8px; text-align: left; font-size: 13px; cursor: pointer; }
+.fb-list button:hover, .fb-list button:focus-visible { background: var(--surface-2); }
+.fb-list svg { width: 16px; height: 16px; flex: none; color: var(--accent); }
+.fb-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fb-empty { padding: 8px 6px; font-size: 13px; }
+.fb-foot { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: 12px; }
+.fb-problem { margin: 0; font-size: 12px; }
+@media (max-width: 560px) { .path-row .btn span { display: none; } .fb-foot { flex-wrap: wrap; } }
+
+/* ---- башня группы: кнопка в панели группы, разделы ниже кнопок карты ---- */
+.atlas-selection button.on { border-color: var(--accent); color: var(--accent); }
+.map-hint .hint-tower { font-weight: inherit; }
+.atlas-tower .tower-floors { top: 78px; }

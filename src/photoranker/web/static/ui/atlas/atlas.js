@@ -136,7 +136,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
           <span class="map-control-divider"></span><button class="icon-btn" type="button" data-map="fit" title="Показать все кадры" aria-label="Показать все кадры">${icon('focus')}</button>
           <button class="icon-btn" type="button" data-map="up" title="На уровень выше" aria-label="На уровень выше">${icon('left')}</button>
         </div>
-        <div class="map-hint">Колесо — масштаб <span>·</span> Shift + движение — выделение</div>
+        <div class="map-hint">Колесо — масштаб <span>·</span> Shift + движение — выделение<b class="hint-tower" hidden> <span>·</span> B — башня</b></div>
       </div>
       <aside class="atlas-right"><div class="atlas-selection"><p class="muted">Щелчок — выбрать кадр, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо.</p></div></aside>
       <footer class="atlas-bottom">
@@ -592,7 +592,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
         <p class="muted">${model.photoGroups[i].map((g) => escapeHtml(model.groups[g].name)).join(' · ')}</p>
         <div class="buttons">
           <button type="button" data-dec="best">P лучший</button><button type="button" data-dec="keep">оставить</button><button type="button" data-dec="reject">X брак</button>
-          <button type="button" data-open>открыть</button><button type="button" data-graph>G граф</button>
+          <button type="button" data-open>открыть</button><button type="button" data-graph>G граф</button>${towerButton()}
         </div>`;
     } else if (sel.length > 1) {
       box.innerHTML = `<p><b>Выбрано: ${sel.length}</b></p>
@@ -601,7 +601,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       const best = model.decisionNames.indexOf('best');
       const share = focus.members.filter((i) => model.decision[i] === best).length;
       box.innerHTML = `<p><b>${escapeHtml(focus.name)}</b></p><p class="muted">${KIND_NAMES[focus.kind] ?? focus.kind}: ${focus.size} кадров, лучших ${share}</p>
-        <div class="buttons"><button type="button" data-up>⌫ уровень вверх</button><button type="button" data-graph>G граф</button>${focus.kind === 'event' ? '<button type="button" data-act-tour>▶ экскурсия</button>' : ''}</div>`;
+        <div class="buttons">${towerButton()}<button type="button" data-up>⌫ уровень вверх</button><button type="button" data-graph>G граф</button>${focus.kind === 'event' ? '<button type="button" data-act-tour>▶ экскурсия</button>' : ''}</div>`;
     } else {
       const groupsShown = model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length;
       box.innerHTML = `<p class="muted">${model.n} кадров · групп ${groupsShown}. Колесо — масштаб к курсору, перетаскивание — сдвиг; щелчок — выбрать, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо; / — поиск.</p>`;
@@ -614,6 +614,15 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     box.querySelector('[data-clear]')?.addEventListener('click', () => model.select([]));
     box.querySelector('[data-up]')?.addEventListener('click', () => { model.up(); relayoutAndFrame(); });
     box.querySelector('[data-act-tour]')?.addEventListener('click', () => startTour());
+    box.querySelector('[data-open-tower]')?.addEventListener('click', () => towerAnywhere().catch(reportError));
+  }
+
+  /** Башня — у группы всегда на виду (левый навигатор бывает свёрнут). */
+  function towerButton() {
+    if (!model.focusGroup || noWebgl) return '';
+    return tower
+      ? '<button type="button" data-open-tower class="on" title="Вернуться к карте группы (B, Esc)">✕ закрыть башню</button>'
+      : '<button type="button" data-open-tower title="Кадры группы по спирали в этом порядке: колесо — вверх и вниз (B)">◈ башня</button>';
   }
 
   /** Снимок выбранного: раскодированный заранее — сразу; иначе сразу то, что уже есть на
@@ -683,6 +692,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     tower.open(L.sequence, L.sections, { title: model.focusGroup?.name ?? '', order: ORDERS[model.focusOrder], at: Math.max(0, start) });
     $('.atlas-tower-btn').classList.add('on');
     syncUrlSoon();
+    renderSelection();
     return true;
   }
 
@@ -701,6 +711,17 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     $('.atlas-tower-btn').classList.remove('on');
     labels?.schedule();
     syncUrlSoon();
+    renderSelection();
+  }
+
+  /** Башня из любого вида группы: она строится по раскладке графа — из 3D сначала в граф. */
+  async function towerAnywhere() {
+    if (!model.focusGroup || noWebgl) return false;
+    if (tower) { closeTower(); return true; }
+    if (renderer?.kind !== 'graph') await makeRenderer('graph');
+    const opened = openTower();
+    if (!opened) toast('Башня строится по кадрам группы — в группе пока нет кадров', 'info', 2500);
+    return opened;
   }
 
   /** Раскладка группы пересобрана (порядок, решения, новые кадры) — башня по ней, на прежнем
@@ -1016,10 +1037,11 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   offs.push(model.on('focus', () => {
     renderCrumbs(); renderSelection(); syncUrlSoon();
     $('.atlas-order').hidden = !model.focusGroup;
-    $('.atlas-tower-btn').hidden = !model.focusGroup;
+    $('.atlas-tower-btn').hidden = !model.focusGroup || noWebgl;
+    $('.map-hint .hint-tower').hidden = !model.focusGroup || noWebgl;
     if (!model.focusGroup) closeTower();
   }));
-  $('.atlas-tower-btn').addEventListener('click', () => (tower ? closeTower() : openTower()));
+  $('.atlas-tower-btn').addEventListener('click', () => towerAnywhere().catch(reportError));
   offs.push(bindSelection(stage, $('.atlas-overlay'), model, () => (tower ? null : renderer)));
   $('[data-color]').addEventListener('change', (e) => { model.setColorBy(e.target.value); syncUrlSoon(); });
   $('[data-size]').addEventListener('change', (e) => { model.setSizeBy(e.target.value); syncUrlSoon(); });
@@ -1248,7 +1270,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
         if (k === 'KeyG') { e.preventDefault(); toggleGraph(); return; }
         if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyV', 'KeyT', 'KeyM'].includes(k) || k.startsWith('Digit')) return; // полёт, раскладки, режимы — не в башне
       }
-      if (k === 'KeyB' && model.focusGroup && renderer?.kind === 'graph') { e.preventDefault(); openTower(); return; }
+      if (k === 'KeyB' && model.focusGroup && !noWebgl) { e.preventDefault(); towerAnywhere().catch(reportError); return; }
       if ((k === 'ArrowRight' || k === 'ArrowLeft') && model.focusGroup && renderer?.kind === 'graph') {
         if (stepSelection(k === 'ArrowRight' ? 1 : -1)) e.preventDefault();
         return;

@@ -144,7 +144,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             device=args.device,
             no_models=args.no_models,
         )
-        for warning in setup.warnings:
+        for warning in (*setup.warnings, *setup.notes):
             print(warning, file=sys.stderr)
         pipeline, runtime, roles = setup.pipeline, setup.runtime, args.role or None
         runner = Runner(catalog, pipeline, workers=args.workers, models=runtime, auto=True)

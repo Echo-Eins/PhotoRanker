@@ -45,7 +45,10 @@ const enc = encodeURIComponent;
 export const api = {
   env: () => request('GET', '/api/v1/env'),
   shoots: () => request('GET', '/api/v1/shoots'),
-  addShoot: (path, name) => request('POST', '/api/v1/shoots', { path, name: name || null }),
+  addShoot: (path, name, analyze = false) => request('POST', '/api/v1/shoots', { path, name: name || null, analyze }),
+  /** Папки компьютера сервера (только с него самого): выбор папки импорта и экспорта. */
+  folders: (path = '') => request('GET', `/api/v1/folders?path=${enc(path)}`),
+  revealFolder: (path) => request('POST', '/api/v1/folders/reveal', { path }),
   photos: (shoot, warm = false) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos?warm=${warm}`),
   photo: (shoot, photoId) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos/${enc(photoId)}`),
   /** items: [{photo_id, choice?, rating?, color?}] — чего нет, то не меняется. */

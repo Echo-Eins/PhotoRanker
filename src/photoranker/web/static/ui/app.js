@@ -3,6 +3,7 @@ import { renderAtlas } from './atlas/atlas.js';
 import { inApp, installDesktop, renderImport, renderLayout } from './desktop.js';
 import { ViewLifetime } from './lifetime.js';
 import { installWorkbench, rememberView, setScreen } from './workbench.js';
+import { translateStatic } from './i18n.js';
 import { renderLibrary } from './library.js';
 import { renderServer } from './server.js';
 import { atlasReturn, escapeHtml, events, jobs, reportError, showHelp } from './shell.js';
@@ -121,6 +122,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 $('#help-button').addEventListener('click', showHelp);
+translateStatic();
 installDesktop();
 installWorkbench();
 jobs.start();

@@ -33,6 +33,8 @@ button:active:not(:disabled), a.btn:active { filter: brightness(.9); }
 .rail-bottom { margin-top: auto; }
 .rail-link { height: 46px; flex: none; display: flex; align-items: center; gap: 16px; border: 1px solid transparent; border-radius: 11px; background: none; padding: 0 14px; color: var(--muted); text-decoration: none; cursor: pointer; white-space: nowrap; text-align: left; }
 .rail-link .ui-icon { width: 21px; height: 21px; }
+.rail-lang-icon { position: relative; display: inline-flex; flex: none; }
+.rail-lang { position: absolute; right: -9px; bottom: -6px; padding: 0 3px; border-radius: 4px; background: var(--surface-3, #303136); color: var(--text); font-size: 8px; line-height: 12px; letter-spacing: .4px; }
 .rail-link:hover { background: #ffffff07; color: var(--text); }
 .rail-link[aria-current] { background: #9bbfff14; color: var(--accent); border-color: #9bbfff22; box-shadow: inset 2px 0 0 var(--accent); }
 .rail-label, .rail-wordmark { visibility: hidden; }

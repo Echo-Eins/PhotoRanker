@@ -14,18 +14,19 @@
   <script type="module" src="/static/ui/app.js"></script>
 </head>
 <body>
-  <a class="skip-link" href="#view">К фотографиям</a>
+  <a class="skip-link" href="#view" data-t>К фотографиям</a>
   <aside class="rail" aria-label="Основная навигация">
-    <a class="rail-brand" href="#/" aria-label="PhotoRanker — библиотека"><span class="brand-mark"><i></i><i></i><i></i></span><span class="rail-wordmark">PhotoRanker<span>ОТБОР ФОТОГРАФИЙ</span></span></a>
-    <button id="rail-toggle" type="button" class="rail-link" aria-label="Развернуть навигацию" aria-expanded="false" title="Развернуть навигацию"><span data-icon="menu"></span><span class="rail-label">Навигация</span></button>
+    <a class="rail-brand" href="#/" aria-label="PhotoRanker — библиотека"><span class="brand-mark"><i></i><i></i><i></i></span><span class="rail-wordmark">PhotoRanker<span data-t>ОТБОР ФОТОГРАФИЙ</span></span></a>
+    <button id="rail-toggle" type="button" class="rail-link" aria-label="Развернуть навигацию" aria-expanded="false" title="Развернуть навигацию"><span data-icon="menu"></span><span class="rail-label" data-t>Навигация</span></button>
     <nav class="rail-main">
-      <a class="rail-link" href="#/" data-screen="library" title="Библиотека" aria-label="Библиотека"><span data-icon="grid"></span><span class="rail-label">Библиотека</span></a>
-      <a id="atlas-link" class="rail-link" href="#/atlas" data-screen="atlas" title="Атлас — связи между фотографиями" aria-label="Атлас"><span data-icon="atlas"></span><span class="rail-label">Атлас</span></a>
+      <a class="rail-link" href="#/" data-screen="library" title="Библиотека" aria-label="Библиотека"><span data-icon="grid"></span><span class="rail-label" data-t>Библиотека</span></a>
+      <a id="atlas-link" class="rail-link" href="#/atlas" data-screen="atlas" title="Атлас — связи между фотографиями" aria-label="Атлас"><span data-icon="atlas"></span><span class="rail-label" data-t>Атлас</span></a>
     </nav>
     <nav class="rail-bottom">
-      <a id="server-link" class="rail-link" href="#/server" data-screen="server" title="Сервер и устройства" aria-label="Сервер"><span data-icon="server"></span><span class="rail-label">Сервер</span></a>
-      <button id="appearance-button" class="rail-link" type="button" title="Настроить рабочее пространство" aria-label="Настроить рабочее пространство"><span data-icon="sliders"></span><span class="rail-label">Оформление</span></button>
-      <button type="button" id="help-button" class="rail-link" title="Клавиши (?)" aria-label="Клавиши"><span data-icon="help"></span><span class="rail-label">Клавиши</span></button>
+      <a id="server-link" class="rail-link" href="#/server" data-screen="server" title="Сервер и устройства" aria-label="Сервер"><span data-icon="server"></span><span class="rail-label" data-t>Сервер</span></a>
+      <button id="appearance-button" class="rail-link" type="button" title="Настроить рабочее пространство" aria-label="Настроить рабочее пространство"><span data-icon="sliders"></span><span class="rail-label" data-t>Оформление</span></button>
+      <button type="button" id="lang-button" class="rail-link" aria-label="Язык интерфейса · Interface language"><span class="rail-lang-icon"><span data-icon="globe"></span><b class="rail-lang" aria-hidden="true"></b></span><span class="rail-label">Язык · Language</span></button>
+      <button type="button" id="help-button" class="rail-link" title="Клавиши (?)" aria-label="Клавиши"><span data-icon="help"></span><span class="rail-label" data-t>Клавиши</span></button>
     </nav>
   </aside>
   <header class="appbar">
@@ -38,6 +39,6 @@
   <main id="view" class="view" tabindex="-1"></main>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <dialog id="dialog" class="dialog"></dialog>
-  <noscript>Для интерфейса нужен JavaScript.</noscript>
+  <noscript>Для интерфейса нужен JavaScript · JavaScript is required.</noscript>
 </body>
 </html>

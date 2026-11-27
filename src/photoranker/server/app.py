@@ -22,6 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.requests import ClientDisconnect
 
+from photoranker.i18n import LanguageMiddleware
 from photoranker.pipeline.runner import code_version
 from photoranker.server import auth
 from photoranker.server.auth import Device
@@ -222,6 +223,8 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
     ):  # fmt: skip
         app.include_router(module.router)
     app.include_router(devices.page)
+    # язык запроса — снаружи всего: и отказы guard выходят на языке страницы
+    app.add_middleware(LanguageMiddleware)
     return app
 
 

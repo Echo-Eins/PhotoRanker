@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { LANGS, lang, setLang } from './i18n.js';
 import { openDialog, prefs } from './shell.js';
 
 export const motionReduced = () => prefs.get('motion') === 'reduce'
@@ -36,10 +37,21 @@ export function rememberView(shoot, path = null) {
   prefs.set('recentViews', recent.slice(0, 20));
 }
 
+/** Кнопка языка в левой панели: два языка — щелчок переключает. Подсказка — на обоих
+ * языках: найти её должен и тот, кто не читает нынешний. */
+function installLanguage() {
+  const b = document.querySelector('#lang-button');
+  const other = lang === 'ru' ? 'en' : 'ru';
+  b.querySelector('.rail-lang').textContent = lang.toUpperCase();
+  b.title = lang === 'ru' ? 'Язык: русский · Switch to English' : 'Language: English · Переключить на русский';
+  b.onclick = () => setLang(other);
+}
+
 export function installWorkbench() {
   document.querySelector('.skip-link').onclick = (e) => { e.preventDefault(); document.querySelector('#view').focus(); };
   document.querySelectorAll('[data-icon]').forEach((el) => { el.innerHTML = icon(el.dataset.icon); });
   applyPreferences();
+  installLanguage();
   matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => {
     applyPreferences(); window.dispatchEvent(new CustomEvent('appearancechange'));
   });
@@ -54,14 +66,18 @@ export function installWorkbench() {
     const form = openDialog(`<div class="dialog-eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h2>Настроить под себя</h2>
       <p class="muted">Параметры сохраняются на этом устройстве.</p>
       <label class="field"><span>Плотность интерфейса</span><select name="density"><option value="comfortable">Комфортная</option><option value="compact">Компактная</option></select></label>
+      <label class="field"><span>Язык · Language</span><select name="lang">${LANGS.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
       <label class="field"><span>Движение</span><select name="motion"><option value="system">Как в системе</option><option value="full">Плавные переходы</option><option value="reduce">Минимум анимации</option></select></label>
       <label class="radio"><input type="checkbox" name="advance">После решения переходить к следующему кадру</label>
       <div class="buttons"><button class="btn" value="cancel">Отмена</button><button class="btn primary" value="save">Сохранить</button></div>`, (data) => {
       prefs.set('density', data.get('density')); prefs.set('motion', data.get('motion'));
       prefs.set('advance', Boolean(data.get('advance'))); applyPreferences();
-      window.dispatchEvent(new CustomEvent('appearancechange')); return true;
+      window.dispatchEvent(new CustomEvent('appearancechange'));
+      setLang(String(data.get('lang'))); // другой язык — перезагрузка страницы
+      return true;
     });
     form.elements.density.value = prefs.get('density') ?? 'comfortable';
+    form.elements.lang.value = lang;
     form.elements.motion.value = prefs.get('motion') ?? 'system';
     form.elements.advance.checked = prefs.get('advance');
   };

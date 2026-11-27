@@ -1,4 +1,5 @@
 // Чистая логика интерфейса отбора — без DOM, проверяется `node --test tests/web/ui-core.test.mjs`.
+import { pluralWord } from './i18n.js';
 
 /** Кадры подряд с паузой не больше gap секунд — одна серия. Без времени — отдельная группа
  *  в конце. gap ≤ 0 — всё одной группой. Кадры — в порядке времени (как отдаёт сервер). */
@@ -716,9 +717,7 @@ export function formatDate(iso) {
   return `${d}.${m}.${y}`;
 }
 
+/** «5 кадров» — по-русски три формы; на другом языке — формы из словаря (i18n.js). */
 export function plural(n, one, few, many) {
-  const n10 = n % 10;
-  const n100 = n % 100;
-  const word = n10 === 1 && n100 !== 11 ? one : n10 >= 2 && n10 <= 4 && (n100 < 12 || n100 > 14) ? few : many;
-  return `${n} ${word}`;
+  return `${n} ${pluralWord(n, one, few, many)}`;
 }

@@ -1,5 +1,9 @@
 """Исполнители заданий сервера (docs/SERVER.md, раздел 5).
 
+Ход задания (`ctx.say`), предупреждения и ошибки пишутся по-русски: у потока заданий нет
+языка запроса, и `tr()` здесь отдаёт русский ключ. Переводит выдача — `i18n.stored()` по
+словарю и шаблонам en.STORED (docs/I18N.md).
+
 Анализ съёмки, у которой открыт пакет загрузки, не заканчивается на последнем готовом
 кадре: он ждёт новых и считает их порциями — по PORTION кадров или раз в PORTION_WAIT_S, —
 не закрывая процесс моделей. Серии и оценка пересчитываются после каждой порции: первые
@@ -15,6 +19,7 @@ from typing import Any
 from photoranker.atlas import data as atlas_data
 from photoranker.atlas.service import AtlasService, photo_source
 from photoranker.domain.photo import ShootId, ShootKind
+from photoranker.i18n import tr
 from photoranker.ingest import ShootRootMismatchError, ingest_directory
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
 from photoranker.pipeline.pipeline import Pipeline
@@ -65,13 +70,13 @@ def photo_count(catalog: Catalog, shoot: ShootId) -> int:
 def ingest(ctx: JobContext) -> Mapping[str, Any]:
     folder = Path(str(ctx.job.params["path"])).expanduser()
     name = ctx.job.params.get("name") or None
-    ctx.say("чтение файлов")
+    ctx.say(tr("чтение файлов"))
     try:
         shoot, report = ingest_directory(
             ctx.catalog, folder, name, progress=ctx.progress, check=ctx.check
         )
     except NotADirectoryError as e:
-        raise ValueError(f"нет такой папки: {e.args[0]}") from e
+        raise ValueError(tr("нет такой папки: {path}", path=e.args[0])) from e
     except ShootRootMismatchError as e:
         raise ValueError(str(e)) from e
     after_change(ctx.catalog)
@@ -92,7 +97,7 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
     }
 
 
-# стадии анализа по-человечески — для хода на карточке съёмки
+# стадии анализа по-человечески — для хода на карточке съёмки (ключи словаря en.MESSAGES)
 STAGE_TEXT = {
     "embedding": "сходство кадров",
     "semantic": "смысл кадров",
@@ -128,10 +133,10 @@ def analyze(
         shoot_id = ShootId(str(ctx.job.shoot_id))
         shoot = catalog.shoot_by_id(shoot_id)
         if shoot is None:
-            raise ValueError("съёмка удалена")
+            raise ValueError(tr("съёмка удалена"))
         imported = None
         if shoot.kind is ShootKind.PATH:
-            ctx.say("проверка файлов")
+            ctx.say(tr("проверка файлов"))
             _, imported = ingest_directory(
                 catalog, shoot.root, shoot.name, progress=ctx.progress, check=ctx.check
             )
@@ -153,8 +158,8 @@ def analyze(
             while True:
                 shoot = catalog.shoot_by_id(shoot_id)
                 if shoot is None:
-                    raise ValueError("съёмка удалена")
-                ctx.say("анализ")
+                    raise ValueError(tr("съёмка удалена"))
+                ctx.say(tr("анализ"))
                 seen = photo_count(catalog, shoot_id)
                 try:
                     report = r.run(
@@ -164,11 +169,16 @@ def analyze(
                         progress=ctx.progress,
                         cancel=ctx.cancel_event,
                         on_wave=lambda k, n, roles: ctx.say(
-                            f"этап {k} из {n}: {', '.join(STAGE_TEXT.get(r, r) for r in roles)}"
+                            tr(
+                                "этап {k} из {n}: {stages}",
+                                k=k,
+                                n=n,
+                                stages=", ".join(tr(STAGE_TEXT.get(r, r)) for r in roles),
+                            )
                         ),
                     )
                 except (ModelsUnavailableError, WorkerDiedError) as e:
-                    raise RuntimeError(f"модели: {e}") from e
+                    raise RuntimeError(tr("модели: {error}", error=e)) from e
                 except WorkersBrokenError as e:
                     raise RuntimeError(str(e)) from e
                 force = False
@@ -187,11 +197,16 @@ def analyze(
         followup = after_change(catalog)
         warnings = list(s.warnings)
         if imported is not None and imported.failed:
-            warnings.append(f"не прочитано файлов при проверке папки: {len(imported.failed)}")
+            warnings.append(
+                tr("не прочитано файлов при проверке папки: {n}", n=len(imported.failed))
+            )
         if totals.deferred:
             warnings.append(
-                f"не хватило видеопамяти: {totals.deferred} результатов отложено — "
-                "«Продолжить анализ» досчитает их, когда видеокарта освободится"
+                tr(
+                    "не хватило видеопамяти: {n} результатов отложено — «Продолжить анализ»"
+                    " досчитает их, когда видеокарта освободится",
+                    n=totals.deferred,
+                )
             )
         return {
             "seconds": round(time.monotonic() - started, 2),
@@ -219,11 +234,11 @@ def assess(library: Library) -> Handler:
         shoot_id = ShootId(str(ctx.job.shoot_id))
         shoot = ctx.catalog.shoot_by_id(shoot_id)
         if shoot is None:
-            raise ValueError("съёмка удалена")
+            raise ValueError(tr("съёмка удалена"))
         state = library.assessment(shoot_id)
         if state != "stale":
             return {"skipped": state}
-        ctx.say("пересчёт оценки")
+        ctx.say(tr("пересчёт оценки"))
         with Runner(ctx.catalog, library.display, workers=0) as r:
             report = r.run(shoot, ["ranking"], cancel=ctx.cancel_event)
         refresh_shoot(ctx.catalog, shoot_id, library.display)
@@ -244,12 +259,12 @@ def refine(library: Library, endpoint: VlmEndpoint | None) -> Handler:
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
         if endpoint is None:
-            raise RuntimeError("модель VLM не задана: photoranker serve --vlm-model ИМЯ")
+            raise RuntimeError(tr("модель VLM не задана: photoranker serve --vlm-model ИМЯ"))
         started = time.monotonic()
         shoot = ShootId(str(ctx.job.shoot_id))
         if ctx.catalog.shoot_by_id(shoot) is None:
-            raise ValueError("съёмка удалена")
-        ctx.say("спорные серии — модели")
+            raise ValueError(tr("съёмка удалена"))
+        ctx.say(tr("спорные серии — модели"))
         try:
             report = refine_shoot(
                 ctx.catalog,
@@ -331,7 +346,7 @@ def _wait_for_more(ctx: JobContext, catalog: Catalog, shoot: ShootId, seen: int)
         elif not still_open or yielding:
             return False
         else:
-            ctx.say("ждёт новых кадров")
+            ctx.say(tr("ждёт новых кадров"))
         time.sleep(IDLE_POLL_S)
 
 
@@ -342,7 +357,7 @@ def export(library: Library) -> Handler:
         which: Which = p.get("which", "picks")
         items = library.selection(shoot.id, which, int(p.get("min_rating", 1)))
         files = library.export_files(shoot, items, device_id=ctx.job.device_id)
-        ctx.say(f"копирование {len(files)} файлов")
+        ctx.say(tr("копирование {n} файлов", n=len(files)))
         dest = Path(str(p["dest"]))
         report = copy_selection(
             files, shoot.root, dest, progress=ctx.progress, cancelled=ctx.cancelled
@@ -354,7 +369,7 @@ def export(library: Library) -> Handler:
 
 def gc(objects: ObjectStore) -> Handler:
     def run(ctx: JobContext) -> Mapping[str, Any]:
-        ctx.say("очистка хранилища")
+        ctx.say(tr("очистка хранилища"))
         return objects.collect_garbage(ctx.catalog, cancelled=ctx.cancelled)
 
     return run
@@ -370,10 +385,10 @@ def regroup(
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
         if ctx.job.shoot_id is not None:
-            ctx.say("группы съёмки")
+            ctx.say(tr("группы съёмки"))
             changed = refresh_shoot(ctx.catalog, ShootId(ctx.job.shoot_id), display)
             return {"changed": changed}
-        ctx.say("группы библиотеки")
+        ctx.say(tr("группы библиотеки"))
         out = refresh_library(
             ctx.catalog,
             display,
@@ -394,7 +409,7 @@ def atlas_job(library: Library, atlas: AtlasService, workers: int | None) -> Han
     страницы. Остальные раскладки считаются по запросу."""
 
     def run(ctx: JobContext) -> Mapping[str, Any]:
-        ctx.say("данные Атласа")
+        ctx.say(tr("данные Атласа"))
         a = atlas_data.build(ctx.catalog, library.display, "library", atlas.columns)
         vec = atlas.vectors(ctx.catalog, library.display, a)
         changed = atlas.update_similarity(vec, ctx.say)

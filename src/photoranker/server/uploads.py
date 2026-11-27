@@ -34,6 +34,7 @@ from photoranker.domain.photo import (
     ShootKind,
     TimeSource,
 )
+from photoranker.i18n import tr
 from photoranker.imaging import MAX_PIXELS
 from photoranker.imaging.exif import HEADER_VERSION, ImageHeader
 from photoranker.imaging.inspect import TooManyPixels, inspect
@@ -76,7 +77,7 @@ class Incomplete(UploadError):
     status = 409
 
     def __init__(self, missing: Sequence[dict[str, Any]]) -> None:
-        super().__init__(f"не загружено объектов: {len(missing)}")
+        super().__init__(tr("не загружено объектов: {n}", n=len(missing)))
         self.missing = list(missing)
 
 
@@ -156,29 +157,38 @@ class Uploads:
     ) -> dict[str, Any]:
         catalog = self.db.catalog()
         if not files:
-            raise UploadError("пакет без файлов")
+            raise UploadError(tr("пакет без файлов"))
         if len(files) > self.max_batch_files:
-            raise UploadError(f"в пакете больше {self.max_batch_files} файлов")
+            raise UploadError(tr("в пакете больше {n} файлов", n=self.max_batch_files))
         paths = [f.client_path for f in files]
         if len(set(paths)) != len(paths):
-            raise UploadError("один путь у клиента объявлен дважды")
+            raise UploadError(tr("один путь у клиента объявлен дважды"))
         shoot = self._shoot(catalog, shoot_id, shoot_name, device_id)
         in_shoot = {loc.photo for loc in catalog.locations(shoot.id)}
         frames = {f.photo_id for f in files if f.role is Role.PRIMARY} | in_shoot
         for f in files:
             if f.role is not Role.PRIMARY and f.photo_id not in frames:
                 raise UploadError(
-                    f"{f.client_path}: {f.role.value} относится к кадру, которого нет ни в "
-                    "пакете, ни в съёмке"
+                    tr(
+                        "{path}: {role} относится к кадру, которого нет ни в пакете, ни в съёмке",
+                        path=f.client_path,
+                        role=f.role.value,
+                    )
                 )
         sizes: dict[str, int] = {}
         for f in files:
             if f.object_id is not None and f.object_size is not None:
                 if sizes.setdefault(f.object_id, f.object_size) != f.object_size:
-                    raise UploadError(f"объект {f.object_id} объявлен с разными размерами")
+                    raise UploadError(
+                        tr("объект {id} объявлен с разными размерами", id=f.object_id)
+                    )
                 if f.object_size > self.store.max_object_bytes:
                     raise UploadError(
-                        f"{f.client_path}: больше предела {self.store.max_object_bytes} байт"
+                        tr(
+                            "{path}: больше предела {n} байт",
+                            path=f.client_path,
+                            n=self.store.max_object_bytes,
+                        )
                     )
         statuses = self.store.statuses(catalog, list(sizes))
         needed = sum(
@@ -248,16 +258,16 @@ class Uploads:
         self, catalog: Catalog, shoot_id: str | None, name: str | None, device_id: str | None
     ) -> Shoot:
         if (shoot_id is None) == (name is None):
-            raise UploadError("нужен ровно один из shoot.id и shoot.name")
+            raise UploadError(tr("нужен ровно один из shoot.id и shoot.name"))
         if shoot_id is not None:
             shoot = catalog.shoot_by_id(ShootId(shoot_id))
             if shoot is None:
-                raise UnknownBatch(f"нет съёмки {shoot_id}")
+                raise UnknownBatch(tr("нет съёмки {id}", id=shoot_id))
         else:
             assert name is not None
             name = name.strip()
             if not name or len(name) > 200:
-                raise UploadError("имя съёмки — от 1 до 200 знаков")
+                raise UploadError(tr("имя съёмки — от 1 до 200 знаков"))
             shoot = catalog.shoot_by_name(name)
             if shoot is None:
                 try:
@@ -269,7 +279,10 @@ class Uploads:
                     assert shoot is not None
         if shoot.kind is not ShootKind.UPLOAD:
             raise Conflict(
-                f"съёмка «{shoot.name}» — папка на диске сервера; загрузка в неё невозможна"
+                tr(
+                    "съёмка «{name}» — папка на диске сервера; загрузка в неё невозможна",
+                    name=shoot.name,
+                )
             )
         return shoot
 
@@ -372,9 +385,9 @@ class Uploads:
     def _owned(self, catalog: Catalog, batch_id: str, device_id: str | None, local: bool) -> Any:
         row = catalog.fetch_one("SELECT * FROM batches WHERE id = ?", (batch_id,))
         if row is None:
-            raise UnknownBatch(f"нет пакета {batch_id}")
+            raise UnknownBatch(tr("нет пакета {id}", id=batch_id))
         if not local and row["device_id"] != device_id:
-            raise NotYours("пакет другого устройства")
+            raise NotYours(tr("пакет другого устройства"))
         return row
 
     def commit(self, batch_id: str, *, device_id: str | None, local: bool) -> dict[str, Any]:
@@ -385,7 +398,7 @@ class Uploads:
         if batch["state"] == "committed":
             return self.batch(batch_id)
         if batch["state"] != "open":
-            raise Conflict("пакет отменён")
+            raise Conflict(tr("пакет отменён"))
         sizes = self._objects(catalog, batch_id)
         statuses = self.store.statuses(catalog, list(sizes))
         missing = [
@@ -413,7 +426,7 @@ class Uploads:
         catalog = self.db.catalog()
         batch = self._owned(catalog, batch_id, device_id, local)
         if batch["state"] == "committed":
-            raise Conflict("пакет уже закрыт")
+            raise Conflict(tr("пакет уже закрыт"))
         with catalog.transaction() as conn:
             conn.execute(
                 "UPDATE batches SET state = 'aborted', updated_at = ? WHERE id = ?",
@@ -440,7 +453,7 @@ class Uploads:
         catalog = self.db.catalog()
         row = catalog.fetch_one("SELECT * FROM batches WHERE id = ?", (batch_id,))
         if row is None:
-            raise UnknownBatch(f"нет пакета {batch_id}")
+            raise UnknownBatch(tr("нет пакета {id}", id=batch_id))
         sizes = self._objects(catalog, batch_id)
         statuses = self.store.statuses(catalog, list(sizes))
         placed = {

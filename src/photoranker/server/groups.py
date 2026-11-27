@@ -22,6 +22,7 @@ from typing import Any
 from photoranker.domain.edits import EditOp
 from photoranker.domain.photo import PhotoId, PhotoRecord, ShootId
 from photoranker.domain.series import SeriesSet
+from photoranker.i18n import plural, stored, tr, using
 from photoranker.storage.catalog import Catalog, StoredArtifact, capture_sort_key
 
 JACCARD_MIN = 0.5
@@ -73,6 +74,12 @@ class Group:
         return "library" if self.shoot_id is None else f"shoot:{self.shoot_id}"
 
 
+def shown_name(name: str, source: str | None) -> str:
+    """Имя группы для показа: автоматическое хранится по-русски («Тема 3», «14:03 · 6 кадров»)
+    и переводится на язык запроса (docs/I18N.md); имя от пользователя — как есть."""
+    return stored(name) if source == "auto" else name
+
+
 def new_id(kind: GroupKind) -> str:
     return f"{PREFIX[kind]}_{secrets.token_hex(8)}"
 
@@ -107,19 +114,18 @@ def match(old: Mapping[str, frozenset[str]], new: Sequence[frozenset[str]]) -> d
 
 
 def _plural(n: int) -> str:
-    if n % 10 == 1 and n % 100 != 11:
-        return f"{n} кадр"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return f"{n} кадра"
-    return f"{n} кадров"
+    """«6 кадров» — всегда по-русски: имя хранится и переводится при выдаче (shown_name)."""
+    with using("ru"):
+        return plural(n, "кадр", "кадра", "кадров")
 
 
 def series_name(members: Sequence[PhotoRecord], *, many_days: bool, number: int) -> str:
     """«14:03 · 6 кадров»; съёмка на несколько дней — «07.10 14:03 · 6 кадров»; без
-    времени — «Серия 12 · 6 кадров». Событие и сцена в имени — с группами Ф2."""
+    времени — «Серия 12 · 6 кадров». Событие и сцена в имени — с группами Ф2. Хранится
+    по-русски (en.PATTERNS переводит при выдаче)."""
     times = [r.capture.captured_at for r in members if r.capture.captured_at is not None]
     if not times:
-        return f"Серия {number} · {_plural(len(members))}"
+        return f"Серия {number} · {_plural(len(members))}"  # i18n: нет — переводит stored()
     first = min(times, key=lambda t: t.replace(tzinfo=None))
     clock = first.strftime("%d.%m %H:%M" if many_days else "%H:%M")
     return f"{clock} · {_plural(len(members))}"
@@ -418,10 +424,10 @@ def rename(catalog: Catalog, group_id: str, name: str) -> Group:
     (оно появится при следующем пересчёте)."""
     row = catalog.fetch_one("SELECT * FROM groups WHERE id = ? AND deleted_at IS NULL", (group_id,))
     if row is None:
-        raise KeyError(f"нет группы {group_id}")
+        raise KeyError(tr("нет группы {id}", id=group_id))
     name = name.strip()
     if not name and row["kind"] in (GroupKind.MANUAL.value, GroupKind.ALBUM.value):
-        raise EditError("у коллекции и альбома автоматического имени нет — нужно имя")
+        raise EditError(tr("у коллекции и альбома автоматического имени нет — нужно имя"))
     with catalog.transaction() as conn:
         if name:
             conn.execute(
@@ -466,14 +472,14 @@ def _anchor(g: Group, exclude: set[str]) -> str:
     for u in g.units:
         if u not in exclude:
             return u
-    raise EditError("в группе не остаётся ни одного кадра, к которому привязать правку")
+    raise EditError(tr("в группе не остаётся ни одного кадра, к которому привязать правку"))
 
 
 def _check(g: Group, units: Sequence[str]) -> None:
     if g.kind not in EDITABLE:
-        raise EditError(f"группы вида {g.kind.value} не правятся (это вид на данные)")
+        raise EditError(tr("группы вида {kind} не правятся (это вид на данные)", kind=g.kind.value))
     if not units:
-        raise EditError("не выбрано ни одного кадра")
+        raise EditError(tr("не выбрано ни одного кадра"))
 
 
 def move_into(
@@ -497,7 +503,7 @@ def remove_from(
     anchor = _anchor(g, set(units))
     missing = [u for u in units if u not in g.units]
     if missing:
-        raise EditError(f"не в этой группе: {', '.join(missing[:3])}")
+        raise EditError(tr("не в этой группе: {units}", units=", ".join(missing[:3])))
     return [
         catalog.add_edit(g.scope, g.kind.value, EditOp.APART, u, anchor, device_id=device_id)
         for u in units
@@ -508,9 +514,9 @@ def merge_into(
     catalog: Catalog, g: Group, target: Group, *, device_id: str | None = None
 ) -> list[int]:
     if g.kind is not target.kind or g.shoot_id != target.shoot_id:
-        raise EditError("объединяются группы одного вида и одной съёмки (или обе — библиотеки)")
+        raise EditError(tr("объединяются группы одного вида и одной съёмки (или обе — библиотеки)"))
     if g.id == target.id:
-        raise EditError("группа объединяется сама с собой")
+        raise EditError(tr("группа объединяется сама с собой"))
     _check(g, g.units)
     edit = catalog.add_edit(
         g.scope, g.kind.value, EditOp.MERGE, g.units[0], target.units[0], device_id=device_id
@@ -525,9 +531,9 @@ def split(
     _check(g, units)
     chosen = [u for u in g.units if u in set(units)]
     if len(chosen) != len(set(units)):
-        raise EditError("выделены кадры не из этой группы")
+        raise EditError(tr("выделены кадры не из этой группы"))
     if len(chosen) == len(g.units):
-        raise EditError("выделено всё: разделять нечего")
+        raise EditError(tr("выделено всё: разделять нечего"))
     head = chosen[0]
     ids = [
         catalog.add_edit(
@@ -549,7 +555,7 @@ def create_manual(
 ) -> Group:
     name = name.strip()
     if not name:
-        raise EditError("у коллекции нужно имя")
+        raise EditError(tr("у коллекции нужно имя"))
     gid = new_id(GroupKind.MANUAL)
     with catalog.transaction() as conn:
         conn.execute(
@@ -569,13 +575,13 @@ def set_manual(
     """Состав ручной коллекции: добавить в конец, убрать."""
     g = group(catalog, group_id)
     if g is None:
-        raise KeyError(f"нет группы {group_id}")
+        raise KeyError(tr("нет группы {id}", id=group_id))
     if g.kind is not GroupKind.MANUAL:
-        raise EditError("состав напрямую меняется только у ручной коллекции")
+        raise EditError(tr("состав напрямую меняется только у ручной коллекции"))
     known = {r[0] for r in _in(catalog, "SELECT id FROM photos WHERE id IN ({})", list(add))}
     unknown = [p for p in add if p not in known]
     if unknown:
-        raise EditError(f"нет кадров: {', '.join(unknown[:3])}")
+        raise EditError(tr("нет кадров: {ids}", ids=", ".join(unknown[:3])))
     members = [p for p in g.members if p not in set(remove)]
     members += [PhotoId(p) for p in dict.fromkeys(add) if p not in set(members)]
     changed = set(add) | set(remove)
@@ -602,9 +608,9 @@ def delete_group(catalog: Catalog, group_id: str) -> None:
     """Удалить коллекцию или альбом (вычисляемые группы удаляет только пересчёт)."""
     g = group(catalog, group_id)
     if g is None:
-        raise KeyError(f"нет группы {group_id}")
+        raise KeyError(tr("нет группы {id}", id=group_id))
     if g.kind not in (GroupKind.MANUAL, GroupKind.ALBUM):
-        raise EditError("удаляются только коллекции и альбомы")
+        raise EditError(tr("удаляются только коллекции и альбомы"))
     with catalog.transaction() as conn:
         conn.execute(
             "UPDATE groups SET deleted_at = ? WHERE id = ?", (datetime.now(UTC).isoformat(), g.id)

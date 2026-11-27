@@ -7,12 +7,13 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
+from photoranker.i18n import stored
 from photoranker.pipeline.runner import code_version
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
 
-router = APIRouter(prefix="/api/v1", tags=["система"])
+router = APIRouter(prefix="/api/v1", tags=["система"])  # i18n: нет
 
 
 @router.get("/health")
@@ -57,8 +58,9 @@ def env(request: Request) -> dict[str, Any]:
             "faces": "faces" in roles,
             "focus": "focus" in roles,
         },
-        "warnings": list(setup.warnings),
-        "notes": list(setup.notes),
+        # пишет настройка анализа по-русски (без языка запроса) — перевод при выдаче
+        "warnings": [stored(w) for w in setup.warnings],
+        "notes": [stored(n) for n in setup.notes],
         "workers": s.config.workers,
         "capabilities": {
             "path_import": principal(request).local,
@@ -134,8 +136,8 @@ def status(request: Request) -> dict[str, Any]:
         },
         "models": {
             "available": setup.runtime is not None,
-            "warnings": list(setup.warnings),
-            "notes": list(setup.notes),
+            "warnings": [stored(w) for w in setup.warnings],
+            "notes": [stored(n) for n in setup.notes],
         },
         "gpu": _gpu(),
         "disk": {

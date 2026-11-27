@@ -20,6 +20,7 @@ from itertools import pairwise
 from typing import Any
 
 from photoranker.domain.photo import PhotoId, ShootId
+from photoranker.i18n import tr
 from photoranker.server.groups import (
     Group,
     GroupKind,
@@ -27,6 +28,7 @@ from photoranker.server.groups import (
     groups,
     groups_of_photo,
     library_groups_for,
+    shown_name,
 )
 from photoranker.storage.catalog import Catalog, capture_sort_key, shoot_scope
 
@@ -53,7 +55,7 @@ def _group_node(g: Group) -> dict[str, Any]:
         "id": g.id,
         "type": "group",
         "kind": g.kind.value,
-        "name": g.name,
+        "name": shown_name(g.name, g.name_source),
         "size": len(g.members),
         "cover": g.members[0] if g.members else None,
         "parent": g.parent,
@@ -79,7 +81,7 @@ def build(
     limit: int = 500,
 ) -> dict[str, Any]:
     if level not in ("groups", "photos"):
-        raise GraphError("уровень — groups или photos")
+        raise GraphError(tr("уровень — groups или photos"))
     if level == "groups":
         return _groups_level(catalog, scope, kinds, edges, cursor, limit)
     return _photos_level(catalog, scope, edges, cursor, limit)
@@ -94,10 +96,10 @@ def _scope_groups(catalog: Catalog, scope: str) -> list[Group]:
     if scope.startswith("shoot:"):
         sid = ShootId(scope.removeprefix("shoot:"))
         if catalog.shoot_by_id(sid) is None:
-            raise GraphError(f"нет съёмки {sid}")
+            raise GraphError(tr("нет съёмки {id}", id=sid))
         photos = [loc.photo for loc in catalog.locations(sid)]
         return groups(catalog, sid) + library_groups_for(catalog, photos)
-    raise GraphError("область — library или shoot:<id>")
+    raise GraphError(tr("область — library или shoot:<id>"))
 
 
 def _groups_level(
@@ -157,14 +159,14 @@ def _photos_level(
     if scope.startswith("shoot:"):
         shoot = ShootId(scope.removeprefix("shoot:"))
         if catalog.shoot_by_id(shoot) is None:
-            raise GraphError(f"нет съёмки {shoot}")
+            raise GraphError(tr("нет съёмки {id}", id=shoot))
         records = {rec.id: rec for _, rec in catalog.shoot_photos(shoot)}
         context = groups(catalog, shoot, GroupKind.SERIES) + groups(catalog, shoot, GroupKind.EVENT)
         shoots = [shoot]
     elif scope.startswith("group:"):
         g = group(catalog, scope.removeprefix("group:"))
         if g is None:
-            raise GraphError(f"нет группы {scope.removeprefix('group:')}")
+            raise GraphError(tr("нет группы {id}", id=scope.removeprefix("group:")))
         # только кадры группы, которые лежат в съёмках (убранный из всех съёмок — не узел)
         located = _in(
             catalog,
@@ -179,7 +181,7 @@ def _photos_level(
         context = [g]
         shoots = sorted({ShootId(r["shoot_id"]) for r in located})
     else:
-        raise GraphError("у уровня photos область — shoot:<id> или group:<id>")
+        raise GraphError(tr("у уровня photos область — shoot:<id> или group:<id>"))
     order = sorted(records, key=lambda p: (capture_sort_key(records[p].capture) or 0.0, p))
     page = order[cursor : cursor + limit]
     ids = set(page)
@@ -247,7 +249,7 @@ def neighbors(catalog: Catalog, node: str, *, hops: int = 1, limit: int = 60) ->
     и его группы; группа: её кадры (лучшие первыми), похожие группы, люди вместе на кадре,
     родитель."""
     if hops not in (1, 2):
-        raise GraphError("шагов — 1 или 2")
+        raise GraphError(tr("шагов — 1 или 2"))
     nodes: dict[str, dict[str, Any]] = {}
     edges: list[dict[str, Any]] = []
     seen_edges: set[tuple[str, str, str]] = set()
@@ -329,7 +331,7 @@ def neighbors(catalog: Catalog, node: str, *, hops: int = 1, limit: int = 60) ->
                     break
                 photo_hop(nxt)
     else:
-        raise GraphError(f"нет кадра или группы {node}")
+        raise GraphError(tr("нет кадра или группы {id}", id=node))
     return {"nodes": list(nodes.values()), "edges": edges, "center": node}
 
 

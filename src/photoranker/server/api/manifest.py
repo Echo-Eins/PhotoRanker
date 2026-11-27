@@ -1,6 +1,7 @@
 """Манифест съёмки и правка групп (docs/SERVER.md, раздел 7; PLATFORM, раздел 4).
 
-Ответ кэшируется по ревизии: любая запись, меняющая манифест, поднимает ревизию съёмки, и
+Ответ кэшируется по ревизии и языку запроса (причины решений, имена групп и находки — на
+языке страницы, docs/I18N.md): любая запись, меняющая манифест, поднимает ревизию съёмки, и
 приложение, опрашивающее по ETag, получает 304, пока ничего не изменилось. JSON и CSV
 сжимаются gzip, если клиент это принимает."""
 
@@ -17,12 +18,13 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 import photoranker
 from photoranker.domain.photo import ShootId
+from photoranker.i18n import lang, tr
 from photoranker.pipeline.runner import code_version
 from photoranker.server import manifest as mf
 from photoranker.server.api import services
 from photoranker.server.app import principal
 
-router = APIRouter(prefix="/api/v1", tags=["манифест"])
+router = APIRouter(prefix="/api/v1", tags=["манифест"])  # i18n: нет
 SCHEMA_FILE = Path(__file__).parents[1] / "schemas" / "manifest-v1.json"
 CACHE_SIZE = 16
 GZIP_MIN_BYTES = 1024
@@ -43,7 +45,7 @@ def validate(manifest: dict[str, Any]) -> None:
     if errors:
         first = errors[0]
         where = "/".join(str(x) for x in first.absolute_path)
-        raise RuntimeError(f"манифест не прошёл схему: {where}: {first.message}")
+        raise RuntimeError(f"манифест не прошёл схему: {where}: {first.message}")  # i18n: нет
 
 
 class _Cache:
@@ -86,17 +88,18 @@ def manifest(
     catalog = s.db.catalog()
     shoot = catalog.shoot_by_id(ShootId(shoot_id))
     if shoot is None:
-        raise HTTPException(404, f"нет съёмки {shoot_id!r}")
+        raise HTTPException(404, tr("нет съёмки {id}", id=repr(shoot_id)))
     display = s.library.display
     shoot = mf.refresh(catalog, shoot, display)
     if who.device is not None:
         requester = mf.Requester(who.device.id, who.device.name, who.local)
     else:
         requester = mf.Requester("local", s.config.name, True)
-    etag = f'"{shoot.id}.{shoot.revision}.{since}.{format}.{requester.device_id}"'
+    language = lang()
+    etag = f'"{shoot.id}.{shoot.revision}.{since}.{format}.{requester.device_id}.{language}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
-    key = (shoot.id, shoot.revision, since, format, requester)
+    key = (shoot.id, shoot.revision, since, format, requester, language)
     body = _cache.get(key)
     if body is None:
         data = mf.build(

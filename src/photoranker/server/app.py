@@ -8,7 +8,9 @@
 - сеть (HTTPS) — без токена (Authorization: Bearer) или cookie сеанса любой запрос к API —
   401; открыты только здоровье, сопряжение и сама страница (она покажет вход). Запросы по
   cookie, меняющие данные, — тоже только с X-PhotoRanker.
-Ошибки — {"error": текст} с подходящим кодом.
+Ошибки — {"error": текст} с подходящим кодом, на языке запроса (docs/I18N.md): тексты
+обработчиков — через tr(), а текст исключения нижнего слоя, сохранённый по-русски (каталог,
+хранилище), обработчики ошибок переводят ещё и через stored().
 """
 
 import asyncio
@@ -22,7 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.requests import ClientDisconnect
 
-from photoranker.i18n import LanguageMiddleware
+from photoranker.i18n import LanguageMiddleware, lang, stored, tr
 from photoranker.pipeline.runner import code_version
 from photoranker.server import auth
 from photoranker.server.auth import Device
@@ -63,7 +65,7 @@ def require_local(request: Request) -> Principal:
     """Только с этого компьютера: коды сопряжения, импорт по пути, список устройств."""
     p = principal(request)
     if not p.local:
-        raise HTTPException(403, "только с компьютера, где запущен сервер")
+        raise HTTPException(403, tr("только с компьютера, где запущен сервер"))
     return p
 
 
@@ -72,6 +74,15 @@ LocalOnly = Annotated[Principal, Depends(require_local)]
 
 def _error(status: int, message: str) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status)
+
+
+def _shown(detail: object) -> object:
+    """Текст ошибки на языке запроса: русский текст нижнего слоя — по словарю и шаблонам."""
+    return stored(detail) if isinstance(detail, str) else detail
+
+
+def _too_large() -> JSONResponse:
+    return _error(413, tr("тело запроса больше {mb} МБ", mb=MAX_BODY_BYTES >> 20))
 
 
 def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
@@ -99,7 +110,7 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         if request.method not in _SAFE and not path.startswith("/api/v1/objects/"):
             declared = request.headers.get("content-length", "0")
             if not declared.isdigit() or int(declared) > MAX_BODY_BYTES:
-                return _error(413, f"тело запроса больше {MAX_BODY_BYTES >> 20} МБ")
+                return _too_large()
         network = is_network(request)
         bearer = request.headers.get("authorization", "")
         token = bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
@@ -108,18 +119,18 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         if token or cookie:
             device = auth.authenticate(services.db.catalog(), token or cookie)
             if device is None and path.startswith("/api/"):
-                return _error(401, "устройство не сопряжено или отозвано")
+                return _error(401, tr("устройство не сопряжено или отозвано"))
         if not network:
             if (request.headers.get("host") or "").lower() not in hosts:
-                return _error(403, "неизвестный адрес сервера")
+                return _error(403, tr("неизвестный адрес сервера"))
             if request.method not in _SAFE and device is None and not _csrf(request):
-                return _error(403, "нужен заголовок X-PhotoRanker")
+                return _error(403, tr("нужен заголовок X-PhotoRanker"))
         else:
             exempt = path in _OPEN or path.startswith("/static/")
             if device is None and not exempt:
-                return _error(401, "нужно сопряжение с сервером")
+                return _error(401, tr("нужно сопряжение с сервером"))
             if cookie and not token and request.method not in _SAFE and not _csrf(request):
-                return _error(403, "нужен заголовок X-PhotoRanker")
+                return _error(403, tr("нужен заголовок X-PhotoRanker"))
         request.state.principal = Principal(not network, device, bool(cookie and not token))
         if request.method not in _SAFE and not path.startswith("/api/v1/objects/"):
             # Content-Length может отсутствовать (chunked) или быть недостоверным.
@@ -135,12 +146,12 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
                         break
                     size += len(chunk)
                     if size > MAX_BODY_BYTES:
-                        return _error(413, f"тело запроса больше {MAX_BODY_BYTES >> 20} МБ")
+                        return _too_large()
                     chunks.append(chunk)
             except TimeoutError:
-                return _error(408, "истекло время ожидания тела запроса")
+                return _error(408, tr("истекло время ожидания тела запроса"))
             except ClientDisconnect:
-                return _error(400, "запрос оборван")
+                return _error(400, tr("запрос оборван"))
             # _CachedRequest передаёт сохранённое тело дальше без второго чтения сети.
             request._body = b"".join(chunks)
         return await call_next(request)
@@ -152,22 +163,24 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         headers = {"Upload-Offset": str(exc.received)} if isinstance(exc, WrongOffset) else None
         if isinstance(exc, Busy):
             headers = {"Retry-After": "5"}
-        return JSONResponse({"error": str(exc)}, status_code=exc.status, headers=headers)
+        return JSONResponse({"error": _shown(str(exc))}, status_code=exc.status, headers=headers)
 
     @app.exception_handler(UploadError)
     async def upload_error(_: Request, exc: UploadError) -> JSONResponse:
-        body: dict[str, object] = {"error": str(exc)}
+        body: dict[str, object] = {"error": _shown(str(exc))}
         if isinstance(exc, Incomplete):
             body["missing"] = exc.missing
         return JSONResponse(body, status_code=exc.status)
 
     @app.exception_handler(NotFound)
     async def not_found(_: Request, exc: NotFound) -> JSONResponse:
-        return _error(404, str(exc.args[0]))
+        return _error(404, str(_shown(str(exc.args[0]))))
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
-        return JSONResponse({"error": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+        return JSONResponse(
+            {"error": _shown(exc.detail)}, status_code=exc.status_code, headers=exc.headers
+        )
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -175,7 +188,7 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
             f"{'.'.join(str(x) for x in e.get('loc', ())[1:])}: {e.get('msg')}"
             for e in exc.errors()
         )
-        return _error(422, detail or "неверный запрос")
+        return _error(422, detail or tr("неверный запрос"))
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def index() -> Response:
@@ -189,15 +202,22 @@ def create_app(services: Services, *, local_hosts: Sequence[str]) -> FastAPI:
         import photoranker
 
         source = Path(photoranker.__file__).resolve().parent
+        title = html.escape(tr("О программе"))
+        license_text = html.escape(
+            tr(
+                "Свободная программа: GNU Affero General Public License версии 3 или любой более"
+                " поздней (AGPL-3.0-or-later). Вы можете изучать, изменять и распространять её на"
+                " условиях этой лицензии; полный текст — в файле LICENSE."
+            )
+        )
+        code = f"<code>{html.escape(str(source))}</code>"
+        source_text = tr("Исходный код этой копии: {path}", path=code)
+        back = html.escape(tr("← к библиотеке"))
         return (
-            "<!doctype html><meta charset=utf-8><title>О программе</title>"
+            f"<!doctype html><html lang={lang()}><meta charset=utf-8><title>{title}</title>"
             "<body style='font:16px system-ui;max-width:42rem;margin:2rem auto;line-height:1.5'>"
             f"<h1>PhotoRanker {html.escape(code_version())}</h1>"
-            "<p>Свободная программа: GNU Affero General Public License версии 3 или любой более "
-            "поздней (AGPL-3.0-or-later). Вы можете изучать, изменять и распространять её "
-            "на условиях этой лицензии; полный текст — в файле LICENSE.</p>"
-            f"<p>Исходный код этой копии: <code>{html.escape(str(source))}</code></p>"
-            "<p><a href='/'>← к библиотеке</a></p>"
+            f"<p>{license_text}</p><p>{source_text}</p><p><a href='/'>{back}</a></p>"
         )
 
     from photoranker.server.api import (

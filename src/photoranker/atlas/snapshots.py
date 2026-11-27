@@ -20,6 +20,7 @@ from typing import Any
 import numpy as np
 
 from photoranker.atlas import data as atlas_data
+from photoranker.i18n import lang
 
 ROW_COLUMNS = (
     "t", "decision", "rating", "score", "sharpness", "blur", "exposure",
@@ -42,11 +43,13 @@ class Snapshot:
     pages: list[dict[str, Any]]
     extra: dict[str, Any]  # vectors, exact, layouts, texture — целиком в каждом ответе
     cost_s: float
-    bodies: dict[tuple[int | None, bool], bytes] = field(default_factory=dict)
+    bodies: dict[tuple[int | None, bool, str], bytes] = field(default_factory=dict)
 
     @property
     def etag(self) -> str:
-        return f'"{self.base}-{self.seq}"'
+        """С языком запроса: имена групп и пояснения в теле переводятся (docs/I18N.md), и
+        после смены языка старый ответ не должен прийти как 304."""
+        return f'"{self.base}-{self.seq}-{lang()}"'
 
 
 def stabilize(

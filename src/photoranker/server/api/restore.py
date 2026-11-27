@@ -7,16 +7,17 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from photoranker.i18n import tr
 from photoranker.server.api import services
-from photoranker.server.restore import RestoreError
+from photoranker.server.restore import RestoreError, task_json
 
-router = APIRouter(prefix="/api/v1", tags=["восстановление"])
+router = APIRouter(prefix="/api/v1", tags=["восстановление"])  # i18n: нет
 
 
 def _service(request: Request) -> Any:
     s = services(request).restore
     if s is None:
-        raise HTTPException(503, "восстановление выключено")
+        raise HTTPException(503, tr("восстановление выключено"))
     return s
 
 
@@ -29,9 +30,21 @@ def status(request: Request) -> dict[str, Any]:
 
 class RestoreIn(BaseModel):
     mode: str = Field(min_length=1, max_length=32)
-    box: list[float] = Field(min_length=4, max_length=4, description="x0, y0, x1, y1 кадра, px")
-    scale: int = Field(1, description="увеличение итога (только «Улучшить детали»): 1, 2 или 4")
-    chain: str | None = Field(None, max_length=32, description="что убрать перед улучшением")
+    # описания полей — для схемы API (разработчику)
+    box: list[float] = Field(
+        min_length=4,
+        max_length=4,
+        description="x0, y0, x1, y1 кадра, px",  # i18n: нет
+    )
+    scale: int = Field(
+        1,
+        description="увеличение итога (только «Улучшить детали»): 1, 2 или 4",  # i18n: нет
+    )
+    chain: str | None = Field(
+        None,
+        max_length=32,
+        description="что убрать перед улучшением",  # i18n: нет
+    )
 
 
 @router.post("/photos/{photo_id}/restore", status_code=202)
@@ -51,32 +64,31 @@ def submit(photo_id: str, body: RestoreIn, request: Request) -> dict[str, Any]:
         )
     except (RestoreError, ValueError) as e:
         raise HTTPException(400, str(e)) from e
-    out: dict[str, Any] = task.json()
-    return out
+    return task_json(task)
 
 
 @router.get("/photos/{photo_id}/restore")
 def of_photo(photo_id: str, request: Request) -> dict[str, Any]:
     """Задачи исправления кадра, новые первыми (идущие, готовые, с ошибкой, отменённые)."""
-    return {"tasks": [t.json() for t in _service(request).of_photo(photo_id)]}
+    return {"tasks": [task_json(t) for t in _service(request).of_photo(photo_id)]}
 
 
 @router.get("/restore/{task_id}")
 def get_task(task_id: str, request: Request) -> dict[str, Any]:
     try:
-        out: dict[str, Any] = _service(request).get(task_id).json()
+        task = _service(request).get(task_id)
     except KeyError as e:
         raise HTTPException(404, str(e.args[0])) from e
-    return out
+    return task_json(task)
 
 
 @router.delete("/restore/{task_id}")
 def cancel(task_id: str, request: Request) -> dict[str, Any]:
     try:
-        out: dict[str, Any] = _service(request).cancel(task_id).json()
+        task = _service(request).cancel(task_id)
     except KeyError as e:
         raise HTTPException(404, str(e.args[0])) from e
-    return out
+    return task_json(task)
 
 
 @router.get("/restore/files/{name}")

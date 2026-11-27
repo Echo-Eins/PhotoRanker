@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from photoranker.domain.decisions import MAX_RATING, Disagreement
 from photoranker.domain.photo import PhotoId, ShootId
+from photoranker.i18n import tr
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.api.folders import clean_path
@@ -17,10 +18,11 @@ from photoranker.server.app import LocalOnly, principal
 from photoranker.server.jobs import JobKind
 from photoranker.server.tasks import queue_assessment
 from photoranker.storage.catalog import DecisionConflict
+from photoranker.web.library import NoAssessment
 
 GRID_THUMB = 320  # миниатюра сетки отбора (shoot.js) — её и прогревать
 
-router = APIRouter(prefix="/api/v1", tags=["съёмки"])
+router = APIRouter(prefix="/api/v1", tags=["съёмки"])  # i18n: нет
 
 
 class PathShootIn(BaseModel):
@@ -123,7 +125,7 @@ def add_path_shoot(body: PathShootIn, request: Request, _: LocalOnly) -> dict[st
     s = services(request)
     folder = Path(clean_path(body.path)).expanduser()
     if not folder.anchor:  # «/папка» в Windows — от корня текущего диска, не относительный
-        raise HTTPException(422, "нужен полный путь папки")
+        raise HTTPException(422, tr("нужен полный путь папки"))
     params: dict[str, Any] = {"path": str(folder), "name": (body.name or "").strip() or None}
     if body.analyze:
         params["analyze"] = True
@@ -219,7 +221,7 @@ def add_feedback(shoot_id: str, body: FeedbackIn, request: Request) -> dict[str,
             device_id=principal(request).device_id,
         )
     except ValueError as e:
-        raise HTTPException(409 if "оценки" in str(e) else 422, str(e)) from e
+        raise HTTPException(409 if isinstance(e, NoAssessment) else 422, str(e)) from e
     return {"item": item}
 
 
@@ -262,7 +264,7 @@ def refine(shoot_id: str, body: AnalyzeIn, request: Request) -> dict[str, Any]:
     s = services(request)
     shoot = s.library.shoot(shoot_id)
     if not s.config.vlm_model:
-        raise HTTPException(409, "модель VLM не задана: photoranker serve --vlm-model ИМЯ")
+        raise HTTPException(409, tr("модель VLM не задана: photoranker serve --vlm-model ИМЯ"))
     job = jobs.submit(s.db.catalog(), JobKind.REFINE, shoot.id, {"force": body.force})
     s.runner.wake()
     return {"job": job_json(request, job)}
@@ -275,7 +277,7 @@ def export(shoot_id: str, body: ExportIn, request: Request, _: LocalOnly) -> dic
     shoot = s.library.shoot(shoot_id)
     dest = Path(clean_path(body.folder)).expanduser()
     if not dest.is_absolute():
-        raise HTTPException(422, "укажите полный путь папки")
+        raise HTTPException(422, tr("укажите полный путь папки"))
     job = jobs.submit(
         s.db.catalog(),
         JobKind.EXPORT,
@@ -311,8 +313,9 @@ def export_list(
 
 
 def job_json(request: Request, job: jobs.Job) -> dict[str, Any]:
-    """Задание для страницы: с заголовком словами (вид и съёмка)."""
-    out = job.json()
+    """Задание для страницы: с заголовком словами (вид и съёмка); сообщение, ошибка и
+    предупреждения — на языке запроса."""
+    out = jobs.localized(job.json())
     out["title"] = job_title(request, job)
     if not principal(request).local:  # пути на диске сервера — только этому компьютеру
         out["params"] = {k: v for k, v in out["params"].items() if k not in ("path", "dest")}
@@ -321,6 +324,7 @@ def job_json(request: Request, job: jobs.Job) -> dict[str, Any]:
     return out
 
 
+# вид задания словами — ключи словаря (docs/I18N.md)
 _KIND = {
     JobKind.INGEST: "импорт",
     JobKind.ANALYZE: "анализ",
@@ -334,10 +338,11 @@ _KIND = {
 
 
 def job_title(request: Request, job: jobs.Job) -> str:
-    kind = _KIND[job.kind]
+    kind = tr(_KIND[job.kind])
     if job.kind is JobKind.INGEST:
         return f"{kind} {Path(str(job.params.get('path', ''))).name}"
     if job.shoot_id is None:
         return kind
     shoot = services(request).db.catalog().shoot_by_id(job.shoot_id)  # type: ignore[arg-type]
-    return f"{kind} «{shoot.name if shoot else 'удалённая съёмка'}»"
+    name = shoot.name if shoot else tr("удалённая съёмка")
+    return tr("{kind} «{name}»", kind=kind, name=name)

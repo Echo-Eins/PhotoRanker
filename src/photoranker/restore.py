@@ -25,6 +25,8 @@ import numpy as np
 import numpy.typing as npt
 from PIL import Image
 
+from photoranker.i18n import tr
+
 TILE = 512
 OVERLAP = 48
 CONTEXT = 32
@@ -48,6 +50,7 @@ class Mode:
     max_out: int = MAX_SIDE  # сторона итога (после увеличения) за один раз
 
 
+# название и подсказка вида — ключи словаря (docs/I18N.md): переводит server.restore.status
 MODES: dict[str, Mode] = {
     m.key: m
     for m in (
@@ -129,14 +132,14 @@ class Box:
         краёв) и не меньше 16 px."""
         x0, y0, x1, y1 = (float(v) for v in box)
         if not all(math.isfinite(v) for v in (x0, y0, x1, y1)):
-            raise ValueError("область — четыре числа")
+            raise ValueError(tr("область — четыре числа"))
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
 
         def side(a: float, b: float, limit: int) -> tuple[int, int]:
             a, b = max(0.0, a), min(float(limit), b)
             if b <= a:
-                raise ValueError("область вне кадра")
+                raise ValueError(tr("область вне кадра"))
             if b - a > max_side:
                 c = (a + b) / 2
                 a, b = c - max_side / 2, c + max_side / 2
@@ -149,7 +152,7 @@ class Box:
         x0i, x1i = side(x0, x1, width)
         y0i, y1i = side(y0, y1, height)
         if x1i <= x0i or y1i <= y0i:
-            raise ValueError("область вне кадра")
+            raise ValueError(tr("область вне кадра"))
         return cls(x0i, y0i, x1i, y1i)
 
 
@@ -203,7 +206,7 @@ def restore_image(
     дополняется отражением. run — сеть: (N, tile, tile, 3) uint8 → то же. Отмена — между
     пачками (InterruptedError)."""
     if tile % 8:
-        raise ValueError("плитка — кратная 8")
+        raise ValueError("плитка — кратная 8")  # i18n: нет — ошибка программы
     overlap = min(overlap, tile // 2)
     h, w = image.shape[:2]
     padded = image
@@ -225,7 +228,7 @@ def restore_image(
     done = 0
     for start in range(0, total, max(1, batch)):
         if cancelled is not None and cancelled():
-            raise InterruptedError("отменено")
+            raise InterruptedError("отменено")  # i18n: нет — задача просто отменена
         part = jobs[start : start + max(1, batch)]
         tiles = np.stack([padded[y : y + tile, x : x + tile] for y, x in part])
         out = run(np.ascontiguousarray(tiles))
@@ -293,7 +296,7 @@ def composite(
 ) -> Image8:
     """Кадр с вклеенной областью: результат сети со степенью strength и мягкой границей."""
     if restored.shape[:2] != (box.h, box.w):
-        raise ValueError("размер результата не совпадает с областью")
+        raise ValueError("размер результата не совпадает с областью")  # i18n: нет
     s = float(min(1.0, max(0.0, strength)))
     h, w = frame.shape[:2]
     out = frame.copy()

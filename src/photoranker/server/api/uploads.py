@@ -14,12 +14,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from starlette.requests import ClientDisconnect
 
+from photoranker.i18n import tr
 from photoranker.server.api import services
 from photoranker.server.app import principal
 from photoranker.server.objects import ChunkWriter, ObjectError, State, Status
 from photoranker.server.uploads import FileDecl, Role
 
-router = APIRouter(prefix="/api/v1", tags=["загрузка"])
+router = APIRouter(prefix="/api/v1", tags=["загрузка"])  # i18n: нет
 
 BLOCK_TIMEOUT_S = 60.0
 FLUSH_BYTES = 1 << 20  # блоки тела копятся до мегабайта и пишутся одним вызовом
@@ -45,15 +46,15 @@ class FileIn(BaseModel):
     @model_validator(mode="after")
     def roles(self) -> FileIn:
         if any(ord(c) < 32 for c in self.client_path):
-            raise ValueError("управляющие знаки в пути")
+            raise ValueError(tr("управляющие знаки в пути"))
         if self.role is Role.RAW and self.photo is None:
-            raise ValueError("у raw нужен photo — кадр, к которому он относится")
+            raise ValueError(tr("у raw нужен photo — кадр, к которому он относится"))
         if self.role is not Role.RAW and self.photo not in (None, self.blake2b):
-            raise ValueError("photo у primary и copy — их собственный хэш")
+            raise ValueError(tr("photo у primary и copy — их собственный хэш"))
         if self.preview is not None and self.role is not Role.PRIMARY:
-            raise ValueError("preview бывает только у primary")
+            raise ValueError(tr("preview бывает только у primary"))
         if self.role is Role.PRIMARY and self.preview is None and self.size == 0:
-            raise ValueError("пустой файл — не снимок")
+            raise ValueError(tr("пустой файл — не снимок"))
         return self
 
     def decl(self) -> FileDecl:
@@ -167,13 +168,13 @@ async def put_object(object_id: str, request: Request) -> Response:
     store.check_id(object_id)
     m = _RANGE.fullmatch(request.headers.get("content-range", "").strip())
     if m is None:
-        raise ObjectError("нужен заголовок Content-Range: bytes S-E/T")
+        raise ObjectError(tr("нужен заголовок Content-Range: bytes S-E/T"))
     start, end, total = (int(x) for x in m.groups())
     length = end - start + 1
     if end < start:
-        raise ObjectError("Content-Range: конец раньше начала")
+        raise ObjectError(tr("Content-Range: конец раньше начала"))
     if request.headers.get("content-length") != str(length):
-        raise ObjectError("Content-Length должен равняться длине куска из Content-Range")
+        raise ObjectError(tr("Content-Length должен равняться длине куска из Content-Range"))
 
     def prepare() -> ChunkWriter | Status:
         catalog = s.db.catalog()
@@ -184,14 +185,20 @@ async def put_object(object_id: str, request: Request) -> Response:
         if expected is None:
             raise _Undeclared()
         if expected != total:
-            raise ObjectError(f"в пакете объявлен размер {expected}, в Content-Range — {total}")
+            raise ObjectError(
+                tr(
+                    "в пакете объявлен размер {expected}, в Content-Range — {total}",
+                    expected=expected,
+                    total=total,
+                )
+            )
         return store.begin(catalog, object_id, start, length, total)
 
     try:
         writer = await run_in_threadpool(prepare)
     except _Undeclared:
         return JSONResponse(
-            {"error": "объект не объявлен ни в одном открытом пакете (POST /api/v1/batches)"},
+            {"error": tr("объект не объявлен ни в одном открытом пакете (POST /api/v1/batches)")},
             status_code=409,
         )
     if isinstance(writer, Status):  # уже есть целиком: повтор ничего не меняет
@@ -208,7 +215,7 @@ async def put_object(object_id: str, request: Request) -> Response:
                 break
             except TimeoutError:
                 return JSONResponse(
-                    {"error": f"тело куска не приходило {BLOCK_TIMEOUT_S:.0f} с"},
+                    {"error": tr("тело куска не приходило {n} с", n=f"{BLOCK_TIMEOUT_S:.0f}")},
                     status_code=408,
                     headers={"Upload-Offset": str(start), "Connection": "close"},
                 )

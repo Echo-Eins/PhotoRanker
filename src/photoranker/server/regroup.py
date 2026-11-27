@@ -51,6 +51,10 @@ from photoranker.storage.codec import Encoded, decode
 
 log = logging.getLogger(__name__)
 
+# Автоматические имена групп хранятся по-русски и переводятся при выдаче (groups.shown_name,
+# i18n.stored): слова — в en.MESSAGES, составные имена («Тема 3», «7 октября, вечер · Казань»,
+# «Человек 3 · 57 фото») — шаблонами en.PATTERNS.
+
 # метка детектора → имя группы (род. мн.: «Собаки», «Кошки»)
 ANIMAL_NAMES = {
     "bird": "Птицы",
@@ -546,7 +550,7 @@ def shoot_edges(
 VISUAL_MIN_CLUSTER = 5
 VISUAL_PCA = 50
 LABEL_MIN_PROBABILITY = 1e-3  # подпись словаря увереннее — имя, иначе «Тема N»
-VISUAL_NAMES = "тема-1"  # правило имён без словаря: сменилось — пересчёт переименует
+VISUAL_NAMES = "тема-1"  # i18n: нет — метка правила имён: сменилась — пересчёт переименует
 
 
 @dataclass(frozen=True)
@@ -646,7 +650,7 @@ def visual(catalog: Catalog, display: Pipeline, vocabulary: Vocabulary | None) -
     edited.sort(key=lambda g: (-len(g), min(g)))
     planned: list[Planned] = []
     for number, members in enumerate(edited, start=1):
-        name = f"Тема {number}"
+        name = f"Тема {number}"  # i18n: нет — переводит stored()
         extra: dict[str, object] = {"embedding": role}
         if named and vocabulary is not None:
             centre = vectors[[index[p] for p in members]].mean(axis=0)
@@ -753,14 +757,15 @@ def persons(catalog: Catalog, display: Pipeline) -> bool:
     planned = []
     for number, members in enumerate(people, start=1):
         photos = len({photo_of(u) for u in members})
-        planned.append(Planned(tuple(sorted(members)), f"Человек {number} · {_photos(photos)}"))
+        name = f"Человек {number} · {_photos(photos)}"  # i18n: нет — переводит stored()
+        planned.append(Planned(tuple(sorted(members)), name))
     changed = sync(catalog, shoot=None, kind=GroupKind.PERSON, planned=planned, marker=marker)
     _cooccurrence(catalog)
     return changed
 
 
 def _photos(n: int) -> str:
-    return f"{n} фото"  # «фото» не склоняется
+    return f"{n} фото"  # «фото» не склоняется; i18n: нет — переводит stored()
 
 
 def _cooccurrence(catalog: Catalog) -> None:

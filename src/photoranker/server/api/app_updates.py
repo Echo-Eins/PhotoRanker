@@ -7,10 +7,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
+from photoranker.i18n import tr
 from photoranker.server import app_updates
 from photoranker.server.api import services
 
-router = APIRouter(prefix="/api/v1/app/update", tags=["обновление приложения"])
+router = APIRouter(prefix="/api/v1/app/update", tags=["обновление приложения"])  # i18n: нет
 # посредник приложения сообщает свой origin: адрес файла в ответе — через него
 _PROXY_ORIGIN = re.compile(r"^http://127\.0\.0\.1:\d{1,5}$")
 
@@ -19,7 +20,7 @@ _PROXY_ORIGIN = re.compile(r"^http://127\.0\.0\.1:\d{1,5}$")
 def download(name: str, request: Request) -> FileResponse:
     path = app_updates.file_path(services(request).config.data.app_updates, name)
     if path is None:
-        raise HTTPException(404, "нет такой сборки")
+        raise HTTPException(404, tr("нет такой сборки"))
     return FileResponse(path, media_type="application/octet-stream", filename=name)
 
 

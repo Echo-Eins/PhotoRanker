@@ -11,14 +11,15 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from photoranker.domain.photo import ShootId
+from photoranker.i18n import tr
 from photoranker.server import albums, jobs
 from photoranker.server import groups as G
 from photoranker.server.api import services
 from photoranker.server.app import LocalOnly, principal
-from photoranker.server.groups import EditError, Group, GroupKind
+from photoranker.server.groups import EditError, Group, GroupKind, shown_name
 from photoranker.server.jobs import JobKind
 
-router = APIRouter(prefix="/api/v1", tags=["группы"])
+router = APIRouter(prefix="/api/v1", tags=["группы"])  # i18n: нет
 
 
 def group_json(g: Group) -> dict[str, Any]:
@@ -26,7 +27,7 @@ def group_json(g: Group) -> dict[str, Any]:
         "id": g.id,
         "kind": g.kind.value,
         "shoot_id": g.shoot_id,
-        "name": g.name,
+        "name": shown_name(g.name, g.name_source),
         "name_source": g.name_source,
         "parent": g.parent,
         "size": len(g.members),
@@ -38,7 +39,7 @@ def group_json(g: Group) -> dict[str, Any]:
 def _group(request: Request, group_id: str) -> Group:
     g = G.group(services(request).db.catalog(), group_id)
     if g is None:
-        raise HTTPException(404, f"нет группы {group_id!r}")
+        raise HTTPException(404, tr("нет группы {id}", id=repr(group_id)))
     return g
 
 
@@ -88,7 +89,11 @@ def get_group(group_id: str, request: Request) -> dict[str, Any]:
 def check_query(
     request: Request,
     q: str,
-    limit: int = Query(500, ge=0, description="кадров в ответе; 0 — все (подсветка в Атласе)"),
+    limit: int = Query(
+        500,
+        ge=0,
+        description="кадров в ответе; 0 — все (подсветка в Атласе)",  # i18n: нет
+    ),
 ) -> dict[str, Any]:
     """Проверить запрос альбома: ошибка с местом или число найденных кадров библиотеки.
     Факты кадров — из кэша по ревизиям съёмок: запрос при наборе — миллисекунды."""
@@ -233,7 +238,7 @@ def undo_edit(edit_id: int, request: Request) -> dict[str, Any]:
     catalog = services(request).db.catalog()
     found = catalog.delete_edit(edit_id)
     if found is None:
-        raise HTTPException(404, f"нет правки {edit_id}")
+        raise HTTPException(404, tr("нет правки {id}", id=edit_id))
     scope, kind = found
     s = services(request)
     shoot = ShootId(scope.removeprefix("shoot:")) if scope.startswith("shoot:") else None
@@ -301,7 +306,7 @@ def get_graph(
     from photoranker.server.graph import GraphError, build
 
     if limit < 1 or limit > 5000 or cursor < 0:
-        raise HTTPException(400, "limit — от 1 до 5000, cursor — не меньше 0")
+        raise HTTPException(400, tr("limit — от 1 до 5000, cursor — не меньше 0"))
     try:
         return build(
             services(request).db.catalog(),
@@ -322,7 +327,7 @@ def graph_neighbors(request: Request, node: str, hops: int = 1, limit: int = 60)
     from photoranker.server.graph import GraphError, neighbors
 
     if limit < 2 or limit > 400:
-        raise HTTPException(400, "limit — от 2 до 400")
+        raise HTTPException(400, tr("limit — от 2 до 400"))
     try:
         return neighbors(services(request).db.catalog(), node, hops=hops, limit=limit)
     except GraphError as e:

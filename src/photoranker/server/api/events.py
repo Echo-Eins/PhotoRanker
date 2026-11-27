@@ -6,7 +6,7 @@ from fastapi.responses import StreamingResponse
 from photoranker.server.api import services
 from photoranker.server.app import principal
 
-router = APIRouter(prefix="/api/v1", tags=["события"])
+router = APIRouter(prefix="/api/v1", tags=["события"])  # i18n: нет
 
 
 @router.get("/events")

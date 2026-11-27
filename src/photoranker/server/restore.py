@@ -41,6 +41,7 @@ from PIL import Image
 from photoranker import restore as R
 from photoranker.assets import RESTORE_ASSETS, AssetError, verify_cached
 from photoranker.domain.photo import PhotoRecord
+from photoranker.i18n import stored, tr
 from photoranker.imaging.decode import load_rgb
 from photoranker.pipeline.models import (
     LoadedModel,
@@ -53,6 +54,7 @@ from photoranker.pipeline.models import (
 log = logging.getLogger(__name__)
 
 IDLE_S = 600.0
+# ошибка задачи пишется в фоне по-русски; на язык клиента — task_json и поток событий
 NO_VIDEO_MEMORY = (
     "не хватило видеопамяти: её держат другие программы или идущий анализ — освободите её"
     " и повторите (меньшая область не поможет: плитка та же)"
@@ -64,6 +66,14 @@ BATCH = 1  # плиток за вызов: на 8 ГБ видеопамяти б
 
 class RestoreError(RuntimeError):
     pass
+
+
+def task_json(task: Task) -> dict[str, Any]:
+    """Задача для клиента: ошибка (её пишет фон по-русски) — на языке запроса."""
+    out = task.json()
+    if isinstance(out.get("error"), str):
+        out["error"] = stored(out["error"])
+    return out
 
 
 @dataclass
@@ -169,16 +179,16 @@ class RestoreService:
             embedded = bool(os.environ.get("PHOTORANKER_EMBEDDED"))
             if self.torch_python is None or not self.torch_python.is_file():
                 if embedded:
-                    return "поставьте компонент «Улучшить детали» (приложение → Компоненты)"
-                return "нет среды с torch (tools/models_env.py; serve --torch-python)"
+                    return tr("поставьте компонент «Улучшить детали» (приложение → Компоненты)")
+                return tr("нет среды с torch (tools/models_env.py; serve --torch-python)")
             if not ((self.torch_models_dir or models) / m.model / "osediff.json").is_file():
                 if embedded:
-                    return "компонент «Улучшить детали» неполон — поставьте его заново"
-                return "модель не собрана: tools/export_osediff.py"
+                    return tr("компонент «Улучшить детали» неполон — поставьте его заново")
+                return tr("модель не собрана: tools/export_osediff.py")
             return None
         files = [a for a in RESTORE_ASSETS if a.name.startswith(f"{m.model}-")]
         if not any(a.name.endswith("-fp32.onnx") and a.path(models).is_file() for a in files):
-            return "модели нет: photoranker fetch-models --from КАТАЛОГ"
+            return tr("модели нет: photoranker fetch-models --from КАТАЛОГ")
         return None
 
     def status(self) -> dict[str, Any]:
@@ -188,8 +198,8 @@ class RestoreService:
             modes.append(
                 {
                     "key": m.key,
-                    "title": m.title,
-                    "hint": m.hint,
+                    "title": tr(m.title),
+                    "hint": tr(m.hint),
                     "available": why is None,
                     "why": why,
                     "generative": m.generative,
@@ -221,21 +231,28 @@ class RestoreService:
         chain: str | None = None,
     ) -> Task:
         if mode not in R.MODES:
-            raise RestoreError(f"нет вида исправления {mode!r}: {', '.join(R.MODES)}")
+            raise RestoreError(
+                tr(
+                    "нет вида исправления {mode}: {modes}",
+                    mode=repr(mode),
+                    modes=", ".join(R.MODES),
+                )
+            )
         m = R.MODES[mode]
         why = self.availability(m)
         if why is not None:
-            raise RestoreError(f"«{m.title}» недоступно: {why}")
+            raise RestoreError(tr("«{title}» недоступно: {why}", title=tr(m.title), why=why))
         if m.engine != "torch" and (scale != 1 or chain is not None):
-            raise RestoreError("увеличение и цепочка — только у «Улучшить детали»")
+            raise RestoreError(tr("увеличение и цепочка — только у «Улучшить детали»"))
         if scale not in R.SCALES:
-            raise RestoreError(f"увеличение — {', '.join(map(str, R.SCALES))}")
+            raise RestoreError(tr("увеличение — {scales}", scales=", ".join(map(str, R.SCALES))))
         if chain is not None:
             if chain not in R.CHAINS:
-                raise RestoreError(f"перед улучшением — {', '.join(R.CHAINS)}")
+                raise RestoreError(tr("перед улучшением — {modes}", modes=", ".join(R.CHAINS)))
             why = self.availability(R.MODES[chain])
             if why is not None:
-                raise RestoreError(f"«{R.MODES[chain].title}» недоступно: {why}")
+                title = tr(R.MODES[chain].title)
+                raise RestoreError(tr("«{title}» недоступно: {why}", title=title, why=why))
         size = record.size
         fitted = R.Box.fit(box, size.width, size.height, m.max_out // scale)
         task = Task(uuid.uuid4().hex[:16], str(record.id), mode, fitted, source, record, name)
@@ -269,7 +286,7 @@ class RestoreService:
     def get(self, task_id: str) -> Task:
         task = self.tasks.get(task_id)
         if task is None:
-            raise KeyError(f"нет задачи {task_id}")
+            raise KeyError(tr("нет задачи {id}", id=task_id))
         return task
 
     def cancel(self, task_id: str) -> Task:
@@ -285,7 +302,7 @@ class RestoreService:
     def result(self, task_id: str, which: str) -> Path:
         task = self.get(task_id)
         if task.state != "done" or which not in ("before", "after"):
-            raise KeyError("результата нет")
+            raise KeyError(tr("результата нет"))
         return self.task_dir(task.id) / f"{which}.jpg"
 
     def save(self, task_id: str, strength: float) -> dict[str, Any]:
@@ -294,7 +311,7 @@ class RestoreService:
         увеличения). Исходник не трогается."""
         task = self.get(task_id)
         if task.state != "done":
-            raise RestoreError("исправление ещё не готово")
+            raise RestoreError(tr("исправление ещё не готово"))
         with Image.open(self.task_dir(task.id) / "after.jpg") as after:
             restored = np.asarray(after.convert("RGB"))
         frame = self._load_frame(task)
@@ -328,7 +345,7 @@ class RestoreService:
     def saved_file(self, name: str) -> Path:
         path = (self.saved_dir / name).resolve()
         if path.parent != self.saved_dir.resolve() or not path.is_file():
-            raise KeyError("нет такого файла")
+            raise KeyError(tr("нет такого файла"))
         return path
 
     # ---- исполнитель ----

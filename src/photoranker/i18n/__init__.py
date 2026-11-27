@@ -14,7 +14,7 @@ import re
 from collections.abc import Awaitable, Callable, Iterator, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from functools import cache
+from functools import cache, lru_cache
 from http.cookies import SimpleCookie
 from typing import Any
 
@@ -84,15 +84,28 @@ def _patterns(code: str) -> tuple[tuple[re.Pattern[str], str], ...]:
 def stored(text: str) -> str:
     """Текст, сохранённый по-русски (ход задачи, имя группы): по словарю, затем по шаблонам
     (группы регулярного выражения подставляются в {0}, {1}… и сами переводятся)."""
-    cat = _catalog(lang())
-    if cat is None or not text:
+    code = lang()
+    if _catalog(code) is None or not text:
         return text
+    return _stored(code, text)
+
+
+@lru_cache(maxsize=16384)
+def _stored(code: str, text: str) -> str:
+    """Перевод сохранённого текста — с памятью: в ответе Атласа тысячи имён групп, и каждое
+    иначе прошло бы все шаблоны."""
+    cat = _catalog(code)
     if (exact := cat.MESSAGES.get(text)) is not None:
         return str(exact)
-    for pattern, out in _patterns(lang()):
+    for pattern, out in _patterns(code):
         if m := pattern.fullmatch(text):
-            return out.format(*(stored(g) if g else "" for g in m.groups()))
+            return out.format(*(_stored(code, g) if g else "" for g in m.groups()))
     return text
+
+
+def decimal(text: str) -> str:
+    """Число с дробью словами: по-русски — запятая («0,85»), по-английски — точка."""
+    return text.replace(".", ",") if lang() == "ru" else text
 
 
 def from_headers(headers: list[tuple[bytes, bytes]]) -> str:

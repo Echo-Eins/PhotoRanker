@@ -25,7 +25,8 @@ class FindingCode(StrEnum):
 
 
 # Слова для людей: манифест, CSV, отчёты. Страница держит тот же словарь (static/ui/core.js,
-# FINDING_TEXT) — их равенство проверяет test_manifest.py.
+# FINDING_TEXT) — их равенство проверяет test_server_manifest.py. Значения — по-русски, это ключи
+# словаря перевода (photoranker.i18n.en): переводят там, где текст выдают (tr).
 FINDING_TEXT: Mapping[FindingCode, str] = {
     FindingCode.FOCUS_MISSED: "фокус мимо",
     FindingCode.SOFT_OVERALL: "мягко",
@@ -65,4 +66,4 @@ class Finding:
         for name in ("severity", "confidence"):
             value = getattr(self, name)
             if not 0.0 <= value <= 1.0:
-                raise ValueError(f"{name} должен быть в [0, 1], получено {value}")
+                raise ValueError(f"{name} должен быть в [0, 1], получено {value}")  # i18n: нет

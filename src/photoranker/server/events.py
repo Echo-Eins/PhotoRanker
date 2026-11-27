@@ -5,6 +5,9 @@ asyncio. У каждого события — номер; переподключ
 из буфера, а если пропущено больше, чем в нём помещается, — событие reset: клиент берёт
 состояние заново (манифест по since). События — уведомления, не источник истины: всё, что в
 них, можно получить запросом.
+
+Тексты в событиях (ход и ошибки заданий, ошибки исправлений) публикуются по-русски — их пишут
+фоновые потоки без языка; поток SSE переводит их на язык своего клиента (docs/I18N.md).
 """
 
 import asyncio
@@ -14,11 +17,13 @@ import threading
 import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from photoranker.domain.photo import ShootId
+from photoranker.i18n import lang, stored
 from photoranker.server.db import Database
+from photoranker.server.jobs import localized
 
 log = logging.getLogger(__name__)
 BUFFER = 1000
@@ -36,6 +41,16 @@ class Event:
     def sse(self) -> str:
         payload = json.dumps(self.data, ensure_ascii=False, separators=(",", ":"))
         return f"id: {self.id}\nevent: {self.type}\ndata: {payload}\n\n"
+
+    def shown(self) -> str:
+        """SSE на языке запроса подписчика: сообщения заданий и ошибки — через i18n.stored."""
+        if lang() == "ru":
+            return self.sse()
+        if self.type == "job":
+            return replace(self, data=localized(self.data)).sse()
+        if self.type == "restore" and isinstance(self.data.get("error"), str):
+            return replace(self, data={**self.data, "error": stored(self.data["error"])}).sse()
+        return self.sse()
 
 
 @dataclass
@@ -151,7 +166,7 @@ class EventBus:
                 yield Event(current, "reset", {"reason": "пропущено больше буфера событий"}).sse()
             for event in missed:
                 if event.audience in (None, device_id):
-                    yield event.sse()
+                    yield event.shown()
             while not sub.closed:
                 try:
                     item = await asyncio.wait_for(sub.queue.get(), HEARTBEAT_S)
@@ -160,7 +175,7 @@ class EventBus:
                     continue
                 if item is None:  # устройство отозвано или сервер останавливается
                     break
-                yield item.sse()
+                yield item.shown()
         finally:
             sub.closed = True
             with self._lock:

@@ -27,6 +27,7 @@ from photoranker.atlas import snapshots as S
 from photoranker.atlas import textures as T
 from photoranker.domain.photo import PhotoId, ShootId
 from photoranker.domain.series import Embedding
+from photoranker.i18n import lang, stored, tr
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.server import albums
 from photoranker.storage.catalog import Catalog
@@ -94,6 +95,22 @@ class _LRU:
             self.items[key] = value
             while len(self.items) > self.size:
                 self.items.popitem(last=False)
+
+
+def _shown(body: dict[str, Any]) -> dict[str, Any]:
+    """Тело ответа на языке запроса: снимок общий для всех языков и хранит автоматические
+    имена групп («Тема 3», «14:03 · 6 кадров») и пояснения раскладок по-русски."""
+    if lang() == "ru":
+        return body
+    groups = [
+        {**g, "name": stored(g["name"])} if g.get("name_source") == "auto" else g
+        for g in body["groups"]
+    ]
+    layouts = [
+        {**x, "why": stored(x["why"])} if isinstance(x.get("why"), str) else x
+        for x in body.get("layouts", [])
+    ]
+    return {**body, "groups": groups, "layouts": layouts}
 
 
 class AtlasService:
@@ -349,6 +366,7 @@ class AtlasService:
         return list(a.cols["score"])
 
     def available(self, a: atlas_data.Atlas) -> list[dict[str, Any]]:
+        """Раскладки области; почему нет — по-русски (снимок общий): переводит response."""
         has_people = any(g["kind"] == "person" for g in a.groups)
         has_gps = any(g is not None for g in a.cols["gps"])
         out = []
@@ -483,10 +501,10 @@ class AtlasService:
             old = history.get(since) if history is not None else None
             if old is not None:
                 rows = S.changed_rows(old, snap.rows)
-        key = (since if rows is not None else None, zipped)
+        key = (since if rows is not None else None, zipped, lang())
         found = snap.bodies.get(key)
         if found is None:
-            data = S.body(snap, rows, since if rows is not None else None)
+            data = _shown(S.body(snap, rows, since if rows is not None else None))
             found = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()
             if zipped:
                 found = gzip.compress(found, compresslevel=6)
@@ -708,7 +726,7 @@ class AtlasService:
             if src is not None:
                 items.append((pid, str(src[0]), src[1], a.cols["w"][i], a.cols["h"][i]))
         if items:
-            say(f"миниатюры Атласа: {len(items)}")
+            say(tr("миниатюры Атласа: {n}", n=len(items)))
             T.ensure_thumbs(
                 self.textures, items, workers=workers, progress=progress, cancelled=cancelled
             )
@@ -718,7 +736,7 @@ class AtlasService:
             members = self.cells.page_members(p)
             version = T.page_version(self.textures, members)
             if not T.page_path(self.textures, p, version).is_file():
-                say(f"страница миниатюр {p + 1}")
+                say(tr("страница миниатюр {n}", n=p + 1))
                 built += 1
             _, index[p] = T.build_page(self.textures, p, members)
         for stale in [k for k in index if k >= self.cells.pages()]:

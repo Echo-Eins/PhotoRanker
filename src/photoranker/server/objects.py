@@ -23,6 +23,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
+from photoranker.i18n import tr
 from photoranker.imaging.sniff import SNIFF_BYTES, Kind, sniff
 from photoranker.server.datadir import DataDir
 from photoranker.storage.catalog import Catalog
@@ -69,7 +70,7 @@ class WrongOffset(ObjectError):
     status = 409
 
     def __init__(self, received: int) -> None:
-        super().__init__(f"кусок должен начинаться с байта {received}")
+        super().__init__(tr("кусок должен начинаться с байта {n}", n=received))
         self.received = received
 
 
@@ -125,23 +126,25 @@ class ChunkWriter:
 
     def write(self, block: bytes) -> None:
         if self.written + len(block) > self.length:
-            raise ObjectError("тело запроса длиннее объявленного куска")
+            raise ObjectError(tr("тело запроса длиннее объявленного куска"))
         if self.start == 0 and self.kind is None:
             self._head += block[: SNIFF_BYTES - len(self._head)]
             if len(self._head) >= min(SNIFF_BYTES, self.total):
                 self.kind = sniff(self._head)
                 if self.kind is None:
-                    raise WrongType("не снимок: JPEG, PNG, HEIC/HEIF или RAW")
+                    raise WrongType(tr("не снимок: JPEG, PNG, HEIC/HEIF или RAW"))
         self._file.write(block)
         self.written += len(block)
 
     def commit(self, catalog: Catalog, *, device_id: str | None = None) -> Status:
         if self.written != self.length:
-            raise ObjectError(f"кусок оборван: принято {self.written} из {self.length} байт")
+            raise ObjectError(
+                tr("кусок оборван: принято {n} из {total} байт", n=self.written, total=self.length)
+            )
         if self.start == 0 and self.kind is None:
             self.kind = sniff(self._head)
             if self.kind is None:
-                raise WrongType("не снимок: JPEG, PNG, HEIC/HEIF или RAW")
+                raise WrongType(tr("не снимок: JPEG, PNG, HEIC/HEIF или RAW"))
         self._file.truncate()
         self._file.flush()
         os.fsync(self._file.fileno())
@@ -188,7 +191,7 @@ class ObjectStore:
     @staticmethod
     def check_id(object_id: str) -> str:
         if not OBJECT_ID.fullmatch(object_id):
-            raise BadObjectId("адрес объекта — 32 шестнадцатеричных знака (BLAKE2b-128)")
+            raise BadObjectId(tr("адрес объекта — 32 шестнадцатеричных знака (BLAKE2b-128)"))
         return object_id
 
     def path(self, object_id: str) -> Path:
@@ -218,8 +221,13 @@ class ObjectStore:
         free = self.free_bytes()
         if free - needed < self.min_free_bytes:
             raise NoSpace(
-                f"на диске сервера мало места: свободно {free >> 20} МБ, нужно {needed >> 20} МБ"
-                f" и запас {self.min_free_bytes >> 20} МБ"
+                tr(
+                    "на диске сервера мало места: свободно {free} МБ, нужно {needed} МБ и запас"
+                    " {reserve} МБ",
+                    free=free >> 20,
+                    needed=needed >> 20,
+                    reserve=self.min_free_bytes >> 20,
+                )
             )
 
     def status(self, catalog: Catalog, object_id: str) -> Status:
@@ -268,21 +276,21 @@ class ObjectStore:
         объект, пока его не закроют."""
         self.check_id(object_id)
         if total <= 0 or total > self.max_object_bytes:
-            raise TooLarge(f"объект больше предела {self.max_object_bytes} байт")
+            raise TooLarge(tr("объект больше предела {n} байт", n=self.max_object_bytes))
         if length <= 0 or length > self.max_chunk_bytes:
-            raise TooLarge(f"кусок пуст или больше предела {self.max_chunk_bytes} байт")
+            raise TooLarge(tr("кусок пуст или больше предела {n} байт", n=self.max_chunk_bytes))
         if start < 0 or start + length > total:
-            raise ObjectError("кусок выходит за объявленный размер")
+            raise ObjectError(tr("кусок выходит за объявленный размер"))
         lock = self._lock(object_id)
         if not lock.acquire(blocking=False):
-            raise Busy("кусок этого объекта уже принимается — повторите, когда он закончится")
+            raise Busy(tr("кусок этого объекта уже принимается — повторите, когда он закончится"))
         handed = False
         try:
             current = self.status(catalog, object_id)
             if current.state is State.PRESENT:
                 return current
             if current.state is State.PARTIAL and current.size != total:
-                raise ObjectError("размер объекта не совпадает с объявленным раньше")
+                raise ObjectError(tr("размер объекта не совпадает с объявленным раньше"))
             received = current.received if current.state is State.PARTIAL else 0
             if start != received:
                 raise WrongOffset(received)
@@ -328,7 +336,9 @@ class ObjectStore:
             part.unlink(missing_ok=True)
             with catalog.transaction() as conn:
                 conn.execute("DELETE FROM object_parts WHERE id = ?", (object_id,))
-            raise HashMismatch("содержимое не совпало с адресом (BLAKE2b-128): загрузите заново")
+            raise HashMismatch(
+                tr("содержимое не совпало с адресом (BLAKE2b-128): загрузите заново")
+            )
         kind = sniff(head)
         target = self.path(object_id)
         target.parent.mkdir(parents=True, exist_ok=True)

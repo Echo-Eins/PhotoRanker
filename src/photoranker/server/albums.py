@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from photoranker.domain.photo import PhotoId
+from photoranker.i18n import tr
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.server import manifest as mf
 from photoranker.server.groups import EditError, Group, GroupKind, group, new_id
@@ -22,13 +23,13 @@ def check(rule: str) -> None:
     try:
         parse(rule)
     except QueryError as e:
-        raise EditError(f"запрос: {e}") from e
+        raise EditError(tr("запрос: {error}", error=e)) from e
 
 
 def create(catalog: Catalog, name: str, rule: str) -> Group:
     name = name.strip()
     if not name:
-        raise EditError("у альбома нужно имя")
+        raise EditError(tr("у альбома нужно имя"))
     check(rule)
     gid = new_id(GroupKind.ALBUM)
     with catalog.transaction() as conn:
@@ -51,9 +52,9 @@ def create(catalog: Catalog, name: str, rule: str) -> Group:
 def set_rule(catalog: Catalog, group_id: str, rule: str) -> Group:
     g = group(catalog, group_id)
     if g is None:
-        raise KeyError(f"нет группы {group_id}")
+        raise KeyError(tr("нет группы {id}", id=group_id))
     if g.kind is not GroupKind.ALBUM:
-        raise EditError("запрос бывает только у альбома")
+        raise EditError(tr("запрос бывает только у альбома"))
     check(rule)
     with catalog.transaction() as conn:
         conn.execute(
@@ -97,7 +98,9 @@ class _FactsCache:
 
 
 _facts = _FactsCache(512)
-FACTS_VERSION = "1"  # состав фактов на диске: сменился — прежние файлы не читаются
+# состав фактов на диске: сменился — прежние файлы не читаются (2 — у автоматических имён
+# групп ещё и английское, manifest.photo_facts)
+FACTS_VERSION = "2"
 
 
 def _display_key(display: Pipeline) -> tuple[str, ...]:

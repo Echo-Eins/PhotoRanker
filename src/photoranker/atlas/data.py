@@ -3,7 +3,8 @@
 Столбцы извлекаются из манифестов съёмок — тот же итог решений (с правками
 пользователя), те же группы, что видят клиенты, — и кэшируются по ревизии каждой съёмки:
 манифест целиком в памяти не держится (на 20 000 кадров это сотни мегабайт объектов),
-только его столбцы.
+только его столбцы. Манифест для столбцов собирается по-русски (имена групп — как хранятся,
+с name_source): кэш общий для всех языков, имена переводит ответ Атласа (service.response).
 """
 
 import contextlib
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from photoranker.domain.photo import ShootId
+from photoranker.i18n import tr, using
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.server import albums
 from photoranker.server import manifest as mf
@@ -27,7 +29,7 @@ from photoranker.storage.catalog import Catalog
 
 DECISIONS = ("best", "keep", "review", "reject", "duplicate")
 # состав столбцов: сменился — кэш на диске прежнего состава не читается
-COLUMNS_VERSION = "2"
+COLUMNS_VERSION = "3"
 # виды групп Атласа: находки и решения — фильтры по столбцам, а не узлы
 KINDS = ("event", "series", "place", "visual", "person", "animal", "manual", "album")
 
@@ -77,6 +79,7 @@ def columns(manifest: dict[str, Any]) -> Columns:
                 "id": g["id"],
                 "kind": g["kind"],
                 "name": g["name"],
+                "name_source": g.get("name_source"),  # auto — имя переводится при выдаче
                 "parent": g.get("parent"),
                 "cover": g.get("cover"),
             }
@@ -186,9 +189,10 @@ def shoot_columns(
     if found is None:
         requester = mf.Requester("local", "", True)
         facts: dict[Any, Any] = {}
-        built = mf.build(
-            catalog, fresh, display=display, requester=requester, server={}, facts_out=facts
-        )
+        with using("ru"):  # хранимые имена групп и тексты — кэш один на все языки
+            built = mf.build(
+                catalog, fresh, display=display, requester=requester, server={}, facts_out=facts
+            )
         found = columns(built)
         # тот же манифест — факты поиска по библиотеке (язык запросов): прогрев без своей сборки
         albums.remember_facts(catalog, fresh.id, fresh.revision, shown, facts)
@@ -209,10 +213,10 @@ def parse_scope(scope: str) -> tuple[list[str], list[str]] | None:
     for item in scope.split(","):
         kind, _, ident = item.partition(":")
         if not ident or kind not in ("shoot", "group"):
-            raise ValueError("область — library или через запятую shoot:<id> и group:<id>")
+            raise ValueError(tr("область — library или через запятую shoot:<id> и group:<id>"))
         (shoots if kind == "shoot" else groups).append(ident)
     if len(shoots) + len(groups) > 500:
-        raise ValueError("в области больше 500 съёмок и групп")
+        raise ValueError(tr("в области больше 500 съёмок и групп"))
     return sorted(set(shoots)), sorted(set(groups))
 
 
@@ -236,7 +240,7 @@ def scope_shoots(catalog: Catalog, scope: str) -> list[Any]:
     for sid in shoot_ids:
         s = catalog.shoot_by_id(ShootId(sid))
         if s is None:
-            raise KeyError(f"нет съёмки shoot:{sid}")
+            raise KeyError(tr("нет съёмки {id}", id=f"shoot:{sid}"))
         out.append(s)
     if group_ids:
         known = {
@@ -249,7 +253,7 @@ def scope_shoots(catalog: Catalog, scope: str) -> list[Any]:
         }
         missing = [g for g in group_ids if g not in known]
         if missing:
-            raise KeyError(f"нет группы group:{missing[0]}")
+            raise KeyError(tr("нет группы {id}", id=f"group:{missing[0]}"))
         named = {s.id for s in out}
         out += [s for s in catalog.shoots() if s.id not in named]
     return out

@@ -6,16 +6,17 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from photoranker.domain.photo import ShootId
+from photoranker.i18n import tr
 from photoranker.server import trace
 from photoranker.server.api import services
 
-router = APIRouter(prefix="/api/v1", tags=["журнал решений"])
+router = APIRouter(prefix="/api/v1", tags=["журнал решений"])  # i18n: нет
 
 
 def _shoot(request: Request, shoot_id: str) -> Any:
     shoot = services(request).db.catalog().shoot_by_id(ShootId(shoot_id))
     if shoot is None:
-        raise HTTPException(404, f"нет съёмки {shoot_id}")
+        raise HTTPException(404, tr("нет съёмки {id}", id=shoot_id))
     return shoot
 
 

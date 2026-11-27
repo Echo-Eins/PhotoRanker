@@ -32,6 +32,7 @@ from photoranker.domain.ranking import SeriesRanking, ShootRanking, VlmChoice, c
 from photoranker.domain.series import Embedding, SeriesSet
 from photoranker.domain.sharpness import FaceProbes, FocusReport, SharpnessMap
 from photoranker.domain.subjects import Detections, Faces, Poses, Subjects
+from photoranker.i18n import decimal, plural, stored, tr
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
 from photoranker.server.manifest import (
@@ -52,6 +53,8 @@ RULES = rules.FindingParams()
 
 @dataclass(frozen=True, slots=True)
 class Actor:
+    """Имя и роль — по-русски, как ключи словаря (docs/I18N.md): переводятся при выдаче."""
+
     name: str  # кто: «YOLO26-seg», «Судья»
     kind: Kind
     what: str  # за что отвечает — одной строкой
@@ -226,28 +229,33 @@ JOB_RU: Mapping[str, str] = {
 
 
 def frames(n: int) -> str:
-    """«1 кадр», «2 кадра», «5 кадров»."""
-    tail = n % 100
-    word = (
-        "кадров"
-        if 11 <= tail <= 14
-        else {1: "кадр", 2: "кадра", 3: "кадра", 4: "кадра"}.get(n % 10, "кадров")
-    )
-    return f"{n} {word}"
+    """«1 кадр», «2 кадра», «5 кадров» (по-английски — «1 photo», «5 photos»)."""
+    return plural(n, "кадр", "кадра", "кадров")
 
 
 def _num(v: float | None, digits: int = 2) -> str:
-    return "—" if v is None else f"{v:.{digits}f}".replace(".", ",")
+    return "—" if v is None else decimal(f"{v:.{digits}f}")
 
 
 def _pct(v: float | None) -> str:
-    return "—" if v is None else f"{round(100 * v)} %"
+    return "—" if v is None else tr("{n} %", n=round(100 * v))
 
 
 def _seconds(s: float | None) -> str:
     if s is None:
         return ""
-    return f"{s * 1000:.0f} мс" if s < 1 else f"{s:.1f} с".replace(".", ",")
+    if s < 1:
+        return tr("{n} мс", n=f"{s * 1000:.0f}")
+    return tr("{n} с", n=decimal(f"{s:.1f}"))
+
+
+def _label(label: str) -> str:
+    """Класс детектора словами на языке запроса."""
+    return tr(LABEL_RU.get(label, label))
+
+
+def _actor_json(actor: Actor) -> dict[str, str]:
+    return {"actor": tr(actor.name), "kind": actor.kind, "kindText": tr(KIND_TEXT[actor.kind])}
 
 
 def _step(
@@ -264,10 +272,8 @@ def _step(
     return {
         "id": sid,
         "stage": stage,  # perception, series, judge, doubt, consultant, human, final
-        "actor": actor.name,
-        "kind": actor.kind,
-        "kindText": KIND_TEXT[actor.kind],
-        "what": actor.what,
+        **_actor_json(actor),
+        "what": tr(actor.what),
         "status": status,
         "summary": summary,
         "details": list(details),
@@ -285,90 +291,118 @@ def _perceived(role: str, value: Any) -> tuple[str, list[str]]:
     """Ответ стадии словами: строка итога и подробности."""
     if role == "sharpness_map" and isinstance(value, SharpnessMap):
         rows, cols = value.grid
-        return f"карта {rows}×{cols} плиток по {value.tile} px", []
+        return tr(
+            "карта {rows}×{cols} плиток по {tile} px", rows=rows, cols=cols, tile=value.tile
+        ), []
     if role == "face_detections" and isinstance(value, Faces):
         n = len(value.items)
-        return (f"лиц: {n}" if n else "лиц нет"), [
-            f"лицо №{k + 1}: уверенность {_pct(f.score)}" for k, f in enumerate(value.items)
+        return (tr("лиц: {n}", n=n) if n else tr("лиц нет")), [
+            tr("лицо №{n}: уверенность {pct}", n=k + 1, pct=_pct(f.score))
+            for k, f in enumerate(value.items)
         ]
     if role == "faces" and isinstance(value, Faces):
         if not value.items:
-            return "лиц нет", []
+            return tr("лиц нет"), []
         parts = []
         details = []
         for k, f in enumerate(value.items):
             state = rules.face_eyes_state(f, RULES)
-            parts.append(f"№{k + 1} — {EYES_RU.get(state, state)}")
+            parts.append(tr("№{n} — {state}", n=k + 1, state=tr(EYES_RU.get(state, state))))
             extra = []
             if f.smile is not None:
-                extra.append(f"улыбка {_pct(f.smile)}")
+                extra.append(tr("улыбка {pct}", pct=_pct(f.smile)))
             if f.head_pose is not None:
-                extra.append(f"поворот {f.head_pose.yaw:.0f}°")
-            for side, eye in (("правый", f.eye_right), ("левый", f.eye_left)):
-                if eye is not None and eye.openness is not None:
-                    extra.append(f"{side} глаз открыт на {_pct(eye.openness)}")
+                extra.append(tr("поворот {deg}°", deg=f"{f.head_pose.yaw:.0f}"))
+            if f.eye_right is not None and f.eye_right.openness is not None:
+                extra.append(tr("правый глаз открыт на {pct}", pct=_pct(f.eye_right.openness)))
+            if f.eye_left is not None and f.eye_left.openness is not None:
+                extra.append(tr("левый глаз открыт на {pct}", pct=_pct(f.eye_left.openness)))
             if extra:
-                details.append(f"лицо №{k + 1}: " + ", ".join(extra))
+                details.append(tr("лицо №{n}: {details}", n=k + 1, details=", ".join(extra)))
         return "; ".join(parts), details
     if role == "face_probes" and isinstance(value, FaceProbes):
         k = sum(1 for x in value.items if x is not None)
         if not value.items:
-            return "лиц нет — проб нет", []
-        return f"пробы в полном разрешении: {k} из {len(value.items)} лиц", []
+            return tr("лиц нет — проб нет"), []
+        return tr("пробы в полном разрешении: {k} из {n} лиц", k=k, n=len(value.items)), []
     if role == "detections" and isinstance(value, Detections):
         if not value.items:
-            return "ничего не найдено", []
-        counts = Counter(LABEL_RU.get(d.label, d.label) for d in value.items)
-        return "найдено: " + ", ".join(
-            f"{label} ×{n}" if n > 1 else label for label, n in counts.most_common()
-        ), [f"{LABEL_RU.get(d.label, d.label)}: {_pct(d.score)}" for d in value.items[:8]]
+            return tr("ничего не найдено"), []
+        counts = Counter(_label(d.label) for d in value.items)
+        found = ", ".join(f"{label} ×{n}" if n > 1 else label for label, n in counts.most_common())
+        return tr("найдено: {items}", items=found), [
+            f"{_label(d.label)}: {_pct(d.score)}" for d in value.items[:8]
+        ]
     if role == "poses" and isinstance(value, Poses):
-        return (f"поз людей: {len(value.items)}" if value.items else "людей с позой нет"), []
+        n = len(value.items)
+        return (tr("поз людей: {n}", n=n) if n else tr("людей с позой нет")), []
     if role == "animals":
         items = getattr(value, "items", ())
-        return (f"животных с позой: {len(items)}" if items else "животных нет"), []
+        return (tr("животных с позой: {n}", n=len(items)) if items else tr("животных нет")), []
     if role == "subjects" and isinstance(value, Subjects):
         if not value.items:
-            return "объектов нет: судить будет весь кадр", []
+            return tr("объектов нет: судить будет весь кадр"), []
         top = value.items[0]
-        who = LABEL_RU.get(top.label, top.label)
-        return (
-            f"объектов: {len(value.items)}; заметнее всех — {who} №{top.index + 1}"
-            f" (заметность {_pct(top.prominence)})"
-        ), [
-            f"№{s.index + 1}: {LABEL_RU.get(s.label, s.label)}, заметность {_pct(s.prominence)}"
-            + (", лицо найдено" if s.face is not None else "")
+        summary = tr(
+            "объектов: {n}; заметнее всех — {who} №{index} (заметность {pct})",
+            n=len(value.items),
+            who=_label(top.label),
+            index=top.index + 1,
+            pct=_pct(top.prominence),
+        )
+        return summary, [
+            tr(
+                "№{index}: {label}, заметность {pct}, лицо найдено"
+                if s.face is not None
+                else "№{index}: {label}, заметность {pct}",
+                index=s.index + 1,
+                label=_label(s.label),
+                pct=_pct(s.prominence),
+            )
             for s in value.items[:6]
         ]
     if role == "focus" and isinstance(value, FocusReport):
         main = rules.main_target(value, RULES)
-        frame = f"весь кадр: σ краёв {_num(value.frame.edge_sigma)} px"
+        frame = tr("весь кадр: σ краёв {sigma} px", sigma=_num(value.frame.edge_sigma))
         if main is None:
-            return "цели не найдены — резкость по всему кадру", [frame]
-        level = LEVEL_RU.get(main.target.level.name.lower(), main.target.level.name.lower())
-        who = "" if main.target.subject is None else f" (объект №{main.target.subject + 1})"
-        return f"главная цель — {level}{who}: σ краёв {_num(main.edge_sigma_frame)} px", [
-            frame,
-            f"целей измерено: {len(value.targets)}",
-        ]
+            return tr("цели не найдены — резкость по всему кадру"), [frame]
+        name = main.target.level.name.lower()
+        level = tr(LEVEL_RU.get(name, name))
+        sigma = _num(main.edge_sigma_frame)
+        summary = (
+            tr("главная цель — {level}: σ краёв {sigma} px", level=level, sigma=sigma)
+            if main.target.subject is None
+            else tr(
+                "главная цель — {level} (объект №{n}): σ краёв {sigma} px",
+                level=level,
+                n=main.target.subject + 1,
+                sigma=sigma,
+            )
+        )
+        return summary, [frame, tr("целей измерено: {n}", n=len(value.targets))]
     if role == "exposure" and isinstance(value, ExposureReport):
         tones = value.frame
         details = [
-            f"объект №{s.subject + 1}: яркость {_num(t.p50)}"
+            tr("объект №{n}: яркость {value}", n=s.subject + 1, value=_num(t.p50))
             for s in value.subjects
             if (t := s.face or s.body) is not None
         ][:4]
-        return (
-            f"яркость кадра {_num(tones.p50)}; выбито {_pct(tones.clipped)},"
-            f" провалено {_pct(tones.crushed)}"
-        ), details
+        summary = tr(
+            "яркость кадра {median}; выбито {clipped}, провалено {crushed}",
+            median=_num(tones.p50),
+            clipped=_pct(tones.clipped),
+            crushed=_pct(tones.crushed),
+        )
+        return summary, details
     if role in ("embedding", "semantic") and isinstance(value, Embedding):
-        what = "сравнения с соседями" if role == "embedding" else "тем и поиска по словам"
-        return f"отпечаток из {len(value.vector)} чисел — для {what}", []
+        n = len(value.vector)
+        if role == "embedding":
+            return tr("отпечаток из {n} чисел — для сравнения с соседями", n=n), []
+        return tr("отпечаток из {n} чисел — для тем и поиска по словам", n=n), []
     if role == "face_embeddings":
         items = getattr(value, "items", ())
-        return f"отпечатков лиц: {len(items)}", []
-    return "готово", []
+        return tr("отпечатков лиц: {n}", n=len(items)), []
+    return tr("готово"), []
 
 
 def _load(stage_output: type[Any], a: StoredArtifact) -> Any:
@@ -388,11 +422,11 @@ def _active_jobs(catalog: Catalog, shoot: ShootId) -> list[dict[str, Any]]:
         {
             "id": r["id"],
             "kind": r["kind"],
-            "kindText": JOB_RU.get(r["kind"], r["kind"]),
+            "kindText": tr(JOB_RU.get(r["kind"], r["kind"])),
             "state": r["state"],
             "done": r["done"],
             "total": r["total"],
-            "message": r["message"],
+            "message": stored(r["message"]),  # пишет фон по-русски
         }
         for r in rows
     ]
@@ -433,19 +467,32 @@ def _rel_paths(catalog: Catalog, shoot: ShootId) -> dict[PhotoId, str]:
 def _consult_text(c: VlmChoice, label: str, ids: Sequence[str], name: Any) -> tuple[str, list[str]]:
     """Ответ консультанта и проверка словами."""
     best = ids.index(c.best) + 1 if c.best in ids else 0
-    summary = f"{label}: лучший — кадр {best} ({name(c.best)}): «{c.reason}»"
-    details = [f"модель {c.model}, вопрос версии {c.prompt_version}"]
+    # причина — ответ модели как есть (вопрос задаётся по-русски, ответ — тоже)
+    summary = tr(
+        "{label}: лучший — кадр {n} ({name}): «{reason}»",
+        label=label,
+        n=best,
+        name=name(c.best),
+        reason=c.reason,
+    )
+    details = [
+        tr("модель {model}, вопрос версии {version}", model=c.model, version=c.prompt_version)
+    ]
     if c.check is not None:
         check = ids.index(c.check) + 1 if c.check in ids else 0
         details.append(
-            f"проверка — те же кадры в обратном порядке: снова кадр {check}"
+            tr("проверка — те же кадры в обратном порядке: снова кадр {n}", n=check)
             if c.check == c.best
-            else f"проверка — те же кадры в обратном порядке: кадр {check} ({name(c.check)})"
+            else tr(
+                "проверка — те же кадры в обратном порядке: кадр {n} ({name})",
+                n=check,
+                name=name(c.check),
+            )
         )
     details.append(
-        "совпало — выбор принят"
+        tr("совпало — выбор принят")
         if c.agreed
-        else "не совпало — модель не определилась, решает человек"
+        else tr("не совпало — модель не определилась, решает человек")
     )
     return summary, details
 
@@ -470,7 +517,7 @@ def photo_trace(
         )
         is None
     ):
-        raise KeyError(f"в съёмке нет кадра {photo_id}")
+        raise KeyError(tr("в съёмке нет кадра {id}", id=photo_id))
     rel = _rel_paths(catalog, shoot.id)
 
     def name(p: str) -> str:
@@ -492,16 +539,17 @@ def photo_trace(
             failed_input = any(states.get(d.name) in ("error", "blocked") for d in stage.requires)
             status: Status = "blocked" if failed_input else ("running" if analyzing else "pending")
             text = (
-                "не считается: вход с ошибкой"
+                tr("не считается: вход с ошибкой")
                 if failed_input
-                else ("ждёт: идёт анализ съёмки" if analyzing else "ещё не считалось")
+                else (tr("ждёт: идёт анализ съёмки") if analyzing else tr("ещё не считалось"))
             )
             states[role] = status
             steps.append(_step(role, "perception", actor, status, text))
             continue
         if a.status == "error":
             states[role] = "error"
-            steps.append(_step(role, "perception", actor, "error", a.error or "ошибка", artifact=a))
+            error = stored(a.error) if a.error else tr("ошибка")
+            steps.append(_step(role, "perception", actor, "error", error, artifact=a))
             continue
         states[role] = "ok"
         summary, details = _perceived(role, _load(stage.provides.output, a))
@@ -516,30 +564,40 @@ def photo_trace(
         actor = ACTORS["series"]
         if mine is None:
             status = "running" if analyzing else "pending"
-            text = "кадр ещё не в серии: серии считаются, когда готовы все кадры"
+            text = tr("кадр ещё не в серии: серии считаются, когда готовы все кадры")
             steps.append(_step("series", "series", actor, status, text, artifact=series_a))
         else:
             pos = mine.photos.index(pid) + 1
             details = []
             if mine.boundary is not None:
                 b = mine.boundary
-                why = CUT_RU.get(b.cut, b.cut)
+                why = tr(CUT_RU.get(b.cut, b.cut))
                 if b.similarity is not None and mine.threshold is not None:
-                    why += (
-                        f": сходство с прежней серией {_num(b.similarity)}"
-                        f" при пороге съёмки {_num(mine.threshold)}"
+                    why = tr(
+                        "{why}: сходство с прежней серией {similarity} при пороге съёмки"
+                        " {threshold}",
+                        why=why,
+                        similarity=_num(b.similarity),
+                        threshold=_num(mine.threshold),
                     )
-                details.append(f"отделена от предыдущей — {why}")
+                details.append(tr("отделена от предыдущей — {why}", why=why))
             elif len(series_set.items) > 1 if series_set else False:
-                details.append("первая серия своей камеры")
-            details.append(f"сходство соседних кадров внутри — {_num(mine.cohesion)}")
+                details.append(tr("первая серия своей камеры"))
+            details.append(
+                tr("сходство соседних кадров внутри — {value}", value=_num(mine.cohesion))
+            )
             if mine.weakest is not None:
-                details.append(f"самый непохожий кадр серии — {_num(mine.weakest)}")
+                details.append(tr("самый непохожий кадр серии — {value}", value=_num(mine.weakest)))
             size = len(mine.photos)
             text = (
-                "одиночный кадр: сравнивать не с чем"
+                tr("одиночный кадр: сравнивать не с чем")
                 if size == 1
-                else f"серия №{mine.index + 1}: {frames(size)}, этот — {pos}-й по времени"
+                else tr(
+                    "серия №{n}: {photos}, этот — {pos}-й по времени",
+                    n=mine.index + 1,
+                    photos=frames(size),
+                    pos=pos,
+                )
             )
             steps.append(_step("series", "series", actor, "ok", text, details, artifact=series_a))
 
@@ -558,7 +616,7 @@ def photo_trace(
                     "judge",
                     JUDGE,
                     status,
-                    "оценки ещё нет: ждёт серий и измерений",
+                    tr("оценки ещё нет: ждёт серий и измерений"),
                     artifact=ranking_a,
                 )
             )
@@ -577,7 +635,7 @@ def photo_trace(
                         "judge",
                         JUDGE,
                         "pending",
-                        "кадр пришёл после оценки — она пересчитается",
+                        tr("кадр пришёл после оценки — она пересчитается"),
                         artifact=ranking_a,
                     )
                 )
@@ -593,20 +651,29 @@ def photo_trace(
                 verdict = next(v for v in series.verdicts if v.photo == pid)
                 details = []
                 if verdict.outcome is not None:
+                    outcome = verdict.outcome.value
                     details.append(
-                        "исход: " + OUTCOME_RU.get(verdict.outcome.value, verdict.outcome.value)
+                        tr("исход: {outcome}", outcome=tr(OUTCOME_RU.get(outcome, outcome)))
                     )
                 if verdict.analyzed and len(series.verdicts) > 1:
                     details.append(
-                        f"место {verdict.rank} из {len(series.verdicts)},"
-                        f" балл {_num(verdict.score)}"
+                        tr(
+                            "место {rank} из {n}, балл {score}",
+                            rank=verdict.rank,
+                            n=len(series.verdicts),
+                            score=_num(verdict.score),
+                        )
                     )
                 for f in verdict.findings:
                     e = effect(f, verdict)
                     tag = {"reject": "брак", "warn": "снижает балл", "info": "пометка"}[e]
                     details.append(
-                        f"находка: {finding_text(f, subjects.get(pid))},"
-                        f" сила {_pct(f.severity)} — {tag}"
+                        tr(
+                            "находка: {text}, сила {pct} — {tag}",
+                            text=finding_text(f, subjects.get(pid)),
+                            pct=_pct(f.severity),
+                            tag=tr(tag),
+                        )
                     )
                 strongest = sorted(verdict.contributions, key=lambda c: -abs(c.amount))
                 for c in strongest[:4]:
@@ -614,16 +681,20 @@ def photo_trace(
                         continue
                     sign = "+" if c.amount > 0 else "−"
                     details.append(
-                        f"вклад: {FEATURE_TEXT.get(c.feature, c.feature)}"
-                        f" {sign}{_num(abs(c.amount))}"
+                        tr(
+                            "вклад: {feature} {amount}",
+                            feature=tr(FEATURE_TEXT.get(c.feature, c.feature)),
+                            amount=f"{sign}{_num(abs(c.amount))}",
+                        )
                     )
+                value_text = tr(VALUE_RU.get(vote.value, vote.value))
                 steps.append(
                     _step(
                         "judge",
                         "judge",
                         JUDGE,
                         "ok",
-                        f"{VALUE_RU.get(vote.value, vote.value)}: {vote.reason}",
+                        f"{value_text}: {vote.reason}",
                         details,
                         artifact=ranking_a,
                     )
@@ -652,28 +723,34 @@ def photo_trace(
     for fb in feedback:
         if fb.kind is Disagreement.PREFER and fb.photo == pid:
             details.append(
-                f"не согласен с судьёй: этот лучше, чем {name(fb.other or '')}"
-                " — пара для калибровки"
+                tr(
+                    "не согласен с судьёй: этот лучше, чем {name} — пара для калибровки",
+                    name=name(fb.other or ""),
+                )
             )
         elif fb.kind is Disagreement.PREFER:
             details.append(
-                f"не согласен с судьёй: {name(fb.photo)} лучше этого — пара для калибровки"
+                tr(
+                    "не согласен с судьёй: {name} лучше этого — пара для калибровки",
+                    name=name(fb.photo),
+                )
             )
         else:
-            details.append("не согласен с судьёй: это не брак — метка для калибровки")
+            details.append(tr("не согласен с судьёй: это не брак — метка для калибровки"))
     if mine_d.is_default and not feedback:
-        steps.append(_step("human", "human", HUMAN, "waiting", "ещё не смотрел этот кадр"))
+        steps.append(_step("human", "human", HUMAN, "waiting", tr("ещё не смотрел этот кадр")))
     else:
         parts = []
         if mine_d.choice is not None:
-            parts.append(CHOICE_RU[mine_d.choice.value])
+            parts.append(tr(CHOICE_RU[mine_d.choice.value]))
         if mine_d.rating:
             parts.append("★" * mine_d.rating)
         if mine_d.color is not None:
-            parts.append(f"метка {mine_d.color.value}")
+            parts.append(tr("метка {color}", color=mine_d.color.value))
         at, device = times.get(pid, (None, None))
-        who = devices.get(device or "", "этот компьютер" if device in (None, "local") else device)
-        text = (", ".join(parts) or "только несогласие") + (f" — {who}" if parts else "")
+        here = tr("этот компьютер") if device in (None, "local") else device
+        who = devices.get(device or "", here)
+        text = (", ".join(parts) or tr("только несогласие")) + (f" — {who}" if parts else "")
         steps.append(_step("human", "human", HUMAN, "ok", text, details, at=at))
 
     # 5. итог — тем же правилом, что манифест: выбор человека главнее, его «лучший» в серии
@@ -682,15 +759,16 @@ def photo_trace(
     if series_votes:
         series_of = {p: tuple(series_votes) for p in series_votes}
         value = final_values(series_votes, decisions, series_of)[pid]
-        source = "решение человека" if mine_d.choice is not None else "решение системы"
-        final = {"value": value, "text": VALUE_RU.get(value, value), "source": source}
+        source = tr("решение человека") if mine_d.choice is not None else tr("решение системы")
+        value_text = tr(VALUE_RU.get(value, value))
+        final = {"value": value, "text": value_text, "source": source}
         steps.append(
             _step(
                 "final",
                 "final",
                 HUMAN if mine_d.choice is not None else JUDGE,
                 "ok",
-                f"итог: {VALUE_RU.get(value, value)} — {source}",
+                tr("итог: {value} — {source}", value=value_text, source=source),
             )
         )
     return {
@@ -702,7 +780,9 @@ def photo_trace(
         "steps": steps,
         "series": members,
         "final": final,
-        "actors": {k: {"name": a.name, "kind": a.kind, "what": a.what} for k, a in ACTORS.items()},
+        "actors": {
+            k: {"name": tr(a.name), "kind": a.kind, "what": tr(a.what)} for k, a in ACTORS.items()
+        },
     }
 
 
@@ -729,12 +809,12 @@ def _doubt_and_consultant(
     candidates = groups.get(raw_series.series)
     if candidates is None:
         if len(raw_series.verdicts) <= 1:
-            text = "сомнений нет: кадр один"
+            text = tr("сомнений нет: кадр один")
         else:
-            text = "уверен: лучший заметно лучше остальных — консультант не нужен"
+            text = tr("уверен: лучший заметно лучше остальных — консультант не нужен")
         return [
             _step("doubt", "doubt", JUDGE, "ok", text),
-            _step("consultant", "consultant", CONSULTANT, "skipped", "не звали: судья уверен"),
+            _step("consultant", "consultant", CONSULTANT, "skipped", tr("не звали: судья уверен")),
         ]
     ids = [str(p) for p in candidates]
     listed = ", ".join(f"{k + 1} — {name(p)}" for k, p in enumerate(ids))
@@ -744,12 +824,15 @@ def _doubt_and_consultant(
             "doubt",
             JUDGE,
             "ok",
-            f"сомневаюсь: равноценны {frames(len(ids))} — различия только при 100 %; сам не решаю",
-            [f"кандидаты: {listed}"],
+            tr(
+                "сомневаюсь: равноценны {photos} — различия только при 100 %; сам не решаю",
+                photos=frames(len(ids)),
+            ),
+            [tr("кандидаты: {list}", list=listed)],
         )
     ]
     found = answers.get(candidates_key(ids))
-    label = f"серия №{raw_series.series + 1}"
+    label = tr("серия №{n}", n=raw_series.series + 1)
     if found is not None:
         c, at = found
         summary, details = _consult_text(c, label, ids, name)
@@ -774,7 +857,7 @@ def _doubt_and_consultant(
                 "consultant",
                 CONSULTANT,
                 "running",
-                "спрашиваю сейчас — ход ниже, в журнале",
+                tr("спрашиваю сейчас — ход ниже, в журнале"),
             )
         )
     elif vlm_model:
@@ -784,7 +867,7 @@ def _doubt_and_consultant(
                 "consultant",
                 CONSULTANT,
                 "waiting",
-                f"можно спросить ({vlm_model}): «Спросить модель» в сетке",
+                tr("можно спросить ({model}): «Спросить модель» в сетке", model=vlm_model),
             )
         )
     else:
@@ -794,7 +877,7 @@ def _doubt_and_consultant(
                 "consultant",
                 CONSULTANT,
                 "skipped",
-                "не подключён (serve --vlm-model): решает человек",
+                tr("не подключён (serve --vlm-model): решает человек"),
             )
         )
     return out
@@ -821,8 +904,8 @@ def journal(
 
     def who(device: str | None) -> str:
         if device in (None, "local"):
-            return "этот компьютер"
-        return devices.get(device, "устройство")
+            return tr("этот компьютер")
+        return devices.get(device, tr("устройство"))
 
     entries: list[dict[str, Any]] = []
 
@@ -840,9 +923,7 @@ def journal(
         entries.append(
             {
                 "at": at,
-                "actor": actor.name,
-                "kind": actor.kind,
-                "kindText": KIND_TEXT[actor.kind],
+                **_actor_json(actor),
                 "text": text,
                 "photo": photo,
                 "photoName": None if photo is None else name(photo),
@@ -852,19 +933,23 @@ def journal(
         )
 
     row = catalog.fetch_one("SELECT created_at FROM shoots WHERE id = ?", (shoot.id,))
-    add(row["created_at"] if row else None, SYSTEM, f"съёмка «{shoot.name}» создана")
+    add(row["created_at"] if row else None, SYSTEM, tr("съёмка «{name}» создана", name=shoot.name))
     for b in catalog.fetch(
         "SELECT b.id, b.device_id, b.state, b.created_at, b.committed_at,"
         " (SELECT count(*) FROM batch_files f WHERE f.batch_id = b.id) AS files"
         " FROM batches AS b WHERE b.shoot_id = ? ORDER BY b.created_at",
         (shoot.id,),
     ):
-        add(b["created_at"], SYSTEM, f"{who(b['device_id'])} объявил пакет: файлов {b['files']}")
+        add(
+            b["created_at"],
+            SYSTEM,
+            tr("{who} объявил пакет: файлов {n}", who=who(b["device_id"]), n=b["files"]),
+        )
         if b["committed_at"]:
             add(
                 b["committed_at"],
                 SYSTEM,
-                f"{who(b['device_id'])}: пакет загружен целиком",
+                tr("{who}: пакет загружен целиком", who=who(b["device_id"])),
                 level="ok",
             )
 
@@ -893,10 +978,21 @@ def journal(
             continue
         perceived = max(perceived, int(r["n"]))
         where = f", {r['dev']}" if r["dev"] else ""
-        text = f"посмотрел {frames(int(r['n']))} — {_seconds(r['avg_s'])} на кадр{where}"
+        text = tr(
+            "посмотрел {photos} — {time} на кадр{where}",
+            photos=frames(int(r["n"])),
+            time=_seconds(r["avg_s"]),
+            where=where,
+        )
         if r["err"]:
-            text += f"; ошибок {r['err']}"
-        add(r["t1"], actor, text, level="error" if r["err"] else "info", details=[actor.what])
+            text = tr("{text}; ошибок {n}", text=text, n=r["err"])
+        add(
+            r["t1"],
+            actor,
+            text,
+            level="error" if r["err"] else "info",
+            details=[tr(actor.what)],
+        )
 
     series_set, series_a = _shoot_value(catalog, shoot.id, display, "series", SeriesSet)
     if series_set is not None and series_a is not None:
@@ -904,8 +1000,12 @@ def journal(
         add(
             series_a.created_at,
             ACTORS["series"],
-            f"{frames(sum(len(s.photos) for s in series_set.items))}"
-            f" → серий {len(series_set.items)} (одиночных {singles})",
+            tr(
+                "{photos} → серий {n} (одиночных {singles})",
+                photos=frames(sum(len(s.photos) for s in series_set.items)),
+                n=len(series_set.items),
+                singles=singles,
+            ),
         )
     raw, ranking_a = _shoot_value(catalog, shoot.id, display, "ranking", ShootRanking)
     series_label: dict[str, str] = {}
@@ -924,23 +1024,31 @@ def journal(
         add(
             ranking_a.created_at,
             JUDGE,
-            f"оценил серии: лучших {best}, брак {rejected}, спорных {disputed_n}",
+            tr(
+                "оценил серии: лучших {best}, брак {rejected}, спорных {disputed}",
+                best=best,
+                rejected=rejected,
+                disputed=disputed_n,
+            ),
             level="ok",
         )
         for series, candidates in groups:
             ids = [str(p) for p in candidates]
-            label = f"серия №{series + 1}"
+            label = tr("серия №{n}", n=series + 1)
             series_label[candidates_key(ids)] = label
             add(
                 ranking_a.created_at,
                 JUDGE,
-                f"сомневаюсь в серии №{series + 1}: равноценны {', '.join(name(p) for p in ids)}"
-                " — сам не решаю",
+                tr(
+                    "сомневаюсь в серии №{n}: равноценны {names} — сам не решаю",
+                    n=series + 1,
+                    names=", ".join(name(p) for p in ids),
+                ),
                 photo=ids[0],  # кадры по месту: первый — лучший по баллу судьи
                 level="doubt",
             )
         for c, at in catalog.vlm_answers(shoot.id):
-            label = series_label.get(c.key, "серия")
+            label = series_label.get(c.key, tr("серия"))
             summary, details = _consult_text(c, label, list(c.candidates), name)
             add(
                 at,
@@ -951,18 +1059,19 @@ def journal(
                 details=details,
             )
 
+    edit_ops = {
+        "together": "кадр присоединён к серии",
+        "apart": "кадр отделён в свою серию",
+        "merge": "серии объединены",
+    }
     for e in catalog.edits(shoot_scope(shoot.id), "series"):
-        op = {
-            "together": "кадр присоединён к серии",
-            "apart": "кадр отделён в свою серию",
-            "merge": "серии объединены",
-        }
+        unit = name(e.unit) if len(e.unit) == 32 else e.unit
         add(
             e.at,
             HUMAN,
-            f"{op.get(e.op.value, e.op.value)}: {name(e.unit) if len(e.unit) == 32 else e.unit}",
+            f"{tr(edit_ops.get(e.op.value, e.op.value))}: {unit}",
             photo=e.unit if len(e.unit) == 32 else None,
-            details=["правка серий — серии пересчитаны с ней"],
+            details=[tr("правка серий — серии пересчитаны с ней")],
         )
     for r in catalog.fetch(
         "SELECT photo_id, choice, rating, color, device_id, updated_at FROM decisions"
@@ -971,13 +1080,13 @@ def journal(
     ):
         parts = []
         if r["choice"]:
-            parts.append(CHOICE_RU.get(r["choice"], r["choice"]))
+            parts.append(tr(CHOICE_RU.get(r["choice"], r["choice"])))
         if r["rating"]:
             parts.append("★" * int(r["rating"]))
         if r["color"]:
-            parts.append(f"метка {r['color']}")
+            parts.append(tr("метка {color}", color=r["color"]))
         if not parts:
-            parts.append("решение снято")
+            parts.append(tr("решение снято"))
         add(
             r["updated_at"],
             HUMAN,
@@ -987,28 +1096,45 @@ def journal(
         )
     for f in catalog.feedback(shoot.id):
         text = (
-            f"не согласен: {name(f.photo)} лучше, чем {name(f.other or '')}"
+            tr("не согласен: {a} лучше, чем {b}", a=name(f.photo), b=name(f.other or ""))
             if f.kind is Disagreement.PREFER
-            else f"не согласен: {name(f.photo)} — не брак"
+            else tr("не согласен: {name} — не брак", name=name(f.photo))
         )
-        add(f.created_at, HUMAN, text, photo=f.photo, level="warn", details=["пара для калибровки"])
+        add(
+            f.created_at,
+            HUMAN,
+            text,
+            photo=f.photo,
+            level="warn",
+            details=[tr("пара для калибровки")],
+        )
     for j in catalog.fetch(
         "SELECT id, kind, state, result, error, created_at, started_at, finished_at FROM jobs"
         " WHERE shoot_id = ? ORDER BY id DESC LIMIT 40",
         (shoot.id,),
     ):
-        what = JOB_RU.get(j["kind"], j["kind"])
-        add(j["started_at"], SYSTEM, f"начато: {what}")
+        what = tr(JOB_RU.get(j["kind"], j["kind"]))
+        add(j["started_at"], SYSTEM, tr("начато: {what}", what=what))
         if j["finished_at"]:
             if j["state"] == "failed":
-                add(j["finished_at"], SYSTEM, f"{what}: ошибка — {j['error'] or ''}", level="error")
+                error = stored(j["error"] or "")  # пишет фон по-русски
+                add(
+                    j["finished_at"],
+                    SYSTEM,
+                    tr("{what}: ошибка — {error}", what=what, error=error),
+                    level="error",
+                )
             elif j["state"] == "cancelled":
-                add(j["finished_at"], SYSTEM, f"{what}: отменено", level="warn")
+                add(j["finished_at"], SYSTEM, tr("{what}: отменено", what=what), level="warn")
             else:
                 add(
                     j["finished_at"],
                     SYSTEM,
-                    f"{what}: готово{_job_result(j['kind'], j['result'])}",
+                    tr(
+                        "{what}: готово{result}",
+                        what=what,
+                        result=_job_result(j["kind"], j["result"]),
+                    ),
                     level="ok",
                 )
     entries.sort(key=lambda e: (e["at"], 0 if e["kind"] == "system" else 1))
@@ -1053,20 +1179,20 @@ def _job_result(kind: str, raw: str | None) -> str:
     parts = []
     if kind == "analyze":
         if r.get("computed") is not None:
-            parts.append(f"посчитано результатов {r['computed']}")
+            parts.append(tr("посчитано результатов {n}", n=r["computed"]))
         if r.get("seconds") is not None:
-            parts.append(f"за {_seconds(float(r['seconds']))}")
+            parts.append(tr("за {time}", time=_seconds(float(r["seconds"]))))
     elif kind == "refine":
         for key, text in (
-            ("series", "спорных"),
-            ("asked", "спрошено"),
-            ("cached", "из памяти"),
-            ("undecided", "не определилась"),
+            ("series", "спорных {n}"),
+            ("asked", "спрошено {n}"),
+            ("cached", "из памяти {n}"),
+            ("undecided", "не определилась {n}"),
         ):
             if r.get(key):
-                parts.append(f"{text} {r[key]}")
+                parts.append(tr(text, n=r[key]))
     elif r.get("seconds") is not None:
-        parts.append(f"за {_seconds(float(r['seconds']))}")
+        parts.append(tr("за {time}", time=_seconds(float(r["seconds"]))))
     return (": " + ", ".join(parts)) if parts else ""
 
 

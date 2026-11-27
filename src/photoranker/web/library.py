@@ -54,6 +54,7 @@ from photoranker.domain.subjects import (
     Subjects,
     TargetLevel,
 )
+from photoranker.i18n import decimal, tr
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
 from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope, shoot_scope
@@ -101,25 +102,30 @@ class NotFound(KeyError):
     pass
 
 
+class NoAssessment(ValueError):
+    """Оценки съёмки нет: несогласию не с чем спорить (409)."""
+
+
 # ---- чистые функции: из доменных типов в данные для страницы ----------------------------
 
 
 def shutter_text(seconds: float) -> str:
     if seconds >= 1:
-        return f"{seconds:g} с"
-    return f"1/{round(1 / seconds)} с"
+        return tr("{n} с", n=f"{seconds:g}")
+    return tr("{n} с", n=f"1/{round(1 / seconds)}")
 
 
 def exposure_text(c: CaptureInfo) -> str:
+    """Выдержка, диафрагма, ISO, фокусное — на языке запроса (единицы и дробная часть)."""
     parts = []
     if c.exposure_time_s:
         parts.append(shutter_text(c.exposure_time_s))
     if c.f_number:
-        parts.append(f"f/{c.f_number:g}".replace(".", ","))
+        parts.append(f"f/{decimal(f'{c.f_number:g}')}")
     if c.iso:
         parts.append(f"ISO {c.iso}")
     if c.focal_length_mm:
-        parts.append(f"{c.focal_length_mm:g} мм".replace(".", ","))
+        parts.append(tr("{n} мм", n=decimal(f"{c.focal_length_mm:g}")))
     return " · ".join(parts)
 
 
@@ -504,7 +510,7 @@ class Library:
         with self._lock:
             shoot = self._catalog.shoot_by_id(ShootId(shoot_id))
         if shoot is None:
-            raise NotFound(f"нет съёмки {shoot_id}")
+            raise NotFound(tr("нет съёмки {id}", id=shoot_id))
         return shoot
 
     def items(self, shoot: Shoot) -> list[Item]:
@@ -781,7 +787,7 @@ class Library:
         with self._lock:
             found = self._catalog.shoot_photo_by_id(shoot.id, PhotoId(photo_id))
         if found is None:
-            raise NotFound(f"в съёмке нет кадра {photo_id!r}")
+            raise NotFound(tr("в съёмке нет кадра {id}", id=repr(photo_id)))
         loc, rec = found
         return Item(loc, rec, shoot.root / loc.rel_path)
 
@@ -949,7 +955,7 @@ class Library:
     def heatmap_png(self, photo_id: str, measure: Literal["log_ratio", "edge_sigma"]) -> bytes:
         m = self._load(PhotoId(photo_id), "sharpness_map", SharpnessMap)
         if m is None:
-            raise NotFound("карты резкости для кадра нет")
+            raise NotFound(tr("карты резкости для кадра нет"))
         buf = io.BytesIO()
         Image.fromarray(tile_rgba(m, measure), "RGBA").save(buf, format="PNG", optimize=True)
         return buf.getvalue()
@@ -966,7 +972,7 @@ class Library:
             (pid,),
         )
         if record is None:
-            raise NotFound("нет такой фотографии")
+            raise NotFound(tr("нет такой фотографии"))
         changed = False
         for row in paths:
             path = Path(row["root"]) / row["rel_path"]
@@ -979,8 +985,8 @@ class Library:
                 continue
             return record, path
         if changed:
-            raise NotFound("исходный файл изменился: запустите проверку новых файлов съёмки")
-        raise NotFound("файл не найден: съёмку переместили или удалили?")
+            raise NotFound(tr("исходный файл изменился: запустите проверку новых файлов съёмки"))
+        raise NotFound(tr("файл не найден: съёмку переместили или удалили?"))
 
     # -- решения --
 
@@ -1004,7 +1010,7 @@ class Library:
                 for photo_id in ids:
                     pid = PhotoId(photo_id)
                     if pid not in members:
-                        raise NotFound(f"в съёмке нет кадра {pid!r}")
+                        raise NotFound(tr("в съёмке нет кадра {id}", id=repr(pid)))
                     out.append(
                         {
                             "shoot_id": sid,
@@ -1045,11 +1051,11 @@ class Library:
         *,
         device_id: str | None = None,
     ) -> dict[str, Any]:
-        """Несогласие с нынешней оценкой съёмки; оценки нет — ValueError: не с чем спорить."""
+        """Несогласие с нынешней оценкой съёмки; оценки нет — NoAssessment: не с чем спорить."""
         shoot = self.shoot(shoot_id)
         ranked = self._ranking(shoot.id)
         if ranked is None:
-            raise ValueError("оценки съёмки нет: несогласие не с чем сравнить")
+            raise NoAssessment(tr("оценки съёмки нет: несогласие не с чем сравнить"))
         with self._lock:
             try:
                 f = self._catalog.add_feedback(
@@ -1068,7 +1074,7 @@ class Library:
         shoot = self.shoot(shoot_id)
         with self._lock:
             if not self._catalog.remove_feedback(shoot.id, feedback_id):
-                raise NotFound(f"нет несогласия {feedback_id}")
+                raise NotFound(tr("нет несогласия {id}", id=feedback_id))
 
     def patch_decisions(
         self,
@@ -1171,7 +1177,7 @@ def copy_selection(
     dest = dest.expanduser().resolve()
     root = shoot_root.resolve()
     if dest == root or root in dest.parents:
-        raise ValueError("папка экспорта не может лежать внутри съёмки")
+        raise ValueError(tr("папка экспорта не может лежать внутри съёмки"))
     report = CopyReport(conflicts=[], missing=[])
     assert report.conflicts is not None and report.missing is not None
     for n, f in enumerate(files):

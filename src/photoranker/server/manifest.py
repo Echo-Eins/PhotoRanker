@@ -42,9 +42,16 @@ from photoranker.domain.photo import (
 from photoranker.domain.ranking import Outcome, PhotoVerdict, SeriesRanking, ShootRanking
 from photoranker.domain.sharpness import FocusReport
 from photoranker.domain.subjects import Face, Faces, SubjectCategory, Subjects, TargetLevel
+from photoranker.i18n import stored, tr, using
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
-from photoranker.server.groups import Group, GroupKind, groups, library_groups_for
+from photoranker.server.groups import (
+    Group,
+    GroupKind,
+    groups,
+    library_groups_for,
+    shown_name,
+)
 from photoranker.server.query import PhotoFacts, QueryError, parse
 from photoranker.server.regroup import refresh_shoot
 from photoranker.storage.catalog import Catalog, shoot_scope
@@ -129,28 +136,30 @@ def effect(f: Finding, verdict: PhotoVerdict | None) -> str:
 
 
 def finding_text(f: Finding, subjects: Subjects | None) -> str:
-    text = FINDING_TEXT.get(f.code, f.code.value)
+    """Находка словами на языке запроса (словарь FINDING_TEXT — по-русски, как у страницы)."""
+    text = tr(FINDING_TEXT.get(f.code, f.code.value))
     if f.subject is None:
         return text
     kind = None
     if subjects is not None:
         kind = next((s.category for s in subjects.items if s.index == f.subject), None)
-    who = "у объекта"
+    n = f.subject + 1
     if kind is SubjectCategory.PERSON:
-        who = "у человека"
-    elif kind is SubjectCategory.ANIMAL:
-        who = "у животного"
-    return f"{text} {who} №{f.subject + 1}"
+        return tr("{finding} у человека №{n}", finding=text, n=n)
+    if kind is SubjectCategory.ANIMAL:
+        return tr("{finding} у животного №{n}", finding=text, n=n)
+    return tr("{finding} у объекта №{n}", finding=text, n=n)
 
 
 def _reject_texts(v: PhotoVerdict, subjects: Subjects | None) -> str:
     bad = [f for f in v.findings if effect(f, v) == "reject"] or list(v.findings)
-    return ", ".join(finding_text(f, subjects) for f in bad[:3]) or "тяжёлые находки"
+    return ", ".join(finding_text(f, subjects) for f in bad[:3]) or tr("тяжёлые находки")
 
 
 def system_votes(
     ranking: ShootRanking | None, subjects: Mapping[PhotoId, Subjects]
 ) -> dict[PhotoId, tuple[SystemVote, SeriesRanking]]:
+    """Голос системы за каждый кадр; причина — на языке запроса."""
     out: dict[PhotoId, tuple[SystemVote, SeriesRanking]] = {}
     if ranking is None:
         return out
@@ -160,21 +169,36 @@ def system_votes(
         for v in s.verdicts:
             subj = subjects.get(v.photo)
             if not v.analyzed:
-                value, reason = "review", "Кадр ещё не проанализирован"
+                value, reason = "review", tr("Кадр ещё не проанализирован")
             elif v.rank == 1 and v.rejected and size > 1:
                 value = "review"
-                reason = "Брак у всех кадров серии; этот — наименьший: " + _reject_texts(v, subj)
+                reason = tr(
+                    "Брак у всех кадров серии; этот — наименьший: {findings}",
+                    findings=_reject_texts(v, subj),
+                )
             elif v.rejected:
-                value, reason = "reject", "Брак: " + _reject_texts(v, subj)
+                value, reason = "reject", tr("Брак: {findings}", findings=_reject_texts(v, subj))
             elif v.rank == 1:
                 value = "best"
-                reason = "Одиночный кадр без брака" if size == 1 else f"Лучший в серии из {size}"
+                reason = (
+                    tr("Одиночный кадр без брака")
+                    if size == 1
+                    else tr("Лучший в серии из {n}", n=size)
+                )
                 if equal and v.note:
-                    reason += f"; из {equal + 1} равноценных выбрала модель: {v.note}"
+                    # заметка — ответ модели как есть
+                    reason = tr(
+                        "{reason}; из {n} равноценных выбрала модель: {note}",
+                        reason=reason,
+                        n=equal + 1,
+                        note=v.note,
+                    )
                 elif equal:
-                    reason += f"; равноценных ему — {equal}: выбор за вами"
+                    reason = tr(
+                        "{reason}; равноценных ему — {n}: выбор за вами", reason=reason, n=equal
+                    )
             elif v.outcome is Outcome.EQUAL:
-                value, reason = "review", "Равноценен лучшему: различия только при 100 %"
+                value, reason = "review", tr("Равноценен лучшему: различия только при 100 %")
             else:
                 value = "keep"
                 worst = sorted(
@@ -184,13 +208,23 @@ def system_votes(
                 if worst:
                     detail = finding_text(worst[0], subj)
                 elif rel.get("focus.visible") and v.sharpness is not None:
-                    detail = f"мягче лучшего на экране: резкость {round(100 * v.sharpness)} %"
+                    detail = tr(
+                        "мягче лучшего на экране: резкость {pct} %", pct=round(100 * v.sharpness)
+                    )
                 elif v.sharpness is not None and v.sharpness < 0.95:
-                    detail = f"резкость при 100 % — {round(100 * v.sharpness)} % от лучшего"
+                    detail = tr(
+                        "резкость при 100 % — {pct} % от лучшего", pct=round(100 * v.sharpness)
+                    )
                 else:
-                    detail = "ниже лучшего по баллу"
-                kind = "запасной" if v.outcome is Outcome.SPARE else "слабее лучшего"
-                reason = f"{v.rank}-й из {size}, {kind}: {detail}"
+                    detail = tr("ниже лучшего по баллу")
+                kind = tr("запасной") if v.outcome is Outcome.SPARE else tr("слабее лучшего")
+                reason = tr(
+                    "{rank}-й из {n}, {kind}: {detail}",
+                    rank=v.rank,
+                    n=size,
+                    kind=kind,
+                    detail=detail,
+                )
             vote = SystemVote(
                 value,
                 v.rank if v.analyzed else None,
@@ -242,7 +276,7 @@ def with_duplicates(
         out[dup] = _replace(
             out[dup],
             value="duplicate",
-            reason="Другая версия того же снимка: основная — больше пикселей или байт",
+            reason=tr("Другая версия того же снимка: основная — больше пикселей или байт"),
         )
     return out
 
@@ -302,7 +336,7 @@ def refresh(catalog: Catalog, shoot: Shoot, display: Pipeline) -> Shoot:
     refresh_shoot(catalog, shoot.id, display)
     fresh = catalog.shoot_by_id(shoot.id)
     if fresh is None:
-        raise KeyError(f"нет съёмки {shoot.id}")
+        raise KeyError(tr("нет съёмки {id}", id=shoot.id))
     return fresh
 
 
@@ -341,9 +375,9 @@ def build(
         ranking = vlm.apply(ranking, catalog.vlm_choices(shoot.id))
     voted = system_votes(ranking, subjects)
     no_ranking = (
-        "Оценки нет: модели не установлены"
+        tr("Оценки нет: модели не установлены")
         if not display.has("ranking")
-        else "Оценки ещё нет: кадр не попал в расчёт серий"
+        else tr("Оценки ещё нет: кадр не попал в расчёт серий")
     )
     votes = {p: voted[p][0] if p in voted else _no_vote(no_ranking) for p in records}
     duplicate_of = duplicates(catalog, shoot, set(records))
@@ -672,7 +706,7 @@ def _photo(
                 "value": _r(x.value),
                 "weight": x.weight,
                 "amount": _r(x.amount),
-                "text": FEATURE_TEXT.get(x.feature, x.feature),
+                "text": tr(FEATURE_TEXT.get(x.feature, x.feature)),
             }
             for x in v.contributions
         ],
@@ -705,12 +739,18 @@ def _photo(
         "groups": [g.id for g in member_of],
         "duplicate_of": duplicate_of,
         "place": next(
-            ({"id": g.id, "name": g.name} for g in member_of if g.kind is GroupKind.PLACE), None
+            (
+                {"id": g.id, "name": shown_name(g.name, g.name_source)}
+                for g in member_of
+                if g.kind is GroupKind.PLACE
+            ),
+            None,
         ),
         "ui_path": f"/#/s/{shoot.id}/p/{pid}",
     }
 
 
+# имена выводимых групп — автоматические: хранятся по-русски, переводятся при выдаче (_group)
 DECISION_GROUPS = {
     "best": "Лучшие",
     "keep": "Оставить",
@@ -805,6 +845,12 @@ def photo_facts(
     by_kind: dict[str, list[tuple[str, str]]] = {}
     for g in member_of:
         by_kind.setdefault(g.kind.value, []).append((g.id, g.name))
+        if g.name_source == "auto":
+            # запрос находит автоматическое имя на обоих языках: «тема:Закаты», «theme:Sunsets»
+            with using("en"):
+                english = stored(g.name)
+            if english != g.name:
+                by_kind[g.kind.value].append((g.id, english))
     t = rec.capture.captured_at
     return PhotoFacts(
         pid,
@@ -944,7 +990,7 @@ def _group(
         "id": g.id,
         "revision": revisions.get(("group", g.id), 0),
         "kind": g.kind.value,
-        "name": g.name,
+        "name": shown_name(g.name, g.name_source),
         "name_source": g.name_source,
         "parent": g.parent,
         "size": len(members),
@@ -989,7 +1035,7 @@ def to_csv(manifest: Mapping[str, Any]) -> bytes:
                 _cell(c["focal_mm"]), _cell(c["f_number"]), _cell(c["exposure_s"]), _cell(c["iso"]),
                 d["value"], d["source"], d["rating"], d["color"] or "", s["value"],
                 _cell(s["rank"]), _cell(s["of"]), _cell(s["score"]),
-                "да" if s["contested"] else "", s["reason"],
+                tr("да") if s["contested"] else "", s["reason"],
                 names.get(series, "") if series else "", "", "", "",
                 "", "; ".join((p["animals"] or {}).get("labels", [])),
                 "; ".join(f["code"] for f in p["findings"]), "; ".join(p["keywords"]),

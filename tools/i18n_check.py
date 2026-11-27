@@ -47,6 +47,16 @@ USER_FACING = (
     "web/library.py",
     "domain/findings.py",
     "refine.py",
+    # ошибки умных альбомов и графа Атласа, сопряжения и загрузки, области и раскладок Атласа,
+    # исправления резкости (названия видов, ошибки области)
+    "server/albums.py",
+    "server/graph.py",
+    "server/auth.py",
+    "server/objects.py",
+    "atlas/data.py",
+    "atlas/service.py",
+    "atlas/layouts.py",
+    "restore.py",
 )
 
 

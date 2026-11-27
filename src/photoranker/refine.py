@@ -13,6 +13,9 @@ llama.cpp, Ollama. Адрес вне этого компьютера — тол�
 (analysis.vlm.consensus); иначе ответ хранится как «не определилась» и к оценке не
 прикладывается. Время на серию — в отчёте (RefineReport.seconds): столько стоит вопрос
 модели без очереди заданий.
+
+Ход (say) и ошибки — по-русски: уточнение идёт заданием, без языка запроса; на язык страницы
+их переводит выдача (`i18n.stored`, шаблоны en.STORED).
 """
 
 import base64
@@ -49,6 +52,7 @@ from photoranker.domain.geometry import Box
 from photoranker.domain.photo import PhotoId, PhotoRecord, ShootId
 from photoranker.domain.ranking import ShootRanking
 from photoranker.domain.subjects import Subjects
+from photoranker.i18n import tr
 from photoranker.imaging.decode import RGB8, load_working
 from photoranker.pipeline import scheduler
 from photoranker.pipeline.pipeline import Pipeline
@@ -81,11 +85,14 @@ class VlmEndpoint:
 
     def check(self) -> None:
         if not self.model:
-            raise RefineError("не задана модель VLM (--vlm-model)")
+            raise RefineError(tr("не задана модель VLM (--vlm-model)"))
         if not self.allow_remote and not is_local(self.url):
             raise RefineError(
-                f"адрес модели {self.url} — не этот компьютер; на снимках люди, поэтому "
-                "облако — только явным разрешением (--vlm-allow-remote)"
+                tr(
+                    "адрес модели {url} — не этот компьютер; на снимках люди, поэтому облако —"
+                    " только явным разрешением (--vlm-allow-remote)",
+                    url=self.url,
+                )
             )
 
 
@@ -170,11 +177,15 @@ def ask(endpoint: VlmEndpoint, frames: Sequence[bytes], crops: Sequence[bytes] |
         with urllib.request.urlopen(request, timeout=endpoint.timeout_s) as r:
             answer = json.loads(r.read())
     except (urllib.error.URLError, TimeoutError, OSError) as e:
-        raise RefineError(f"модель VLM недоступна ({endpoint.url}): {e}") from e
+        raise RefineError(
+            tr("модель VLM недоступна ({url}): {error}", url=endpoint.url, error=e)
+        ) from e
     try:
         return str(answer["choices"][0]["message"]["content"])
     except (KeyError, IndexError, TypeError) as e:
-        raise RefineError(f"неожиданный ответ сервера модели: {str(answer)[:200]}") from e
+        raise RefineError(
+            tr("неожиданный ответ сервера модели: {answer}", answer=str(answer)[:200])
+        ) from e
 
 
 def ask_series(
@@ -188,12 +199,21 @@ def ask_series(
     и в обратном (ответ разбирается в обратной нумерации); None — ответ не разобрать. say —
     что сейчас происходит, словами (ход задания на странице, журнал решений)."""
     if say is not None:
-        say(f"вопрос модели: {len(ids)} кадров по порядку" + (", лица крупно" if crops else ""))
+        say(
+            tr("вопрос модели: {n} кадров по порядку, лица крупно", n=len(ids))
+            if crops
+            else tr("вопрос модели: {n} кадров по порядку", n=len(ids))
+        )
     first = parse_answer(ask(endpoint, frames, crops), ids, endpoint.model)
     if first is None or not endpoint.double_check:
         return (None if first is None else consensus(first, None)), 1
     if say is not None:
-        say(f"ответ: кадр {ids.index(first.best) + 1}; проверка — те же кадры в обратном порядке")
+        say(
+            tr(
+                "ответ: кадр {n}; проверка — те же кадры в обратном порядке",
+                n=ids.index(first.best) + 1,
+            )
+        )
     reversed_crops = None if crops is None else list(reversed(crops))
     text = ask(endpoint, list(reversed(frames)), reversed_crops)
     second = parse_answer(text, list(reversed(ids)), endpoint.model)
@@ -205,7 +225,7 @@ def ask_series(
 def current_ranking(catalog: Catalog, shoot: ShootId, pipeline: Pipeline) -> ShootRanking:
     a = catalog.artifact(shoot_scope(shoot), RANKING.name, pipeline.fingerprint(RANKING))
     if a is None or a.status != "ok" or a.payload is None:
-        raise RefineError("оценки съёмки нет: сначала анализ")
+        raise RefineError(tr("оценки съёмки нет: сначала анализ"))
     return decode(ShootRanking, a.payload)
 
 
@@ -262,8 +282,12 @@ def refine_shoot(
         free = scheduler.detect_hardware("gpu").vram_free
         if free is not None and free < endpoint.min_free_vram * GiB:
             raise RefineError(
-                f"видеопамяти свободно {free / GiB:.1f} ГБ, модели нужно "
-                f"{endpoint.min_free_vram:g}: видеокарта занята — уточнить позже"
+                tr(
+                    "видеопамяти свободно {free} ГБ, модели нужно {need}: видеокарта занята —"
+                    " уточнить позже",
+                    free=f"{free / GiB:.1f}",
+                    need=f"{endpoint.min_free_vram:g}",
+                )
             )
     faces = main_faces(catalog, pipeline, ranking) if endpoint.crops else {}
     report = RefineReport(series=len(groups))
@@ -274,7 +298,7 @@ def refine_shoot(
         if progress is not None:
             progress(k, len(groups))
         ids = [str(p) for p in candidates]
-        label = f"консультант, серия №{series + 1} ({len(ids)} равноценных)"
+        label = tr("консультант, серия №{n} ({k} равноценных)", n=series + 1, k=len(ids))
 
         def tell(text: str, label: str = label) -> None:
             if say is not None:
@@ -282,7 +306,7 @@ def refine_shoot(
 
         if not force and (candidates_key(ids), endpoint.model, PROMPT_VERSION) in known:
             report.cached += 1
-            tell("ответ уже есть — не спрашиваю снова")
+            tell(tr("ответ уже есть — не спрашиваю снова"))
             continue
         started = time.perf_counter()
         sources = [source(p) for p in candidates]
@@ -301,14 +325,25 @@ def refine_shoot(
         log.debug("серия %d: %d кадров, %d вопросов, %.1f с", series, len(ids), requests, elapsed)
         if choice is None:
             report.failed += 1
-            tell("ответ не разобрать — решает человек")
+            tell(tr("ответ не разобрать — решает человек"))
             continue
         best = ids.index(choice.best) + 1
         if choice.agreed:
-            tell(f"лучший — кадр {best}: «{choice.reason}»; проверка совпала, принято")
+            tell(
+                tr(
+                    "лучший — кадр {n}: «{reason}»; проверка совпала, принято",
+                    n=best,
+                    reason=choice.reason,
+                )
+            )
         else:
             report.undecided += 1
-            tell(f"кадр {best}, а при обратном порядке — другой: не определилась, решает человек")
+            tell(
+                tr(
+                    "кадр {n}, а при обратном порядке — другой: не определилась, решает человек",
+                    n=best,
+                )
+            )
         catalog.put_vlm_choice(shoot, choice)
         report.choices.append(choice)
     if progress is not None:

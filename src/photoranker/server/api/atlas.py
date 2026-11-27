@@ -10,12 +10,13 @@ from pydantic import BaseModel, Field
 
 from photoranker.atlas import data as atlas_data
 from photoranker.atlas import layouts as L
+from photoranker.i18n import tr
 from photoranker.server import groups as G
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.jobs import JobKind
 
-router = APIRouter(prefix="/api/v1/atlas", tags=["Атлас"])
+router = APIRouter(prefix="/api/v1/atlas", tags=["Атлас"])  # i18n: нет
 VIEWS_KEY = "atlas.views"
 FOREVER = {"Cache-Control": "private, max-age=31536000, immutable"}
 
@@ -43,8 +44,12 @@ def _ensure_job(request: Request) -> None:
 def atlas(
     request: Request,
     scope: str = "library",
-    since: int | None = Query(None, ge=0, description="seq снимка у клиента — тогда разница"),
-    base: str | None = Query(None, max_length=32, description="база снимка у клиента"),
+    since: int | None = Query(
+        None,
+        ge=0,
+        description="seq снимка у клиента — тогда разница",  # i18n: нет
+    ),
+    base: str | None = Query(None, max_length=32, description="база снимка у клиента"),  # i18n: нет
 ) -> Response:
     """Кадры области столбцами, группы, клетки миниатюр, страницы, раскладки — из готового
     снимка (сразу; новый собирает фон и сообщает событием `atlas`). С `since` и `base` — только
@@ -66,13 +71,13 @@ def layout(name: str, request: Request, scope: str = "library") -> Response:
     """Позиции кадров области (Float32 N×3, порядок — как `photos.id` снимка `X-Atlas-Seq`);
     404 — раскладки нет (людей нет, GPS нет)."""
     if name not in L.NAMES:
-        raise HTTPException(404, f"нет раскладки {name}")
+        raise HTTPException(404, tr("нет раскладки {name}", name=name))
     s = services(request)
     snap = _snapshot(request, scope)
     pos, exact = s.atlas.layout(s.db.catalog(), s.library.display, snap.atlas, name)
     if pos is None:
         why = {"people": "узнавание людей выключено или людей нет", "places": "у кадров нет GPS"}
-        raise HTTPException(404, why.get(name, "раскладки нет"))
+        raise HTTPException(404, tr(why.get(name, "раскладки нет")))
     data = pos.astype("<f4").tobytes()
     etag = f'"{name}-{snap.base}-{hashlib.blake2b(data, digest_size=10).hexdigest()}"'
     headers = {
@@ -92,11 +97,14 @@ def page(
     page: int,
     request: Request,
     v: str = Query(min_length=1, max_length=64),
-    small: bool = Query(False, description="уменьшенная копия (клетка texture.small px)"),
+    small: bool = Query(
+        False,
+        description="уменьшенная копия (клетка texture.small px)",  # i18n: нет
+    ),
 ) -> FileResponse:
     path = services(request).atlas.page_file(page, v, small)
     if path is None:
-        raise HTTPException(404, "страницы этой версии нет (ещё строится или устарела)")
+        raise HTTPException(404, tr("страницы этой версии нет (ещё строится или устарела)"))
     return FileResponse(path, media_type="image/jpeg", headers=FOREVER)
 
 
@@ -134,7 +142,8 @@ def scopes(request: Request) -> dict[str, Any]:
     for kind in (G.GroupKind.ALBUM, G.GroupKind.MANUAL):
         for g in G.groups(catalog, None, kind):
             size = len(g.members) if kind is G.GroupKind.MANUAL else None
-            collections.append({"id": g.id, "kind": kind.value, "name": g.name, "photos": size})
+            name = G.shown_name(g.name, g.name_source)
+            collections.append({"id": g.id, "kind": kind.value, "name": name, "photos": size})
     return {"shoots": shoots, "collections": collections}
 
 

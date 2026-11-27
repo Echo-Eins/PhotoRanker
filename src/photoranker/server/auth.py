@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 
+from photoranker.i18n import tr
 from photoranker.storage.catalog import Catalog
 
 PAIRING_TTL = timedelta(minutes=5)
@@ -94,7 +95,8 @@ def pair(catalog: Catalog, code: str, name: str, kind: DeviceKind) -> Paired:
     — PairingError; перебор — PairingError(locked=True). Промах записывается и при ошибке:
     исключение — после фиксации транзакции, иначе откат стёр бы счётчик перебора."""
     now = _now()
-    name = " ".join(name.split())[:MAX_NAME] or "устройство"
+    # имя по умолчанию хранится (в списке устройств — как есть)
+    name = " ".join(name.split())[:MAX_NAME] or "устройство"  # i18n: нет
     failure: PairingError | None = None
     paired: Paired | None = None
     with catalog.transaction() as conn:
@@ -111,7 +113,7 @@ def pair(catalog: Catalog, code: str, name: str, kind: DeviceKind) -> Paired:
         )
         if failures >= FAILURES_PER_HOUR:
             failure = PairingError(
-                "слишком много неверных кодов; попробуйте через час", locked=True
+                tr("слишком много неверных кодов; попробуйте через час"), locked=True
             )
         elif match is None:
             conn.execute("INSERT INTO pairing_failures (at) VALUES (?)", (now.isoformat(),))
@@ -124,7 +126,7 @@ def pair(catalog: Catalog, code: str, name: str, kind: DeviceKind) -> Paired:
                 conn.execute(
                     "UPDATE pairings SET used_at = ? WHERE used_at IS NULL", (now.isoformat(),)
                 )
-            failure = PairingError("неверный или истёкший код")
+            failure = PairingError(tr("неверный или истёкший код"))
         else:
             conn.execute("UPDATE pairings SET used_at = ? WHERE id = ?", (now.isoformat(), match))
             token = secrets.token_urlsafe(32)
@@ -171,7 +173,7 @@ def revoke(catalog: Catalog, device_id: str) -> Device:
     with catalog.transaction() as conn:
         row = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
         if row is None:
-            raise KeyError(f"нет устройства {device_id}")
+            raise KeyError(tr("нет устройства {id}", id=device_id))
         if row["revoked_at"] is None:
             conn.execute(
                 "UPDATE devices SET revoked_at = ? WHERE id = ?", (_now().isoformat(), device_id)

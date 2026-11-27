@@ -12,10 +12,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from photoranker.i18n import tr
 from photoranker.ingest import SUPPORTED_SUFFIXES
 from photoranker.server.app import LocalOnly
 
-router = APIRouter(prefix="/api/v1", tags=["папки"])
+router = APIRouter(prefix="/api/v1", tags=["папки"])  # i18n: нет
 
 MAX_ENTRIES = 20_000  # папка на сотни тысяч файлов не должна держать запрос
 
@@ -38,31 +39,36 @@ def _hidden(entry: os.DirEntry[str]) -> bool:
 
 
 def places() -> list[dict[str, str]]:
-    """С чего начать: папки снимков пользователя и диски (карты памяти — тоже диски)."""
+    """С чего начать: папки снимков пользователя и диски (карты памяти — тоже диски). kind —
+    вид места для кода страницы (pictures, desktop, downloads, home, drive, mount, root): имя
+    переведено на язык запроса, сравнивать его нельзя."""
     home = Path.home()
     named = [
-        ("Изображения", home / "Pictures"),
-        ("Изображения", home / "Изображения"),
-        ("Изображения (OneDrive)", home / "OneDrive" / "Pictures"),
-        ("Рабочий стол", home / "Desktop"),
-        ("Загрузки", home / "Downloads"),
-        ("Домашняя папка", home),
+        ("pictures", tr("Изображения"), home / "Pictures"),
+        ("pictures", tr("Изображения"), home / "Изображения"),  # i18n: нет — папка на диске
+        ("pictures", tr("Изображения (OneDrive)"), home / "OneDrive" / "Pictures"),
+        ("desktop", tr("Рабочий стол"), home / "Desktop"),
+        ("downloads", tr("Загрузки"), home / "Downloads"),
+        ("home", tr("Домашняя папка"), home),
     ]
     out: list[dict[str, str]] = []
     seen: set[str] = set()
-    for name, path in named:
+    for kind, name, path in named:
         if path.is_dir() and str(path) not in seen:
             seen.add(str(path))
-            out.append({"name": name, "path": str(path)})
+            out.append({"kind": kind, "name": name, "path": str(path)})
     if sys.platform == "win32":
-        out.extend({"name": f"Диск {d.rstrip(os.sep)}", "path": d} for d in os.listdrives())
+        out.extend(
+            {"kind": "drive", "name": tr("Диск {name}", name=d.rstrip(os.sep)), "path": d}
+            for d in os.listdrives()
+        )
     else:
         user = os.environ.get("USER", "")
         for base in (Path("/media") / user, Path("/run/media") / user, Path("/Volumes")):
             if base.is_dir():
                 mounts = sorted(m for m in base.iterdir() if m.is_dir())
-                out.extend({"name": m.name, "path": str(m)} for m in mounts)
-        out.append({"name": "Корень диска", "path": "/"})
+                out.extend({"kind": "mount", "name": m.name, "path": str(m)} for m in mounts)
+        out.append({"kind": "root", "name": tr("Корень диска"), "path": "/"})
     return out
 
 
@@ -73,9 +79,9 @@ def folders(_: LocalOnly, path: str = "") -> dict[str, Any]:
         return {"path": None, "parent": None, "folders": [], "images": 0, "places": places()}
     folder = Path(clean_path(path)).expanduser()
     if not folder.is_absolute():
-        raise HTTPException(422, "нужен полный путь папки")
+        raise HTTPException(422, tr("нужен полный путь папки"))
     if not folder.is_dir():
-        raise HTTPException(404, f"нет такой папки: {folder}")
+        raise HTTPException(404, tr("нет такой папки: {path}", path=folder))
     names: list[str] = []
     images = 0
     truncated = False
@@ -95,9 +101,9 @@ def folders(_: LocalOnly, path: str = "") -> dict[str, Any]:
                 except OSError:
                     continue
     except PermissionError as e:
-        raise HTTPException(403, f"нет доступа к папке {folder}") from e
+        raise HTTPException(403, tr("нет доступа к папке {path}", path=folder)) from e
     except OSError as e:
-        raise HTTPException(422, f"папка не читается: {e.strerror or e}") from e
+        raise HTTPException(422, tr("папка не читается: {error}", error=e.strerror or e)) from e
     names.sort(key=str.casefold)
     parent = folder.parent if folder.parent != folder else None
     return {
@@ -120,7 +126,7 @@ def reveal(body: RevealIn, _: LocalOnly) -> dict[str, Any]:
     экспорта: страница браузера сама папку открыть не может."""
     folder = Path(clean_path(body.path)).expanduser()
     if not folder.is_dir():
-        raise HTTPException(404, f"нет такой папки: {folder}")
+        raise HTTPException(404, tr("нет такой папки: {path}", path=folder))
     if sys.platform == "win32":
         os.startfile(folder)  # папка этого компьютера, по запросу его владельца
     else:

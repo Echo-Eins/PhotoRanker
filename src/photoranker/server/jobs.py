@@ -7,6 +7,10 @@
   (анализ берёт посчитанное из каталога и продолжает с того же кадра);
 - задание, поставленное другим процессом (командой photoranker), подхватывается опросом.
 Прогресс пишется в каталог не чаще раза в секунду и сразу уходит событием.
+
+Сообщение, ошибка и предупреждения задания пишутся по-русски (у потока заданий нет языка
+запроса); на язык клиента их переводит `localized` при выдаче — в ответах API и в потоке
+событий (docs/I18N.md).
 """
 
 import json
@@ -20,6 +24,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+from photoranker.i18n import stored, tr
 from photoranker.pipeline.runner import RunCancelled
 from photoranker.server.db import Database
 from photoranker.storage.catalog import Catalog
@@ -27,6 +32,7 @@ from photoranker.storage.catalog import Catalog
 log = logging.getLogger(__name__)
 PROGRESS_STEP_S = 1.0
 POLL_S = 1.0
+RESUMED = "продолжение после перезапуска"  # сообщение задания, вернувшегося в очередь
 
 
 class JobKind(StrEnum):
@@ -91,6 +97,22 @@ class Job:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
         }
+
+
+def localized(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Задание (Job.json) на языке запроса: сообщение, ошибка и предупреждения результата
+    сохранены по-русски — перевод по словарю и шаблонам (i18n.stored)."""
+    out = dict(data)
+    for key in ("message", "error"):
+        if isinstance(out.get(key), str) and out[key]:
+            out[key] = stored(out[key])
+    result = out.get("result")
+    if isinstance(result, dict) and isinstance(result.get("warnings"), list):
+        out["result"] = {
+            **result,
+            "warnings": [stored(w) if isinstance(w, str) else w for w in result["warnings"]],
+        }
+    return out
 
 
 def _now() -> str:
@@ -185,10 +207,10 @@ def request_cancel(catalog: Catalog, job_id: int) -> Job:
     with catalog.transaction() as conn:
         row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
-            raise KeyError(f"нет задания {job_id}")
+            raise KeyError(tr("нет задания {id}", id=job_id))
         job = _job(row)
         if job.kind is JobKind.INGEST:
-            raise ValueError("импорт не останавливается")
+            raise ValueError(tr("импорт не останавливается"))
         if job.state is JobState.QUEUED:
             conn.execute(
                 "UPDATE jobs SET state = 'cancelled', finished_at = ? WHERE id = ?",
@@ -214,9 +236,8 @@ def recover(catalog: Catalog) -> list[int]:
                 )
             else:
                 conn.execute(
-                    "UPDATE jobs SET state = 'queued', started_at = NULL,"
-                    " message = 'продолжение после перезапуска' WHERE id = ?",
-                    (r["id"],),
+                    "UPDATE jobs SET state = 'queued', started_at = NULL, message = ? WHERE id = ?",
+                    (RESUMED, r["id"]),
                 )
                 ids.append(r["id"])
     return ids
@@ -366,7 +387,7 @@ class JobRunner:
         if self._thread.is_alive():
             self._thread.join(timeout)
             if self._thread.is_alive():
-                raise TimeoutError("задание ещё выполняется; каталог нельзя закрывать")
+                raise TimeoutError("задание ещё выполняется; каталог нельзя закрывать")  # i18n: нет
 
     def _loop(self) -> None:
         while not self._stop.is_set():
@@ -385,7 +406,7 @@ class JobRunner:
         handler = self._handlers.get(job.kind)
         try:
             if handler is None:
-                raise RuntimeError(f"нет исполнителя заданий {job.kind}")
+                raise RuntimeError(tr("нет исполнителя заданий {kind}", kind=job.kind))
             result = handler(ctx)  # прерванное задание поднимает Cancelled, а не возвращается
             requested = _cancel_requested(catalog, job.id)
             _finish(

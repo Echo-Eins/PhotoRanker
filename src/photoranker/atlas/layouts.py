@@ -19,6 +19,8 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from photoranker.i18n import tr
+
 log = logging.getLogger(__name__)
 
 RADIUS = 60.0
@@ -201,9 +203,9 @@ def similarity(
         done = extend(previous, ids, new, fingerprint, space)
         if done is not None:
             if new:
-                say(f"новых кадров: {len(new)} — к соседям")
+                say(tr("новых кадров: {n} — к соседям", n=len(new)))
             return done
-    say(f"раскладка по сходству: UMAP на {len(ids)} кадрах")
+    say(tr("раскладка по сходству: UMAP на {n} кадрах", n=len(ids)))
     shared = previous is not None and sum(1 for pid in ids if pid in set(previous.ids)) >= 4
     init = warm_start(ids, vectors, previous) if previous is not None and shared else None
     raw, model = fit_umap(vectors, init)
@@ -266,7 +268,7 @@ class _LayoutUnpickler(pickle.Unpickler):
             return super().find_class(module, name)
         if module.partition(".")[0] in _SAFE_MODULES:
             return super().find_class(module, name)
-        raise pickle.UnpicklingError(f"в файле раскладки не разрешён {module}.{name}")
+        raise pickle.UnpicklingError(f"в файле раскладки не разрешён {module}.{name}")  # i18n: нет
 
 
 def load_similarity(path: Path) -> Similarity | None:

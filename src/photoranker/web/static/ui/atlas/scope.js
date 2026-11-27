@@ -1,6 +1,6 @@
 // Область Атласа (docs/ATLAS.md, раздел 2): что показывать — вся библиотека, одна или несколько
-// съёмок, альбомы и коллекции. Выбор — до начала работы (последний помнится: Enter — открыть
-// с ним же) и в любой момент кнопкой «Область».
+// съёмок, альбомы и коллекции. Выбор — кнопкой «Съёмки» на панели Атласа (O): список с
+// галочками выпадает под ней, Атлас перестраивается сам вскоре после последней галочки.
 import { plural as pluralRaw } from '../core.js';
 import { escapeHtml } from '../shell.js';
 
@@ -65,79 +65,176 @@ export function scopeTitle(scope, options) {
   return parts.join(' и ') || 'Вся библиотека';
 }
 
+/** Подпись кнопки: одна съёмка или альбом — его имя; иначе «Съёмки: 3 из 12», «Все съёмки · 12». */
+export function scopeButtonText(scope, options) {
+  const p = parseScope(scope);
+  const total = options.shoots.length;
+  if (!p) return total === 1 ? options.shoots[0].name : total ? `Все съёмки · ${total.toLocaleString('ru-RU')}` : 'Вся библиотека';
+  if (p.shoots.size + p.groups.size === 1) return scopeTitle(scope, options);
+  const albums = p.groups.size ? ` + ${plural(p.groups.size, 'альбом', 'альбома', 'альбомов')}` : '';
+  return p.shoots.size ? `Съёмки: ${p.shoots.size} из ${total}${albums}` : plural(p.groups.size, 'альбом', 'альбома', 'альбомов');
+}
+
 const day = (sec) => (Number.isFinite(sec) ? new Date(sec * 1000).toLocaleDateString('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }) : null);
 
+const APPLY_AFTER = 450; // мс после последней галочки: щелчки подряд — одна перестройка
+
+/** Открытый список: живёт в <body> и переживает перестройку Атласа (новая кнопка его подхватывает). */
+let pop = null;
+
 /**
- * Окно выбора области; Promise<{ scope, ask } | null — отказ>. current — нынешняя область,
- * ask — спрашивать ли при каждом входе в Атлас (иначе открывается последняя выбранная).
+ * Кнопка «Съёмки» для панели Атласа. scope — нынешняя область; apply(scope) — сменить её
+ * (Атлас перестраивается и создаёт новую кнопку — открытый список переходит к ней).
  */
-export async function chooseScope(current, { first = false, ask = true } = {}) {
+export function scopeButton(scope, apply) {
+  const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn atlas-scope-btn', title: 'Какие съёмки и альбомы показать в Атласе (O)' });
+  btn.setAttribute('aria-haspopup', 'dialog');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.innerHTML = '<span class="atlas-scope-icon" aria-hidden="true">▤</span><span class="atlas-scope-name">Съёмки</span><span class="atlas-scope-caret" aria-hidden="true">▾</span>';
+  btn.addEventListener('click', () => (pop?.open ? pop.close() : openScope(btn, scope, apply)));
+  scopeOptions().then((o) => { btn.querySelector('.atlas-scope-name').textContent = scopeButtonText(scope, o); }).catch(() => {});
+  if (pop?.open) pop.adopt(btn, scope, apply);
+  return btn;
+}
+
+/** Открыть или закрыть список у кнопки (клавиша O). */
+export function toggleScope(btn, scope, apply) {
+  if (pop?.open) pop.close();
+  else openScope(btn, scope, apply);
+}
+
+async function openScope(btn, scope, apply) {
   const opts = await scopeOptions(true);
-  const total = opts.shoots.length;
-  const p = parseScope(current);
-  const shoots = new Set(p ? [...p.shoots].filter((id) => opts.shoots.some((s) => s.id === id)) : opts.shoots.map((s) => s.id));
-  const groups = new Set(p ? [...p.groups].filter((id) => opts.collections.some((c) => c.id === id)) : []);
-  const dlg = document.querySelector('#dialog');
-  return new Promise((resolve) => {
-    const row = (kind, it, on) => {
+  pop?.close();
+  pop = new ScopePop(opts);
+  pop.adopt(btn, scope, apply);
+}
+
+class ScopePop {
+  constructor(opts) {
+    this.opts = opts;
+    this.open = true;
+    this.timer = null;
+    this.el = document.createElement('div');
+    this.el.className = 'scope-pop';
+    this.el.setAttribute('role', 'dialog');
+    this.el.setAttribute('aria-label', 'Что показать в Атласе');
+    const row = (kind, it) => {
       const range = kind === 'shoot' ? [day(it.first), day(it.last)].filter(Boolean) : [];
       const when = range.length === 2 && range[0] !== range[1] ? `${range[0]} — ${range[1]}` : range[0] ?? '';
       const count = it.photos != null ? plural(it.photos, 'кадр', 'кадра', 'кадров') : (it.kind === 'album' ? 'умный альбом' : '');
       return `<li data-name="${escapeHtml(it.name.toLocaleLowerCase('ru'))}"><label class="scope-row">
-        <input type="checkbox" data-kind="${kind}" value="${escapeHtml(it.id)}" ${on ? 'checked' : ''}>
+        <input type="checkbox" data-kind="${kind}" value="${escapeHtml(it.id)}">
         ${kind === 'shoot' && it.cover ? `<img alt="" loading="lazy" src="/api/v1/photos/${encodeURIComponent(it.cover)}/preview?max=128">` : '<span class="scope-icon">▤</span>'}
         <span class="scope-name">${escapeHtml(it.name)}</span>
         <span class="muted">${escapeHtml([count, when].filter(Boolean).join(' · '))}</span></label></li>`;
     };
-    dlg.innerHTML = `<form method="dialog" class="scope-form">
-      <h2 id="dialog-title">${first ? 'Атлас: что показывать' : 'Область Атласа'}</h2>
+    this.el.innerHTML = `
       <div class="scope-tools">
-        <input type="search" class="scope-filter" placeholder="Найти съёмку или альбом" autocomplete="off">
+        <input type="search" class="scope-filter" placeholder="Найти съёмку или альбом" autocomplete="off" aria-label="Найти съёмку или альбом">
         <button type="button" class="btn" data-all>Все</button><button type="button" class="btn" data-none>Ничего</button>
       </div>
       <div class="scope-lists">
-        <h3>Съёмки <span class="muted">${total}</span></h3>
-        <ul>${opts.shoots.map((s) => row('shoot', s, shoots.has(s.id))).join('') || '<li class="muted">съёмок нет</li>'}</ul>
+        <h3>Съёмки <span class="muted">${opts.shoots.length}</span></h3>
+        <ul>${opts.shoots.map((s) => row('shoot', s)).join('') || '<li class="muted">съёмок нет</li>'}</ul>
         ${opts.collections.length ? `<h3>Альбомы и коллекции <span class="muted">${opts.collections.length}</span></h3>
-        <ul>${opts.collections.map((c) => row('group', c, groups.has(c.id))).join('')}</ul>` : ''}
+        <ul>${opts.collections.map((c) => row('group', c)).join('')}</ul>` : ''}
       </div>
-      <p class="scope-summary muted" aria-live="polite"></p>
-      <label class="check"><input type="checkbox" data-ask ${ask ? 'checked' : ''}> спрашивать при входе в Атлас (иначе — сразу последняя область; сменить — кнопкой «Область»)</label>
-      <div class="buttons"><button class="btn" value="cancel">${first ? 'В библиотеку' : 'Отмена'}</button><button class="btn primary" value="ok">Открыть Атлас</button></div>
-    </form>`;
-    const form = dlg.querySelector('form');
-    dlg.setAttribute('aria-labelledby', 'dialog-title');
-    const boxes = () => [...form.querySelectorAll('input[type=checkbox]')];
-    const summary = () => {
-      const on = boxes().filter((b) => b.checked);
-      const s = on.filter((b) => b.dataset.kind === 'shoot');
-      const g = on.filter((b) => b.dataset.kind === 'group');
-      const frames = s.reduce((a, b) => a + (opts.shoots.find((x) => x.id === b.value)?.photos ?? 0), 0);
-      form.querySelector('.scope-summary').textContent = !on.length
-        ? 'Ничего не выбрано'
-        : s.length === total && !g.length
-          ? `Вся библиотека · ${plural(frames, 'кадр', 'кадра', 'кадров')}`
-          : `Выбрано: ${[s.length ? plural(s.length, 'съёмка', 'съёмки', 'съёмок') : '', g.length ? plural(g.length, 'альбом', 'альбома', 'альбомов') : ''].filter(Boolean).join(' и ')}${s.length ? ` · ${plural(frames, 'кадр', 'кадра', 'кадров')}${g.length ? ' и кадры альбомов' : ''}` : ''}`;
-      form.querySelector('button[value=ok]').disabled = !on.length;
-    };
-    form.addEventListener('change', (e) => { if (!e.target.matches('[data-ask]')) summary(); });
-    form.querySelector('[data-all]').addEventListener('click', () => { for (const b of boxes()) if (b.dataset.kind === 'shoot' && !b.closest('li').hidden) b.checked = true; summary(); });
-    form.querySelector('[data-none]').addEventListener('click', () => { for (const b of boxes()) b.checked = false; summary(); });
-    form.querySelector('.scope-filter').addEventListener('input', (e) => {
+      <p class="scope-summary muted" aria-live="polite"></p>`;
+    this.el.addEventListener('change', () => this.changed());
+    this.el.querySelector('[data-all]').addEventListener('click', () => {
+      for (const b of this.boxes()) if (b.dataset.kind === 'shoot' && !b.closest('li').hidden) b.checked = true;
+      this.changed();
+    });
+    this.el.querySelector('[data-none]').addEventListener('click', () => { for (const b of this.boxes()) b.checked = false; this.changed(); });
+    this.el.querySelector('.scope-filter').addEventListener('input', (e) => {
       const q = e.target.value.trim().toLocaleLowerCase('ru');
-      for (const li of form.querySelectorAll('li[data-name]')) li.hidden = Boolean(q) && !li.dataset.name.includes(q);
+      for (const li of this.el.querySelectorAll('li[data-name]')) li.hidden = Boolean(q) && !li.dataset.name.includes(q);
     });
-    let done = false;
-    const finish = (value) => { if (done) return; done = true; resolve(value); };
-    form.addEventListener('submit', (e) => {
-      if (e.submitter?.value !== 'ok') return finish(null);
-      const s = new Set(boxes().filter((b) => b.checked && b.dataset.kind === 'shoot').map((b) => b.value));
-      const g = new Set(boxes().filter((b) => b.checked && b.dataset.kind === 'group').map((b) => b.value));
-      finish({ scope: buildScope(s, g, total), ask: form.querySelector('[data-ask]').checked });
-    });
-    dlg.addEventListener('close', () => finish(null), { once: true });
-    summary();
-    dlg.showModal();
-    form.querySelector('button[value=ok]').focus(); // Enter — открыть с прежним выбором
-  });
+    this.el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); this.close(); this.btn?.focus(); } });
+    this.onDown = (e) => { if (!this.el.contains(e.target) && !this.btn?.contains(e.target)) this.close(); };
+    this.onPlace = () => this.place();
+    this.onRoute = () => { if (!location.hash.startsWith('#/atlas')) this.close(); };
+    document.addEventListener('pointerdown', this.onDown, true);
+    window.addEventListener('resize', this.onPlace);
+    window.addEventListener('hashchange', this.onRoute);
+    document.body.append(this.el);
+  }
+
+  boxes() { return [...this.el.querySelectorAll('input[type=checkbox]')]; }
+
+  /** Кнопка (новая после перестройки Атласа) и нынешняя область: галочки — по ней. */
+  adopt(btn, scope, apply) {
+    this.btn?.setAttribute('aria-expanded', 'false');
+    this.btn = btn;
+    this.apply = apply;
+    btn.setAttribute('aria-expanded', 'true');
+    if (!this.timer) {
+      const p = parseScope(scope);
+      for (const b of this.boxes()) {
+        b.checked = b.dataset.kind === 'shoot' ? !p || p.shoots.has(b.value) : Boolean(p?.groups.has(b.value));
+      }
+    }
+    this.summary();
+    requestAnimationFrame(() => this.place());
+    if (!this.el.contains(document.activeElement)) this.el.querySelector('.scope-filter').focus({ preventScroll: true });
+  }
+
+  place() {
+    if (!this.btn?.isConnected) return;
+    const r = this.btn.getBoundingClientRect();
+    const width = Math.min(460, innerWidth - 24);
+    this.el.style.width = `${width}px`;
+    this.el.style.left = `${Math.max(12, Math.min(r.left, innerWidth - width - 12))}px`;
+    this.el.style.top = `${r.bottom + 6}px`;
+    this.el.style.maxHeight = `${Math.max(220, innerHeight - r.bottom - 18)}px`;
+  }
+
+  chosen() {
+    const on = this.boxes().filter((b) => b.checked);
+    return {
+      shoots: new Set(on.filter((b) => b.dataset.kind === 'shoot').map((b) => b.value)),
+      groups: new Set(on.filter((b) => b.dataset.kind === 'group').map((b) => b.value)),
+    };
+  }
+
+  summary() {
+    const { shoots, groups } = this.chosen();
+    const total = this.opts.shoots.length;
+    const frames = [...shoots].reduce((a, id) => a + (this.opts.shoots.find((x) => x.id === id)?.photos ?? 0), 0);
+    const text = !shoots.size && !groups.size
+      ? 'Ничего не выбрано — отметьте хотя бы одну съёмку или альбом'
+      : shoots.size === total && !groups.size
+        ? `Вся библиотека · ${plural(frames, 'кадр', 'кадра', 'кадров')}`
+        : `Выбрано: ${[shoots.size ? plural(shoots.size, 'съёмка', 'съёмки', 'съёмок') : '', groups.size ? plural(groups.size, 'альбом', 'альбома', 'альбомов') : ''].filter(Boolean).join(' и ')}${shoots.size ? ` · ${plural(frames, 'кадр', 'кадра', 'кадров')}${groups.size ? ' и кадры альбомов' : ''}` : ''}`;
+    this.el.querySelector('.scope-summary').textContent = text;
+    this.el.classList.toggle('empty-choice', !shoots.size && !groups.size);
+  }
+
+  changed() {
+    this.summary();
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.commit(), APPLY_AFTER);
+  }
+
+  /** Применить выбранное (пустой выбор не применяется — Атлас остаётся прежним). */
+  commit() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    const { shoots, groups } = this.chosen();
+    if (!shoots.size && !groups.size) return;
+    this.apply?.(buildScope(shoots, groups, this.opts.shoots.length));
+  }
+
+  close() {
+    if (!this.open) return;
+    if (this.timer) this.commit();
+    this.open = false;
+    this.btn?.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', this.onDown, true);
+    window.removeEventListener('resize', this.onPlace);
+    window.removeEventListener('hashchange', this.onRoute);
+    this.el.remove();
+    if (pop === this) pop = null;
+  }
 }

@@ -7,7 +7,7 @@ import { atlasReturn, escapeHtml, events, go, openDialog, reportError, setCrumbs
 import { Flat2D } from './flat2d.js';
 import { Graph2D, loadPageTexture } from './graph2d.js';
 import { focusLayout, graphLayout, HUB_KIND, ORDERS } from './graphlayout.js';
-import { chooseScope, existingScope, normalizeScope, scopeOptions, scopeTitle } from './scope.js';
+import { existingScope, normalizeScope, scopeButton, scopeOptions, toggleScope } from './scope.js';
 import { forget, image, placeholder, prefetch, previewUrl, readyImage, warmServer } from './prefetch.js';
 import { Tower } from './tower.js';
 import { RelationsPanel } from './relations.js';
@@ -59,18 +59,11 @@ export function parseAtlasParams(hash) {
   };
 }
 
-/** Область при входе: выбор в окне (Enter — прежняя) или сразу последняя, если так решено;
- * выбирать не из чего (одна съёмка) — вся библиотека. null — отказ. */
+/** Область при входе значком — последняя выбранная (кнопкой «Съёмки»), пока её съёмки и
+ * альбомы есть; иначе вся библиотека. */
 async function entryScope(saved) {
   const opts = await scopeOptions(true).catch(() => null);
-  if (!opts) return 'library';
-  const last = existingScope(saved.scope ?? 'library', opts) ?? 'library';
-  if (opts.shoots.length + opts.collections.length <= 1) return last;
-  if (saved.askScope === false) return last;
-  const chosen = await chooseScope(last, { first: true, ask: true });
-  if (!chosen) return null;
-  savePrefs({ scope: chosen.scope, askScope: chosen.ask });
-  return chosen.scope;
+  return opts ? existingScope(saved.scope ?? 'library', opts) ?? 'library' : 'library';
 }
 
 export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
@@ -78,12 +71,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   if (params.entry) {
     const chosen = await entryScope(prefs());
     scope.check();
-    if (chosen == null) {
-      location.hash = '#/'; // отказ — в библиотеку
-      return { destroy() {}, onKey() {} };
-    }
     params.scope = chosen;
-    // адрес — с областью: перезагрузка и «назад» из кадра не спрашивают снова
+    // адрес — с областью: перезагрузка и «назад» из кадра — с ней же
     history.replaceState(null, '', `#/atlas?scope=${encodeURIComponent(chosen)}`);
   }
   let ownedHash = location.hash;
@@ -105,7 +94,6 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     <div class="atlas" tabindex="-1">
       <aside class="atlas-left">
         <div class="atlas-panel-heading"><span class="eyebrow">Навигатор</span><button type="button" class="icon-btn" data-map="sidebar" title="Скрыть навигатор" aria-label="Скрыть навигатор">${icon('left')}</button></div>
-        <button type="button" class="atlas-scope" title="Что показывать: вся библиотека, съёмки, альбомы (O)"><span class="atlas-scope-icon">▤</span> <span class="atlas-scope-name">${params.scope === 'library' ? 'Вся библиотека' : 'Область…'}</span> <span class="muted">▾</span></button>
         <div class="atlas-groups"></div>
         <label class="atlas-order" hidden title="Порядок кадров в группе (← → — по нему)">Порядок <select data-order>${Object.entries(ORDERS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
         <button type="button" class="btn atlas-tower-btn" hidden title="Кадры группы по спирали в этом порядке: колесо — вверх и вниз (B)">◈ башня</button>
@@ -165,16 +153,17 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   $('[data-map=sidebar]').onclick = toggleNavigator;
   const results = Object.assign(document.createElement('div'), { className: 'atlas-results' });
   results.hidden = true;
-  toolbar.append(navigator, search, results);
-  scope.own(() => { navigator.remove(); search.remove(); results.remove(); });
+  // что показывать — кнопка на виду (навигатор на узком окне свёрнут)
+  const scopeBtn = scopeButton(params.scope, (s) => changeScope(s, params.scope));
+  const openScope = () => toggleScope(scopeBtn, params.scope, (s) => changeScope(s, params.scope));
+  toolbar.append(scopeBtn, navigator, search, results);
+  scope.own(() => { scopeBtn.remove(); navigator.remove(); search.remove(); results.remove(); });
   $('[data-color]').value = params.color;
   $('[data-size]').value = params.size;
   $('[data-reduce]').checked = reduceMotion;
   $('[data-links]').value = ['all', 'context', 'none'].includes(saved.links) ? saved.links : 'all';
   $('[data-covers]').checked = saved.covers !== false;
   $('[data-hover]').value = ['zoom', 'always', 'off'].includes(saved.hover) ? saved.hover : 'zoom';
-  $('.atlas-scope').addEventListener('click', () => changeScope(params.scope));
-  scopeOptions().then((o) => { $('.atlas-scope-name').textContent = scopeTitle(params.scope, o); }).catch(() => {});
 
   const model = new AtlasModel(params.scope);
   model.focusOrder = params.order; // порядок кадров внутри группы (вид группы, башня)
@@ -190,8 +179,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   if (!model.n) {
     stage.innerHTML = model.scope === 'library'
       ? '<div class="empty"><h2>В Атласе пока пусто</h2><p>Импортируйте и разберите съёмку — кадры появятся здесь сами.</p></div>'
-      : '<div class="empty"><h2>В выбранной области нет кадров</h2><p>Альбом пуст или съёмка ещё не разобрана.</p><p><button type="button" class="btn" data-rescope>Выбрать другую область</button></p></div>';
-    stage.querySelector('[data-rescope]')?.addEventListener('click', () => changeScope(model.scope));
+      : '<div class="empty"><h2>В выбранной области нет кадров</h2><p>Альбом пуст или съёмка ещё не разобрана.</p><p><button type="button" class="btn" data-rescope>Выбрать другие съёмки</button></p></div>';
+    stage.querySelector('[data-rescope]')?.addEventListener('click', openScope);
     // первые кадры — экран целиком заново (пространство строится с ними)
     const off = events.on('atlas', (d) => {
       if (d?.scope === model.scope) window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -1258,7 +1247,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
         case 'KeyT': startTour(); return;
         case 'KeyG': toggleGraph(); return;
         case 'KeyM': $('.atlas-minimap').hidden = !$('.atlas-minimap').hidden; return;
-        case 'KeyO': changeScope(model.scope); return;
+        case 'KeyO': openScope(); return;
         case 'Enter': { const sel = model.selectedIndices(); if (sel.length === 1) openPhoto(sel[0]); return; }
         default:
       }
@@ -1270,20 +1259,19 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   };
 }
 
-/** Замер цены кадра (docs/ATLAS.md, раздел 8; как F0, а): 120 кадров облёта, каждый дожидается
- * видеокарты чтением пикселя. Итог — window.__atlasBench (его читает tools/atlas_bench.mjs). */
-/** Сменить область: окно выбора; другая — Атлас заново с ней (вид, раскладка, цвет —
+/** Сменить область (кнопка «Съёмки»): другая — Атлас заново с ней (вид, раскладка, цвет —
  * прежние; камера, фокус, выбор и отрезок времени принадлежали прежней области). */
-async function changeScope(current) {
-  const chosen = await chooseScope(current, { ask: prefs().askScope !== false });
-  if (!chosen) return;
-  savePrefs({ scope: chosen.scope, askScope: chosen.ask });
-  if (chosen.scope === current) return;
+function changeScope(chosen, current) {
+  savePrefs({ scope: chosen });
+  if (chosen === current) return;
   const q = new URLSearchParams(location.hash.split('?')[1] ?? '');
   for (const k of ['cam', 'focus', 'sel', 't', 'q']) q.delete(k);
-  q.set('scope', chosen.scope);
+  q.set('scope', chosen);
   location.hash = `#/atlas?${q}`;
 }
+
+/** Замер цены кадра (docs/ATLAS.md, раздел 8; как F0, а): 120 кадров облёта, каждый дожидается
+ * видеокарты чтением пикселя. Итог — window.__atlasBench (его читает tools/atlas_bench.mjs). */
 
 async function runBench(renderer, model, errors) {
   await new Promise((r) => setTimeout(r, 1500));

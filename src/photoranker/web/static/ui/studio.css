@@ -305,7 +305,6 @@ body.focus-mode .loupe .panel, body.focus-mode .loupe .panel-resizer { display: 
 .atlas-panel-heading { display: flex; align-items: center; justify-content: space-between; }
 .atlas-panel-heading .eyebrow { font-size: 9px; letter-spacing: 1.7px; color: var(--muted); }
 .atlas-panel-heading .icon-btn { height: 26px; width: 26px; min-height: 26px; border-color: transparent; }
-.atlas-left .atlas-scope { padding: 10px; min-height: 40px; border-radius: 8px; background: var(--surface-2); font-size: 12px; }
 .atlas-groups > details { margin-bottom: 14px; }
 .atlas-groups summary { color: var(--muted); cursor: pointer; font-size: 11px; padding-block: 5px; }
 .atlas-left li button { padding: 7px 9px; border-radius: 7px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -366,7 +365,7 @@ body.focus-mode .loupe .panel, body.focus-mode .loupe .panel-resizer { display: 
 .atlas-actions { flex-wrap: nowrap; gap: 6px; }
 .atlas-actions button { min-height: 33px; padding: 6px 9px; font-size: 11px; border-color: var(--border); border-radius: 7px; white-space: nowrap; }
 .atlas-search { min-width: 0; width: 100%; max-width: 600px; font-size: 12px; }
-.atlas-nav-toggle { font-size: 12px; }
+.atlas-nav-toggle, .atlas-scope-btn { font-size: 12px; }
 .atlas-results { top: calc(100% - 5px); left: 24px; min-width: 320px; max-width: calc(100% - 48px); box-shadow: var(--shadow); padding: 6px; border-radius: 10px; }
 .atlas-results button { border-radius: 6px; padding: 10px; font-size: 12px; }
 .restore-setup { font-size: 11px; color: var(--muted); }

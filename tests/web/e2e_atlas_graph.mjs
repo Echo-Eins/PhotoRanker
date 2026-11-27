@@ -333,26 +333,36 @@ try {
   })()`);
   out.timeOrder.url = await waitFor(`location.hash.includes('order=time')`, 5000).catch(() => false);
 
-  // вход значком (адрес без параметров): окно выбора области; коллекция — только её кадры
+  // вход значком (адрес без параметров): без окна — последняя область; кнопка «Съёмки» —
+  // список галочек; отмечена только коллекция — Атлас перестраивается сам, список — у новой кнопки
   if (collection) {
     await page('Page.navigate', { url: `${base}/#/` });
     await sleep(600);
     await page('Page.navigate', { url: `${base}/#/atlas` });
-    await waitFor(`document.querySelector('#dialog')?.open && document.querySelector('.scope-form')`, 20000);
+    await waitFor(`window.__atlas && window.__atlas.layout() && document.querySelector('.atlas-scope-btn')`, 30000);
+    out.scopeEntry = await evaluate(`({ dialog: Boolean(document.querySelector('#dialog')?.open), scope: window.__atlas.model.scope })`);
+    await evaluate(`document.querySelector('.atlas-scope-btn').click()`);
+    await waitFor(`document.querySelector('.scope-pop .scope-row')`, 10000);
     out.scope = await evaluate(`(() => {
-      const f = document.querySelector('.scope-form');
+      const f = document.querySelector('.scope-pop');
       const rows = [...f.querySelectorAll('.scope-row input')].map((b) => [b.dataset.kind, b.value, b.checked]);
-      return { rows, summary: f.querySelector('.scope-summary').textContent, focused: document.activeElement?.value };
+      return { rows, summary: f.querySelector('.scope-summary').textContent, expanded: document.querySelector('.atlas-scope-btn').getAttribute('aria-expanded') };
     })()`);
     await evaluate(`(() => {
-      const f = document.querySelector('.scope-form');
+      const f = document.querySelector('.scope-pop');
       for (const b of f.querySelectorAll('.scope-row input')) b.checked = b.dataset.kind === 'group' && b.value === ${JSON.stringify(collection)};
       f.dispatchEvent(new Event('change'));
-      f.querySelector('button[value=ok]').click();
     })()`);
-    await waitFor(`window.__atlas && window.__atlas.model && window.__atlas.mode() && window.__atlas.layout()`, 30000);
+    await waitFor(`window.__atlas && window.__atlas.model.scope === ${JSON.stringify(`group:${collection}`)} && window.__atlas.layout()`, 30000);
     await sleep(500);
-    out.scoped = await evaluate(`({ n: window.__atlas.model.n, scope: window.__atlas.model.scope, button: document.querySelector('.atlas-scope-name').textContent, hash: location.hash })`);
+    out.scoped = await evaluate(`({
+      n: window.__atlas.model.n, scope: window.__atlas.model.scope, hash: location.hash,
+      button: document.querySelector('.atlas-scope-name').textContent,
+      popOpen: Boolean(document.querySelector('.scope-pop')),
+      expanded: document.querySelector('.atlas-scope-btn').getAttribute('aria-expanded'),
+    })`);
+    await evaluate(`document.querySelector('.scope-pop .scope-filter').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    out.scopeClosed = await evaluate(`!document.querySelector('.scope-pop') && document.querySelector('.atlas-scope-btn').getAttribute('aria-expanded') === 'false'`);
   }
 } catch (e) {
   out.failure = String(e.stack ?? e);

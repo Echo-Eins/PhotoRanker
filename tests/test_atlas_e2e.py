@@ -401,11 +401,15 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert r["timeOrder"] == {"order": "time", "sorted": True, "sections": 1, "url": True}, r[
         "timeOrder"
     ]
-    # окно области при входе значком: съёмка и коллекция; выбрана коллекция — её кадры
+    # вход значком — без окна, прежняя область; кнопка «Съёмки» — список: съёмка и коллекция
+    assert r["scopeEntry"] == {"dialog": False, "scope": "library"}, r["scopeEntry"]
     assert {kind for kind, _, _ in r["scope"]["rows"]} == {"shoot", "group"}, r["scope"]
-    assert r["scope"]["focused"] == "ok"  # Enter — открыть с прежним выбором
+    assert r["scope"]["expanded"] == "true", r["scope"]
+    # отмечена только коллекция — её кадры; список остался открытым у новой кнопки, Esc — закрыт
     assert r["scoped"]["n"] == 4 and r["scoped"]["scope"] == f"group:{collection}", r["scoped"]
     assert r["scoped"]["button"] == "Отбор" and "scope=group" in r["scoped"]["hash"], r["scoped"]
+    assert r["scoped"]["popOpen"] and r["scoped"]["expanded"] == "true", r["scoped"]
+    assert r["scopeClosed"], r
     # экскурсия: снимок на экране — крупно, но не растянут больше натуральной величины
     assert r["tour"]["w"] >= min(300, r["tour"]["natural"]) - 1 and "из" in r["tour"]["text"], r[
         "tour"

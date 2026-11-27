@@ -613,15 +613,17 @@ table.devices tr.revoked td { color: var(--faint); }
   .atlas-minimap { display: none; }
 }
 
-/* область Атласа: кнопка на панели и окно выбора */
-.atlas-left .atlas-scope { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); color: inherit; font: inherit; cursor: pointer; text-align: left; }
-.atlas-left .atlas-scope:hover { border-color: var(--accent); }
-.atlas-scope-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.dialog:has(.scope-form) { width: min(680px, calc(100vw - 32px)); }
-.scope-form { min-width: 0; }
+/* область Атласа: кнопка «Съёмки» на панели и её выпадающий список (scope.js) */
+.atlas-scope-btn { display: inline-flex; align-items: center; gap: 7px; max-width: 280px; min-width: 0; font-weight: 600; }
+.atlas-scope-btn[aria-expanded=true] { border-color: var(--accent); background: var(--surface-3); }
+.atlas-scope-icon { color: var(--accent); }
+.atlas-scope-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-scope-caret { color: var(--muted); font-size: 11px; }
+.scope-pop { position: fixed; z-index: 60; display: flex; flex-direction: column; gap: 8px; padding: 10px; min-height: 0; overflow: hidden;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow, 0 18px 60px #000a); }
 .scope-tools { display: flex; gap: 8px; }
 .scope-tools .scope-filter { flex: 1; min-width: 0; }
-.scope-lists { max-height: min(56vh, 520px); overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; }
+.scope-lists { flex: 1; min-height: 0; max-height: min(56vh, 520px); overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; }
 .scope-lists h3 { margin: 8px 0 4px; font-size: 13px; color: var(--muted); font-weight: 600; }
 .scope-lists ul { list-style: none; margin: 0; padding: 0; }
 .scope-row { display: grid; grid-template-columns: auto 40px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 4px 4px; border-radius: 4px; cursor: pointer; }
@@ -629,10 +631,12 @@ table.devices tr.revoked td { color: var(--faint); }
 .scope-row img, .scope-row .scope-icon { width: 40px; height: 30px; object-fit: cover; border-radius: 3px; display: grid; place-items: center; background: var(--surface-3); }
 .scope-row .scope-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .scope-row .muted { font-size: 12px; white-space: nowrap; }
-.scope-form .check { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--muted); }
+.scope-summary { margin: 0; font-size: 12px; }
+.scope-pop.empty-choice .scope-summary { color: var(--warn, #d29922); }
 @media (max-width: 520px) {
   .scope-row { grid-template-columns: auto 40px minmax(0, 1fr); }
   .scope-row .muted { grid-column: 3; }
+  .atlas-scope-btn { max-width: 150px; }
 }
 
 /* башня группы (tower.js): поверх сцены — заголовок, подписи колец, этажи, подсказка */

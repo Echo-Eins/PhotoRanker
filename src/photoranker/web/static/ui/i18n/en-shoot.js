@@ -235,4 +235,29 @@ export default {
   'Импорт запущен, за ним — анализ: ход вверху справа': 'Import started, then analysis: progress at the top right',
   'Импорт запущен: следите за ходом вверху справа': 'Import started: progress at the top right',
   'вложенные папки тоже войдут в съёмку': 'subfolders will be included in the shoot',
+  // экспорт: плитки состава, папки, пустой состав
+  'Что взять': 'What to export',
+  'отмеченные «оставить» (P)': 'marked “keep” (P)',
+  'Всё, кроме брака': 'Everything except rejects',
+  'и ещё не просмотренные': 'including not yet reviewed',
+  'По звёздам': 'By stars',
+  'от {stars}': '{stars} and up',
+  'Куда скопировать': 'Copy to',
+  'Папки': 'Folders',
+  'Как в съёмке — с подпапками': 'As in the shoot — with subfolders',
+  'Всё в одну папку': 'All in one folder',
+  'Исходные файлы не меняются. RAW копируется вместе со своим JPEG. Файл с тем же именем, но другим содержимым, не перезаписывается — он попадёт в отчёт.':
+    'Original files are not changed. RAW files are copied together with their JPEG. A file with the same name but different content is never overwritten — it is listed in the report.',
+  'Нужны звёзды и метки в Lightroom или darktable?': 'Need stars and labels in Lightroom or darktable?',
+  'Раскладка на диск с XMP': 'Folder layout with XMP',
+  'Ещё ничего не оставлено. Система может отметить лучший кадр в каждой серии — потом его можно поменять.':
+    'Nothing is kept yet. The system can mark the best photo of every series — you can change it later.',
+  'Отобрать лучшие · {n}': 'Pick the best · {n}',
+  'Ещё ничего не оставлено: отметьте кадры клавишей P или выберите «Всё, кроме брака».':
+    'Nothing is kept yet: mark photos with P or choose “Everything except rejects”.',
+  'По этим условиям кадров нет.': 'No photos match.',
+  'Отобрано: {n}. Отменить — Ctrl+Z.': 'Picked: {n}. Undo with Ctrl+Z.',
+  'Копировать {photos}': 'Copy {photos}',
+  '{n} ГБ': '{n} GB',
+  '{n} МБ': '{n} MB',
 };

@@ -70,7 +70,7 @@ try {
   // Предпросмотр и реальная семантика rated: даже отклонённый кадр со звёздами включается.
   await ev(`(async () => {await st.decide([paths[1]],{type:'rate',rating:4}); await st.decide([paths[1]],{type:'flag',flag:'reject'}); await (await import('/static/ui/shoot.js')).exportDialog(st)})()`);
   assert.equal(await ev("document.querySelector('.export-summary strong').textContent"), '1');
-  await ev(`document.querySelector('[name=which]').value='rated'; document.querySelector('[name=which]').dispatchEvent(new Event('change'))`);
+  await ev(`document.querySelector('.export-choice[data-which=rated]').click()`);
   assert.equal(await ev("document.querySelector('.export-thumbs img').alt"), await ev('paths[1]'));
   await screenshot('export-1440');
   await click('dialog [value=cancel]');

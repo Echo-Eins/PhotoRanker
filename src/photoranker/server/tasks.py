@@ -356,7 +356,9 @@ def export(library: Library) -> Handler:
         shoot = library.shoot(str(ctx.job.shoot_id))
         which: Which = p.get("which", "picks")
         items = library.selection(shoot.id, which, int(p.get("min_rating", 1)))
-        files = library.export_files(shoot, items, device_id=ctx.job.device_id)
+        files = library.export_files(
+            shoot, items, device_id=ctx.job.device_id, flat=bool(p.get("flat"))
+        )
         ctx.say(tr("копирование {n} файлов", n=len(files)))
         dest = Path(str(p["dest"]))
         report = copy_selection(

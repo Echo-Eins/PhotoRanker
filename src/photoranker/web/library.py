@@ -648,6 +648,7 @@ class Library:
             "ts": capture_sort_key(c),
             "camera": camera_text(c),
             "exposure": exposure_text(c),
+            "bytes": rec.byte_size,
         }
 
     def _summary(self, pid: PhotoId, focus: Any, faces: Any) -> dict[str, Any]:
@@ -805,11 +806,23 @@ class Library:
         return str(row["client_path"]) if row is not None else item.location.rel_path
 
     def export_files(
-        self, shoot: Shoot, items: Sequence[Item], *, device_id: str | None = None
+        self,
+        shoot: Shoot,
+        items: Sequence[Item],
+        *,
+        device_id: str | None = None,
+        flat: bool = False,
     ) -> list[ExportFile]:
         """Что и под какими именами копировать. Папка — те же относительные пути. Загруженная
         съёмка — пути у клиента (сначала устройства, которое просит, затем любого), без
-        «..» и корня; совпавшие имена разных кадров получают « (2)», « (3)»…"""
+        «..» и корня; совпавшие имена разных кадров получают « (2)», « (3)»… flat — всё в одну
+        папку (flatten)."""
+        files = self._export_files(shoot, items, device_id)
+        return flatten(files) if flat else files
+
+    def _export_files(
+        self, shoot: Shoot, items: Sequence[Item], device_id: str | None
+    ) -> list[ExportFile]:
         with self._lock:
             rows = self._catalog.fetch(
                 "SELECT photo_id, device_id, client_path, content_id, role FROM client_files"
@@ -1129,6 +1142,31 @@ class ExportFile:
     source: Path
     name: str  # путь в папке назначения: относительный, через «/», без «..»
     content: str | None  # None — RAW-спутник; хэш вычисляется при копировании
+
+
+def flatten(files: Sequence[ExportFile]) -> list[ExportFile]:
+    """Всё в одну папку: имя без подпапок. Совпавшие имена из разных подпапок получают
+    « (2)», « (3)»…; RAW-спутник и его JPEG (одна подпапка, одно имя без расширения) —
+    один и тот же номер, чтобы пара осталась парой."""
+    stems: dict[tuple[str, str], str] = {}  # (подпапка, имя без расширения) → новое имя
+    taken: set[str] = set()
+    out = []
+    for f in files:
+        folder, _, base = f.name.rpartition("/")
+        stem, dot, suffix = base.rpartition(".")
+        if not dot:
+            stem, suffix = base, ""
+        key = (folder.casefold(), stem.casefold())
+        if key not in stems:
+            new, n = stem, 2
+            while new.casefold() in taken:
+                new = f"{stem} ({n})"
+                n += 1
+            taken.add(new.casefold())
+            stems[key] = new
+        name = f"{stems[key]}.{suffix}" if suffix else stems[key]
+        out.append(ExportFile(f.source, name, f.content))
+    return out
 
 
 _WINDOWS_RESERVED = re.compile(r'[<>:"|?*\x00-\x1f\x7f]')

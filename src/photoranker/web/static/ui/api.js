@@ -68,8 +68,8 @@ export const api = {
   splitGroup: (group, photos) => request('POST', `/api/v1/groups/${enc(group)}/split`, { photos }),
   mergeGroup: (group, into) => request('POST', `/api/v1/groups/${enc(group)}/merge`, { into }),
   undoEdit: (id) => request('DELETE', `/api/v1/edits/${id}`),
-  exportCopy: (shoot, folder, which, minRating) =>
-    request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating }),
+  exportCopy: (shoot, folder, which, minRating, flat = false) =>
+    request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating, flat }),
   exportListUrl: (shoot, which, minRating) =>
     `/api/v1/shoots/${enc(shoot)}/export.txt?which=${enc(which)}&min_rating=${minRating}`,
   /** Журнал решений (режим разработчика): ход выбора кадра и хроника съёмки. */

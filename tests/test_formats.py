@@ -275,3 +275,35 @@ def test_local_export_includes_raw_companion(tmp_path: Path) -> None:
         assert (tmp_path / "export/IMG.CR2").read_bytes() == raw.read_bytes()
     finally:
         library.close()
+
+
+def test_flat_export_keeps_raw_pairs_together(tmp_path: Path) -> None:
+    """«Всё в одну папку»: одинаковые имена из разных подпапок получают « (2)», и RAW-спутник —
+    тот же номер, что и его JPEG; без flat подпапки сохраняются."""
+    from photoranker.pipeline.defaults import default_pipeline
+    from photoranker.web.library import Library, copy_selection
+    from tests.conftest import write_jpeg
+
+    root = tmp_path / "shoot"
+    for day, picture in (("day1", "astronaut"), ("day2", "coffee")):
+        write_jpeg(root / day / "IMG.JPG", real_rgb(picture))
+        (root / day / "IMG.CR2").write_bytes(b"II*\x00" + os.urandom(4000))
+    db = tmp_path / "catalog.db"
+    with Catalog(db) as catalog:
+        shoot, _ = ingest_directory(catalog, root)
+    library = Library(db, default_pipeline())
+    try:
+        items = library.items(shoot)
+        tree = sorted(f.name for f in library.export_files(shoot, items))
+        assert tree == ["day1/IMG.CR2", "day1/IMG.JPG", "day2/IMG.CR2", "day2/IMG.JPG"]
+        files = library.export_files(shoot, items, flat=True)
+        by_source = {f.source.relative_to(root).as_posix(): f.name for f in files}
+        assert sorted(by_source.values()) == ["IMG (2).CR2", "IMG (2).JPG", "IMG.CR2", "IMG.JPG"]
+        # пара осталась парой: у JPEG и RAW одной подпапки — одно имя
+        for day in ("day1", "day2"):
+            assert by_source[f"{day}/IMG.JPG"][:-4] == by_source[f"{day}/IMG.CR2"][:-4]
+        report = copy_selection(files, root, tmp_path / "export")
+        assert report.copied == 4
+        assert sorted(p.name for p in (tmp_path / "export").iterdir()) == sorted(by_source.values())
+    finally:
+        library.close()

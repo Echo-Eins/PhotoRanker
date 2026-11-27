@@ -106,6 +106,7 @@ class ExportIn(BaseModel):
     folder: str = Field(min_length=1, max_length=4096)
     which: Which = "picks"
     min_rating: int = Field(default=1, ge=1, le=MAX_RATING)
+    flat: bool = False  # всё в одну папку, без подпапок съёмки
 
 
 def _visible(request: Request, shoot: dict[str, Any]) -> dict[str, Any]:
@@ -282,7 +283,7 @@ def export(shoot_id: str, body: ExportIn, request: Request, _: LocalOnly) -> dic
         s.db.catalog(),
         JobKind.EXPORT,
         shoot.id,
-        {"dest": str(dest), "which": body.which, "min_rating": body.min_rating},
+        {"dest": str(dest), "which": body.which, "min_rating": body.min_rating, "flat": body.flat},
     )
     s.runner.wake()
     return {"job": job_json(request, job)}

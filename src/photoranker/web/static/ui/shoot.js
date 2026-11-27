@@ -8,7 +8,8 @@ import {
   sharpnessPercent, sharpnessText, visibleRows,
 } from './core.js';
 import { attachFolderPicker, cleanPath, defaultExportFolder, examplePath, isFullPath, joinPath } from './folders.js';
-import { num, pluralWord, t } from './i18n.js';
+import { locale, num, pluralWord, t } from './i18n.js';
+import { inApp } from './desktop.js';
 import { devMode, escapeHtml, events, go, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { JournalPanel } from './trace-ui.js';
 import { adviceOn, applyAdvice } from './workbench.js';
@@ -1035,36 +1036,44 @@ export async function exportDialog(st) {
   await st.history.idle;
   const env = await api.env();
   const canCopy = env.capabilities.copy_export;
-  const c = st.counts();
   const saved = prefs.get('exportProfile') ?? {};
-  const selected = () => st.photos.filter((p) => form.elements.which.value === 'picks' ? p.flag === 'pick'
-    : form.elements.which.value === 'not_rejected' ? p.flag !== 'reject' : p.rating >= Number(form.elements.minRating.value));
-  const save = () => prefs.set('exportProfile', { which: form.elements.which.value, minRating: Number(form.elements.minRating.value), folder: canCopy ? form.elements.folder.value.trim() : saved.folder ?? '' });
+  const WHICH = ['picks', 'not_rejected', 'rated'];
+  let which = WHICH.includes(saved.which) ? saved.which : 'picks';
+  let minRating = Math.max(1, Math.min(5, Number(saved.minRating) || 1));
+  const of = (w) => st.photos.filter((p) => (w === 'picks' ? p.flag === 'pick' : w === 'not_rejected' ? p.flag !== 'reject' : p.rating >= minRating));
+  const selected = () => of(which);
+  const stars = (n) => '★'.repeat(n);
+  const save = () => prefs.set('exportProfile', { which, minRating, flat: form.elements.flat.value === 'flat', folder: canCopy ? form.elements.folder.value.trim() : saved.folder ?? '' });
+  const tile = (w, title, hint) => `<label class="export-choice" data-which="${w}">
+      <input type="radio" name="which" value="${w}">
+      <span class="export-choice-title">${title}</span>
+      <span class="export-choice-count" data-count="${w}"></span>
+      <span class="export-choice-hint">${hint}</span></label>`;
   const form = openDialog(`
     <div class="dialog-eyebrow">${t('ФИНАЛЬНЫЙ ОТБОР')}</div><h2>${t('Экспорт фотографий')}</h2>
     <p class="muted export-shoot">${escapeHtml(st.shoot.name)}</p>
-    <label class="field"><span>${t('Состав экспорта')}</span>
-      <select name="which">
-        <option value="picks">${t('Оставленные ({n})', { n: c.picks })}</option>
-        <option value="not_rejected">${t('Все, кроме отклонённых ({n})', { n: c.kept })}</option>
-        <option value="rated">${t('Со звёздами не меньше…')}</option>
-      </select></label>
-    <label class="field" data-rating hidden><span>${t('Звёзд не меньше')}</span>
-      <select name="minRating">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select></label>
+    <fieldset class="export-choices"><legend>${t('Что взять')}</legend>
+      ${tile('picks', t('Оставленные'), t('отмеченные «оставить» (P)'))}
+      ${tile('not_rejected', t('Всё, кроме брака'), t('и ещё не просмотренные'))}
+      ${tile('rated', t('По звёздам'), `<select name="minRating" aria-label="${t('Звёзд не меньше')}">${[1, 2, 3, 4, 5].map((n) => `<option value="${n}">${t('от {stars}', { stars: stars(n) })}</option>`).join('')}</select>`)}
+    </fieldset>
     <div class="export-preview" aria-live="polite"></div>
-    <div class="field" ${canCopy ? '' : 'hidden'}><label for="export-folder">${t('Папка для копий')}</label>
+    <div class="field" ${canCopy ? '' : 'hidden'}><label for="export-folder">${t('Куда скопировать')}</label>
       <div class="path-row"><input id="export-folder" name="folder" type="text" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(examplePath(t('Отобранное')))}">
         <button type="button" class="btn" data-browse aria-expanded="false">${icon('folder')}<span>${t('Обзор…')}</span></button></div></div>
     <div class="folder-browser" hidden></div>
-    <p class="note">${canCopy ? t('Будут скопированы исходные файлы с сохранением подпапок. Существующие файлы с другим содержимым останутся без изменений.') : t('На этом устройстве доступен список путей. Копирование в папку можно запустить на компьютере сервера.')}</p>
+    <fieldset class="export-structure" ${canCopy ? '' : 'hidden'}><legend>${t('Папки')}</legend>
+      <label class="radio"><input type="radio" name="flat" value="tree"> ${t('Как в съёмке — с подпапками')}</label>
+      <label class="radio"><input type="radio" name="flat" value="flat"> ${t('Всё в одну папку')}</label>
+    </fieldset>
     <div class="export-destination" ${canCopy ? '' : 'hidden'}></div>
+    <p class="note">${canCopy ? t('Исходные файлы не меняются. RAW копируется вместе со своим JPEG. Файл с тем же именем, но другим содержимым, не перезаписывается — он попадёт в отчёт.') : t('На этом устройстве доступен список путей. Копирование в папку можно запустить на компьютере сервера.')}</p>
+    ${inApp ? `<p class="note export-layout">${t('Нужны звёзды и метки в Lightroom или darktable?')} <a href="#/layout/${encodeURIComponent(st.id)}">${t('Раскладка на диск с XMP')} →</a></p>` : ''}
     <div class="buttons">
       <button class="btn" value="cancel" formnovalidate>${t('Отмена')}</button>
       <button class="btn" value="list" formnovalidate>${t('Скачать список путей')}</button>
-      <button class="btn primary" value="copy" ${canCopy ? '' : 'hidden'}>${t('Копировать')}</button>
+      <button class="btn primary" value="copy" ${canCopy ? '' : 'hidden'}></button>
     </div>`, async (data, how) => {
-    const which = String(data.get('which'));
-    const minRating = Number(data.get('minRating') ?? 1);
     if (!selected().length) { toast(t('По этим условиям нет кадров для экспорта'), 'info'); return false; }
     if (how === 'list') {
       const a = Object.assign(document.createElement('a'), { href: api.exportListUrl(st.id, which, minRating) });
@@ -1079,42 +1088,77 @@ export async function exportDialog(st) {
       toast(folder ? t('Нужен полный путь папки, например {example} — или кнопка «Обзор…»', { example: examplePath(t('Отобранное')) }) : t('Укажите папку для копий — кнопка «Обзор…»'), 'warn');
       return false;
     }
-    const { job } = await api.exportCopy(st.id, folder, which, minRating);
+    const { job } = await api.exportCopy(st.id, folder, which, minRating, data.get('flat') === 'flat');
     await jobs.track(job);
     save();
     toast(t('Копирование запущено'), 'info', 2500);
     return true;
   });
-  const whichSel = form.querySelector('[name=which]');
-  whichSel.value = ['picks', 'not_rejected', 'rated'].includes(saved.which) ? saved.which : 'picks';
-  form.elements.minRating.value = String(Math.max(1, Math.min(5, Number(saved.minRating) || 1)));
+  form.elements.minRating.value = String(minRating);
   form.elements.folder.value = canCopy ? saved.folder ?? '' : '';
+  form.elements.flat.value = saved.flat ? 'flat' : 'tree';
   if (canCopy) {
     attachFolderPicker(form.elements.folder, form.querySelector('[data-browse]'), form.querySelector('.folder-browser'), { purpose: 'export' });
     // первый экспорт: место по умолчанию — «Изображения\PhotoRanker\<съёмка>», папка создастся
     if (!form.elements.folder.value) {
       defaultExportFolder(st.shoot.name).then((path) => {
         const input = form.elements.folder;
-        if (path && !input.value && document.activeElement !== input) { input.value = path; input.oninput(); }
+        if (path && !input.value && document.activeElement !== input) { input.value = path; drawDestination(); }
       }).catch(() => {});
     }
   }
-  const draw = () => {
-    form.querySelector('[data-rating]').hidden = whichSel.value !== 'rated';
-    const photos = selected(), preview = form.querySelector('.export-preview');
-    const words = pluralWord(photos.length, 'кадр', 'кадра', 'кадров');
-    preview.innerHTML = `<div class="export-summary"><strong>${photos.length}</strong><span>${t('{photos} в экспорте', { photos: words })}</span><span class="muted">${t('из {n}', { n: st.photos.length })}</span></div>
-      ${photos.length ? `<div class="export-thumbs">${photos.slice(0, 6).map((p) => `<img alt="${escapeHtml(p.path)}" title="${escapeHtml(p.path)}" src="${api.previewUrl(p.id, 320)}">`).join('')}${photos.length > 6 ? `<span>+${photos.length - 6}</span>` : ''}</div>
-      <details class="export-files"><summary>${t('Показать имена файлов')}</summary><ul>${photos.slice(0, 100).map((p) => `<li>${escapeHtml(p.path)}</li>`).join('')}</ul>${photos.length > 100 ? `<p class="note">${t('Первые 100 имён. Полный перечень — в скачиваемом списке.')}</p>` : ''}</details>`
-    : `<p class="muted">${t('Пока ни одного кадра. Нажмите «Отобрать лучшие» на панели съёмки — система отметит лучший кадр каждой серии, — или выберите «Все, кроме отклонённых».')}</p>`}`;
-    form.querySelectorAll('[value=list], [value=copy]').forEach((b) => { b.disabled = !photos.length; });
-    const folder = cleanPath(form.elements.folder.value);
-    form.querySelector('.export-destination').textContent = folder && photos.length ? t('Пример: {path}', { path: joinPath(folder, photos[0].path) }) : '';
-  };
-  whichSel.onchange = draw; form.elements.minRating.onchange = draw;
-  form.elements.folder.oninput = () => {
+  const drawDestination = () => {
     const folder = cleanPath(form.elements.folder.value), p = selected()[0];
-    form.querySelector('.export-destination').textContent = folder && p ? t('Пример: {path}', { path: joinPath(folder, p.path) }) : '';
+    const name = p && form.elements.flat.value === 'flat' ? p.path.split('/').pop() : p?.path;
+    form.querySelector('.export-destination').textContent = folder && name ? t('Пример: {path}', { path: joinPath(folder, name) }) : '';
   };
+  const draw = () => {
+    for (const w of WHICH) {
+      const n = of(w).length;
+      form.querySelector(`[data-count="${w}"]`).textContent = plural(n, 'кадр', 'кадра', 'кадров').replace(/^\d+/, num(n));
+      form.querySelector(`[data-which="${w}"]`).classList.toggle('on', w === which);
+    }
+    form.querySelector(`input[name=which][value="${which}"]`).checked = true;
+    const photos = selected(), preview = form.querySelector('.export-preview');
+    const bytes = photos.reduce((a, p) => a + (p.bytes ?? 0), 0);
+    const { best } = pickCandidates(st.photos);
+    const empty = which === 'picks' && !photos.length;
+    preview.innerHTML = `<div class="export-summary"><strong>${num(photos.length)}</strong><span>${t('{photos} в экспорте', { photos: pluralWord(photos.length, 'кадр', 'кадра', 'кадров') })}</span>
+        <span class="muted">${bytes ? `≈ ${formatBytes(bytes)} · ` : ''}${t('из {n}', { n: num(st.photos.length) })}</span></div>
+      ${photos.length ? `<div class="export-thumbs">${photos.slice(0, 8).map((p) => `<img alt="${escapeHtml(p.path)}" title="${escapeHtml(p.path)}" loading="lazy" src="${api.previewUrl(p.id, 320)}">`).join('')}${photos.length > 8 ? `<span>+${num(photos.length - 8)}</span>` : ''}</div>
+      <details class="export-files"><summary>${t('Показать имена файлов')}</summary><ul>${photos.slice(0, 100).map((p) => `<li>${escapeHtml(p.path)}</li>`).join('')}</ul>${photos.length > 100 ? `<p class="note">${t('Первые 100 имён. Полный перечень — в скачиваемом списке.')}</p>` : ''}</details>`
+    : empty && best.length ? `<div class="export-empty"><p>${t('Ещё ничего не оставлено. Система может отметить лучший кадр в каждой серии — потом его можно поменять.')}</p>
+        <button type="button" class="btn primary" data-pick-best>${icon('star')}<span>${t('Отобрать лучшие · {n}', { n: num(best.length) })}</span></button></div>`
+    : `<p class="muted">${empty ? t('Ещё ничего не оставлено: отметьте кадры клавишей P или выберите «Всё, кроме брака».') : t('По этим условиям кадров нет.')}</p>`}`;
+    preview.querySelector('[data-pick-best]')?.addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      try {
+        await st.decide(best.map((p) => p.path), { type: 'flag', flag: 'pick' });
+        await st.history.idle;
+        toast(t('Отобрано: {n}. Отменить — Ctrl+Z.', { n: best.length }), 'ok', 4000);
+      } catch (err) { reportError(err); }
+      draw();
+    });
+    const copy = form.querySelector('[value=copy]');
+    copy.textContent = photos.length ? t('Копировать {photos}', { photos: plural(photos.length, 'кадр', 'кадра', 'кадров').replace(/^\d+/, num(photos.length)) }) : t('Копировать');
+    form.querySelectorAll('[value=list], [value=copy]').forEach((b) => { b.disabled = !photos.length; });
+    drawDestination();
+  };
+  form.querySelector('.export-choices').addEventListener('change', (e) => {
+    if (e.target.name === 'which') which = e.target.value;
+    if (e.target.name === 'minRating') { minRating = Number(e.target.value); which = 'rated'; }
+    draw();
+  });
+  // список звёзд внутри плитки: щелчок по нему — выбор плитки, без смены звёзд
+  form.elements.minRating.addEventListener('click', () => { if (which !== 'rated') { which = 'rated'; draw(); } });
+  form.querySelector('.export-structure').addEventListener('change', drawDestination);
+  form.elements.folder.oninput = drawDestination;
   draw();
+}
+
+/** «340 МБ», «1,2 ГБ» — по языку страницы. */
+function formatBytes(b) {
+  const gb = b / 1e9;
+  if (gb >= 1) return t('{n} ГБ', { n: (+gb.toFixed(1)).toLocaleString(locale) });
+  return t('{n} МБ', { n: Math.max(1, Math.round(b / 1e6)).toLocaleString(locale) });
 }

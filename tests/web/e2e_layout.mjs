@@ -153,7 +153,8 @@ for (const lang of ['ru', 'en']) {
         await ev('window.__layoutOld = true');
         await page('Page.navigate', { url: 'about:blank' });
         await page('Page.navigate', { url: `${base}/${s.go}` });
-        await waitFor(`!window.__layoutOld && document.readyState === 'complete' && (${s.ready})`);
+        // Атлас при первом заходе строит раскладку на сервере — ему дольше
+        await waitFor(`!window.__layoutOld && document.readyState === 'complete' && (${s.ready})`, s.name.startsWith('atlas') ? 90000 : 20000);
         if (s.then) { await ev(s.then); await waitFor(s.after); }
         await sleep(s.name.startsWith('atlas') ? 1500 : 700);
         const found = await ev(PROBE);

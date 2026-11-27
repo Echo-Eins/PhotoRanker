@@ -81,7 +81,7 @@ export class Tour {
       const { photo, group } = stops[k];
       const r = this.getRenderer();
       const b = r?.bounds([photo]);
-      if (b) r.flyTo(b.centre, r.kind === '3d' ? 2.2 : 2.5, 700); // фоном: снимок уже крупно
+      if (b) r.flyTo(b.centre, 2.5, 700); // фоном: снимок уже крупно
       const img = await this.image(photo);
       if (!this.running) break;
       for (let j = 1; j <= 2 && k + j < stops.length; j++) this.image(stops[k + j].photo); // заранее

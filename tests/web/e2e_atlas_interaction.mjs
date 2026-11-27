@@ -53,8 +53,8 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 const change = async (selector, value) => ev(`(() => {const e=document.querySelector(${JSON.stringify(selector)});e.value=${JSON.stringify(value)};e.dispatchEvent(new Event('change'));})()`);
 const pointer = (type, p, count = 1, buttons = 0) => page('Input.dispatchMouseEvent', {type,...p,button:type==='mouseMoved'&&!buttons?'none':'left',buttons,clickCount:count});
 const fitsMinimap = `(() => {
-  const a=__atlas,r=a.renderer(),m=a.minimap,p=r.kind==='graph'?r.to:r.kind==='2d'?r.flat:r.positions;
-  const stride=r.kind==='3d'?3:2,axis=r.kind==='3d'?2:1;
+  const a=__atlas,r=a.renderer(),m=a.minimap,p=r.kind==='graph'?r.to:r.flat;
+  const stride=2,axis=1;
   let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
   for(let i=0;i<a.model.n;i++)if(a.model.visible[i]&&Number.isFinite(p[i*stride])){
     x0=Math.min(x0,p[i*stride]);x1=Math.max(x1,p[i*stride]);y0=Math.min(y0,p[i*stride+axis]);y1=Math.max(y1,p[i*stride+axis]);
@@ -81,9 +81,9 @@ try {
   await click('[data-covers]');
   await wait("!document.querySelector('.cluster-overview:not([hidden])')");
   assert.equal(await ev("JSON.parse(localStorage.getItem('photoranker.atlas.v2')).covers"),false);
-  // Анимация не оставляет на миникарте прежнюю раскладку ни в одном из трёх режимов.
+  // Анимация не оставляет на миникарте прежнюю раскладку ни в одном из режимов.
   report.minimap={};
-  for(const mode of ['graph','3d','2d']) {
+  for(const mode of ['graph','2d']) {
     await route(`#/atlas?scope=library&mode=${mode}&layout=similarity`, `window.__atlas?.mode()==='${mode}'`);
     await pause(800);
     await click('[data-layout=time]');

@@ -5,7 +5,7 @@
 //   node tools/atlas_bench.mjs <адрес Атласа с bench=1> [--shot=файл.png] [--size=Ш,В]
 //        [--before-shot=выражение JS] [флаги Chrome…]
 //
-//   node tools/atlas_bench.mjs 'http://127.0.0.1:8790/#/atlas?bench=1&mode=3d' --use-angle=vulkan
+//   node tools/atlas_bench.mjs 'http://127.0.0.1:8790/#/atlas?bench=1' --use-angle=vulkan
 //   DRI_PRIME=1 node tools/atlas_bench.mjs '…' --use-angle=gl-egl     # встроенная Radeon
 //
 // Страница кладёт итог в window.__atlasBench; печатается JSON: медиана и 95-й перцентиль

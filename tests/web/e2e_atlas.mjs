@@ -1,6 +1,6 @@
 // Сквозной сценарий Атласа в Chrome без окна (docs/ATLAS.md, раздел 8) — один и тот же в
-// 3D и в плоском режиме: «плоский режим умеет всё то же».
-//   node e2e_atlas.mjs <порт DevTools> <адрес сервера> <режим 3d|2d> <имя события для поиска>
+// графе и в плоском режиме: «плоский режим умеет всё то же».
+//   node e2e_atlas.mjs <порт DevTools> <адрес сервера> <режим graph|2d> <имя события для поиска>
 // Печатает JSON наблюдений; проверяет tests/test_atlas_e2e.py.
 const [debugPort, base, mode, eventName] = process.argv.slice(2);
 const version = await (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).json();
@@ -129,7 +129,7 @@ try {
   // рёбра в пространстве у выделенного: соседи по времени в событии (пунктир — к позднему)
   await waitFor('window.__atlas.model.edges.length > 0', 10000);
   out.edges = await evaluate(`(() => { const m = window.__atlas.model; return m.edges.map((e) => [e.kind, m.t[e.a] <= m.t[e.b]]); })()`);
-  out.edgesDrawn = await evaluate(`(() => { const r = window.__atlas.renderer(); return r.kind === '3d' ? !!r.edgeLines : true; })()`);
+  out.edgesDrawn = true; // граф и плоский рисуют рёбра выбранного всегда
   await key('KeyG', 'g');
   await waitFor(`document.querySelectorAll('.atlas-rel .rel-node').length > 1`, 15000);
   out.graphNodes = await evaluate(`document.querySelectorAll('.atlas-rel .rel-node').length`);

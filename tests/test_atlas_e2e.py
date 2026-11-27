@@ -1,9 +1,9 @@
 """Атлас в настоящем браузере (Ф4; docs/ATLAS.md, раздел 8): Chrome без окна, один и тот же
-сценарий в 3D и в плоском режиме — «плоский режим умеет всё то же»: поиск и перелёт одной
+сценарий в графе и в плоском режиме — «плоский режим умеет всё то же»: поиск и перелёт одной
 клавишей, рамка и решение, граф, экскурсия, уровень вверх, лента времени, мини-карта,
 раскладка с перетеканием, адрес вида после перезагрузки, сохранённый вид.
 
-Медленный: `pytest -m slow tests/test_atlas_e2e.py`; без Chrome или Node пропускается. 3D —
+Медленный: `pytest -m slow tests/test_atlas_e2e.py`; без Chrome или Node пропускается. Граф —
 на программном WebGL (SwiftShader): проверяется поведение, а не скорость (скорость —
 tools/atlas_bench.mjs)."""
 
@@ -186,7 +186,7 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
         target = events[0]["name"]
         assert NODE is not None
         reports = {}
-        for mode in ("graph", "3d", "2d"):
+        for mode in ("graph", "2d"):
             run = subprocess.run(
                 [NODE, str(SCRIPT), str(debug_port), f"http://127.0.0.1:{port}", mode, target],
                 capture_output=True,
@@ -224,21 +224,21 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
         assert r["hashHasLayout"] and r["camRestored"], (mode, r)
         assert f"Проверка {mode}" in r["views"]
     best = {p["photo_id"] for p in decided["photos"] if p["decision"]["value"] == "best"}
-    assert set(reports["3d"]["selectedIds"]) <= best  # P записал «лучший» на сервер
+    assert set(reports["graph"]["selectedIds"]) <= best  # P записал «лучший» на сервер
     rated = {p["photo_id"] for p in decided["photos"] if p["decision"]["rating"] == 4}
-    assert set(reports["3d"]["selectedIds"]) <= rated  # Shift + 4 — рейтинг на сервере
+    assert set(reports["graph"]["selectedIds"]) <= rated  # Shift + 4 — рейтинг на сервере
 
 
 @pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
 def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
     """Страница открыта — съёмка пополняется (как загрузка с телефона): новые кадры появляются
-    в пространстве сами, без перезагрузки; выделение и камера — те же. В 3D и в 2D."""
+    в пространстве сами, без перезагрузки; выделение и камера — те же. В графе и в 2D."""
     import httpx
 
     with served(tmp_path) as it:
         assert NODE is not None
         extra = 0
-        for mode in ("graph", "3d", "2d"):
+        for mode in ("graph", "2d"):
             proc = subprocess.Popen(
                 [NODE, str(LIVE), str(it.debug_port), f"http://127.0.0.1:{it.port}", mode],
                 stdout=subprocess.PIPE,
@@ -251,7 +251,7 @@ def test_atlas_fills_live_in_browser(tmp_path: Path) -> None:
             # пополнение: три новых кадра того же утра — анализ, фон Атласа
             for i in range(3):
                 # своё содержимое в каждой фазе: id кадра — хэш содержимого
-                tint = {"graph": 40, "3d": 90, "2d": 160}[mode]
+                tint = {"graph": 40, "2d": 160}[mode]
                 img = np.full((96, 128, 3), (180 + 20 * i, tint, 30), np.uint8)
                 img[: 30 + 10 * i, :40] = 20
                 write_jpeg(

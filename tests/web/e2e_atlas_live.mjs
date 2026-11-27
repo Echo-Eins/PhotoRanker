@@ -58,12 +58,11 @@ try {
   out.cam1 = await evaluate('window.__atlas.renderer().cameraState()');
   out.drawn = await evaluate(`(() => {
     const r = window.__atlas.renderer();
-    if (r.kind === '3d') return r.points.geometry.attributes.aFrom.count;
     return r.currentFlat().length / 2;
   })()`);
   out.cards = await evaluate(`(() => {
     const r = window.__atlas.renderer(); const m = window.__atlas.model;
-    return r.kind === '3d' ? r.cards.reduce((a, c) => a + c.geometry.instanceCount, 0) : m.cell.filter((c) => c >= 0).length;
+    return m.cell.filter((c) => c >= 0).length;
   })()`);
   out.cells = await evaluate('Array.from(window.__atlas.model.cell).filter((c) => c >= 0).length');
   out.status = await evaluate(`document.querySelector('.atlas-status').textContent`);

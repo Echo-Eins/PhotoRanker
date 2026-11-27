@@ -2,9 +2,10 @@
 import { api } from './api.js';
 import {
   centerOn, clampView, compareNumbers, compareText, compareVerdicts, disagreementOptions, featureText, feedbackText, findingText, fitView, formatNumber, keyAction,
-  levelName, nextSeriesTarget, OUTCOME_TEXT, relativeSync,
+  levelName, nextSeriesTarget, OUTCOME_TEXT, plural, relativeSync,
   sharpnessPercent, sharpnessShort, sharpnessText, syncView, zoomAround,
 } from './core.js';
+import { t } from './i18n.js';
 import { atlasReturn, devMode, escapeHtml, go, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
 import { RestoreTool } from './restore-ui.js';
 import { TracePanel } from './trace-ui.js';
@@ -15,11 +16,11 @@ import { adviceOn, rememberView, resizePanel } from './workbench.js';
 const SVG = 'http://www.w3.org/2000/svg';
 const PREVIEWS = [1280, 1920, 2560, 3840];
 const LAYERS = [
-  ['targets', 'Цели фокуса', 'T'],
-  ['faces', 'Лица и глаза', 'F'],
-  ['objects', 'Объекты', 'O'],
-  ['pose', 'Поза', 'K'],
-  ['heat', 'Карта резкости', 'H'],
+  ['targets', t('Цели фокуса'), 'T'],
+  ['faces', t('Лица и глаза'), 'F'],
+  ['objects', t('Объекты'), 'O'],
+  ['pose', t('Поза'), 'K'],
+  ['heat', t('Карта резкости'), 'H'],
 ];
 const dpr = () => window.devicePixelRatio || 1;
 const ZOOM_OUT = 0.25; // отдалить можно до четверти «вписать»: кадр целиком и поля вокруг
@@ -40,7 +41,7 @@ export class Stage {
     this.svg.setAttribute('preserveAspectRatio', 'none');
     this.canvas.append(this.lo, this.hi, this.svg);
     this.badge = Object.assign(document.createElement('span'), { className: 'zoom-badge' });
-    this.loading = Object.assign(document.createElement('button'), { type: 'button', className: 'loading', textContent: 'загрузка оригинала…', hidden: true });
+    this.loading = Object.assign(document.createElement('button'), { type: 'button', className: 'loading', textContent: t('загрузка оригинала…'), hidden: true });
     this.el.append(this.canvas, this.badge, this.loading);
     this.photo = null;
     this.insets = NO_INSETS;
@@ -60,8 +61,8 @@ export class Stage {
       this.originalFailed = true;
       this.loading.hidden = false;
       this.loading.disabled = false;
-      this.loading.textContent = 'Оригинал не загрузился — повторить';
-      this.badge.textContent = `${Math.round((this.view?.s ?? 1) * dpr() * 100)} % · превью`;
+      this.loading.textContent = t('Оригинал не загрузился — повторить');
+      this.badge.textContent = `${Math.round((this.view?.s ?? 1) * dpr() * 100)} % · ${t('превью')}`;
     };
     this.loading.onpointerdown = (e) => e.stopPropagation();
     this.loading.onclick = (e) => { e.stopPropagation(); this.loadOriginal(); };
@@ -69,7 +70,7 @@ export class Stage {
       if (this.hi.classList.contains('ready')) return;
       this.loading.hidden = false;
       this.loading.disabled = false;
-      this.loading.textContent = 'Превью не загрузилось — открыть оригинал';
+      this.loading.textContent = t('Превью не загрузилось — открыть оригинал');
     };
     this.bindPointer();
     this.resizer = new ResizeObserver(() => this.onResize());
@@ -182,7 +183,7 @@ export class Stage {
     this.svg.style.fontSize = `${12 / s}px`;
     this.el.classList.toggle('zoomed', this.zoomed && s > fitS);
     this.el.classList.toggle('zoomed-out', this.zoomed && s < fitS);
-    this.badge.textContent = `${Math.round(s * dpr() * 100)} %${this.hiWanted && !this.hi.classList.contains('ready') ? ' · превью' : ''}`;
+    this.badge.textContent = `${Math.round(s * dpr() * 100)} %${this.hiWanted && !this.hi.classList.contains('ready') ? ` · ${t('превью')}` : ''}`;
     if (!this.hiWanted && Math.max(d.w, d.h) * s * dpr() > this.loRes * 1.05) {
       this.loadOriginal();
     }
@@ -196,11 +197,11 @@ export class Stage {
     if (!this.photo) return;
     this.hiWanted = true;
     this.originalFailed = false;
-    this.loading.textContent = 'загрузка оригинала…';
+    this.loading.textContent = t('загрузка оригинала…');
     this.loading.hidden = false;
     this.loading.disabled = true;
     this.hi.src = api.originalUrl(this.photo.id);
-    this.badge.textContent = `${Math.round((this.view?.s ?? 1) * dpr() * 100)} % · превью`;
+    this.badge.textContent = `${Math.round((this.view?.s ?? 1) * dpr() * 100)} % · ${t('превью')}`;
   }
 
   /** 100 % вокруг точки сцены или обратно к «вписать». */
@@ -408,24 +409,24 @@ export function drawLayers(svg, details, layers, grade = null) {
         const state = e.state ?? 'unknown';
         svg.append(el('circle', { cx: e.x, cy: e.y, r: e.r, class: `ov-eye ${state}` }));
       }
-      const text = { open: 'глаза открыты', half: 'глаза полузакрыты?', closed: 'глаза закрыты?', wink: 'подмигивает', unknown: 'глаза: не оценить' }[f.state];
+      const text = { open: t('глаза открыты'), half: t('глаза полузакрыты?'), closed: t('глаза закрыты?'), wink: t('подмигивает'), unknown: t('глаза: не оценить') }[f.state];
       pending.push({ prio: f.state === 'open' ? 3 : 1, at: [x0, y1, y1 + 1], text, cls: f.state });
     }
   }
   if (layers.targets) {
     const main = details.main ? JSON.stringify(details.main.region) : null;
-    for (const t of details.targets) {
-      const isMain = main === JSON.stringify(t.region);
-      const sigma = `${levelName(t.level)}: σ ${formatNumber(t.sigma)} px — ширина края, меньше — резче`;
-      const shape = t.region.type === 'mask'
-        ? el('rect', { x: t.region.box[0], y: t.region.box[1], width: t.region.box[2] - t.region.box[0], height: t.region.box[3] - t.region.box[1], class: 'ov-target body' })
-        : regionShape(t.region, `ov-target ${isMain ? 'main' : ''}`);
+    for (const tg of details.targets) {
+      const isMain = main === JSON.stringify(tg.region);
+      const sigma = t('{level}: σ {sigma} px — ширина края, меньше — резче', { level: levelName(tg.level), sigma: formatNumber(tg.sigma) });
+      const shape = tg.region.type === 'mask'
+        ? el('rect', { x: tg.region.box[0], y: tg.region.box[1], width: tg.region.box[2] - tg.region.box[0], height: tg.region.box[3] - tg.region.box[1], class: 'ov-target body' })
+        : regionShape(tg.region, `ov-target ${isMain ? 'main' : ''}`);
       shape.append(el('title', {}, sigma));
       svg.append(shape);
-      if (t.level === 'eye' && !isMain) continue; // глаза мелкие: подпись — только у главного
-      const word = levelName(t.level);
+      if (tg.level === 'eye' && !isMain) continue; // глаза мелкие: подпись — только у главного
+      const word = levelName(tg.level);
       const sharp = isMain && grade ? sharpnessShort(grade) : '';
-      const at = t.region.type === 'mask' ? [t.region.box[0], t.region.box[1], t.region.box[3]] : regionBounds(t.region);
+      const at = tg.region.type === 'mask' ? [tg.region.box[0], tg.region.box[1], tg.region.box[3]] : regionBounds(tg.region);
       pending.push({ prio: isMain ? 0 : 2, at, text: sharp ? `${word} · ${sharp}` : word, cls: isMain ? 'target main' : 'target', title: sigma });
     }
   }
@@ -449,65 +450,65 @@ function relabelOnZoom(stage, redraw) {
 export function findingDetail(f, mainSubject) {
   const e = f.evidence ?? {};
   if (f.code.startsWith('focus.')) {
-    const rel = e.ratio ? `мягче лучшего в серии в ${formatNumber(e.ratio)} раза` : '';
+    const rel = e.ratio ? t('мягче лучшего в серии в {k} раза', { k: formatNumber(e.ratio) }) : '';
     const where = f.code === 'focus.missed' && e.frame_sigma && e.sigma
-      ? `; резче всего другая часть кадра — в ${formatNumber(e.sigma / e.frame_sigma, 1)} раза резче главной цели` : '';
+      ? `; ${t('резче всего другая часть кадра — в {k} раза резче главной цели', { k: formatNumber(e.sigma / e.frame_sigma, 1) })}` : '';
     return rel + where;
   }
   if (f.code.startsWith('blur.')) {
-    return e.ratio ? `направление ${formatNumber(e.angle, 0)}°, края вдоль шире в ${formatNumber(e.ratio)} раза` : '';
+    return e.ratio ? t('направление {angle}°, края вдоль шире в {k} раза', { angle: formatNumber(e.angle, 0), k: formatNumber(e.ratio) }) : '';
   }
-  if (f.code.startsWith('eyes.')) return f.subject === mainSubject ? 'у главного человека' : `у человека #${f.subject}`;
-  if (f.code === 'exposure.subject_over') return `выбито ${formatNumber(100 * e.clipped, 0)} % главного объекта`;
+  if (f.code.startsWith('eyes.')) return f.subject === mainSubject ? t('у главного человека') : t('у человека #{n}', { n: f.subject });
+  if (f.code === 'exposure.subject_over') return t('выбито {pct} % главного объекта', { pct: formatNumber(100 * e.clipped, 0) });
   if (f.code === 'exposure.subject_under') {
-    return `светлые тона объекта ${formatNumber(e.p95)}, кадра ${formatNumber(e.frame_p95)} (из 1)`;
+    return t('светлые тона объекта {subject}, кадра {frame} (из 1)', { subject: formatNumber(e.p95), frame: formatNumber(e.frame_p95) });
   }
   return '';
 }
 
 /** Раздел «Экспозиция»: тона главного объекта (кожа лица или маска) и кадра. */
 export function exposureHtml(ex, mainSubject) {
-  const row = (name, t) => (t ? `<tr><td>${name}</td><td class="num">${formatNumber(t.p50)}</td><td class="num">${formatNumber(t.p95)}</td>
-    <td class="num">${formatNumber(100 * t.clipped, 1)} %</td><td class="num">${formatNumber(100 * t.crushed, 1)} %</td></tr>` : '');
+  const row = (name, tone) => (tone ? `<tr><td>${name}</td><td class="num">${formatNumber(tone.p50)}</td><td class="num">${formatNumber(tone.p95)}</td>
+    <td class="num">${formatNumber(100 * tone.clipped, 1)} %</td><td class="num">${formatNumber(100 * tone.crushed, 1)} %</td></tr>` : '');
   const main = ex.subjects.find((s) => s.index === mainSubject);
   const rows = [
-    main?.face ? row(`кожа лица #${mainSubject}`, main.face) : main?.body ? row(`объект #${mainSubject}`, main.body) : '',
-    row('фон', ex.background),
-    row('кадр', ex.frame),
+    main?.face ? row(t('кожа лица #{n}', { n: mainSubject }), main.face) : main?.body ? row(t('объект #{n}', { n: mainSubject }), main.body) : '',
+    row(t('фон'), ex.background),
+    row(t('кадр'), ex.frame),
   ].join('');
-  return `<section><h3>Экспозиция</h3><table class="targets"><thead><tr><th></th><th>медиана</th><th>светлые</th><th>выбито</th><th>провал</th></tr></thead>
+  return `<section><h3>${t('Экспозиция')}</h3><table class="targets"><thead><tr><th></th><th>${t('медиана')}</th><th>${t('светлые')}</th><th>${t('выбито')}</th><th>${t('провал')}</th></tr></thead>
     <tbody>${rows}</tbody></table>
-    <p class="note">Яркость 0–1; «светлые» — 95-й процентиль. Пересвет — выбито ≥ 5 % главного объекта; недодержка — темны и он, и весь кадр (почти чёрный объект — силуэт по замыслу).</p></section>`;
+    <p class="note">${t('Яркость 0–1; «светлые» — 95-й процентиль. Пересвет — выбито ≥ 5 % главного объекта; недодержка — темны и он, и весь кадр (почти чёрный объект — силуэт по замыслу).')}</p></section>`;
 }
 
 /** Раздел «Оценка в серии»: место, брак или лучший, находки и почему — вклады признаков. */
 export function verdictHtml(v, disagree = '', equals = 0) {
-  if (!v.analyzed) return '<section><h3>Оценка в серии</h3><div class="muted">кадр не проанализирован — оценки нет</div></section>';
+  if (!v.analyzed) return `<section><h3>${t('Оценка в серии')}</h3><div class="muted">${t('кадр не проанализирован — оценки нет')}</div></section>`;
   // среди равноценных место ничего не говорит: различия только при 100 %
-  const place = v.disputed && equals >= 2 && (v.best || v.outcome === 'equal') ? `один из ${equals} равноценных`
-    : v.of > 1 ? `место ${v.rank} из ${v.of}` : 'одиночный кадр';
+  const place = v.disputed && equals >= 2 && (v.best || v.outcome === 'equal') ? t('один из {n} равноценных', { n: equals })
+    : v.of > 1 ? t('место {rank} из {of}', { rank: v.rank, of: v.of }) : t('одиночный кадр');
   // те же правила, что у значков сетки: зелёный — бесспорный лучший и выбор модели
-  const status = v.leastBad ? '<span class="verdict least">лучший из брака</span>'
-    : v.rejected ? '<span class="verdict bad">брак</span>'
-      : v.best && v.of > 1 && v.note ? '<span class="verdict best">выбор модели</span>'
-        : v.best && v.of > 1 && v.disputed ? '<span class="verdict maybe">лучший?</span>'
-          : v.best ? `<span class="verdict best">${v.of > 1 ? 'лучший в серии' : 'оставить'}</span>`
+  const status = v.leastBad ? `<span class="verdict least">${t('лучший из брака')}</span>`
+    : v.rejected ? `<span class="verdict bad">${t('брак')}</span>`
+      : v.best && v.of > 1 && v.note ? `<span class="verdict best">${t('выбор модели')}</span>`
+        : v.best && v.of > 1 && v.disputed ? `<span class="verdict maybe">${t('лучший?')}</span>`
+          : v.best ? `<span class="verdict best">${v.of > 1 ? t('лучший в серии') : t('оставить')}</span>`
             : v.outcome ? `<span class="verdict${v.outcome === 'equal' ? ' equal' : ''}">${OUTCOME_TEXT[v.outcome] ?? ''}</span>` : '';
   const findings = v.findings.length
     ? `<ul class="findings">${v.findings.map((f) => `<li><b>${findingText(f.code)}</b>
-        <span class="sev" title="тяжесть ${formatNumber(f.severity)}"><i style="width:${Math.round(f.severity * 100)}%"></i></span>
+        <span class="sev" title="${t('тяжесть {v}', { v: formatNumber(f.severity) })}"><i style="width:${Math.round(f.severity * 100)}%"></i></span>
         <span class="muted">${escapeHtml(findingDetail(f, v.mainSubject))}</span></li>`).join('')}</ul>`
-    : '<div class="muted">находок нет</div>';
+    : `<div class="muted">${t('находок нет')}</div>`;
   const why = v.contributions.length
     ? `<table class="why"><tbody>${v.contributions.map((c) => `<tr><td class="num ${c.amount >= 0 ? 'plus' : 'minus'}">${c.amount >= 0 ? '+' : '−'}${formatNumber(Math.abs(c.amount))}</td><td>${featureText(c.feature)}</td></tr>`).join('')}</tbody></table>`
     : '';
-  const disputed = v.leastBad ? '<div class="warn">в серии брак у всех кадров, у этого — наименьший; оставить ли его, решать вам</div>'
-    : v.best && v.note ? `<div class="sub">из равноценных этот кадр выбрала модель: «${escapeHtml(v.note)}»</div>`
-    : v.disputed && (v.best || v.outcome === 'equal') ? `<div class="warn">${v.best ? 'у лучшего есть равноценные' : 'этот кадр равноценен лучшему'}: различия только при 100 % — выбор за вами</div>` : '';
-  return `<section class="recommendation advice"><div class="eyebrow">Рекомендация системы</div><h3>Оценка в серии</h3>
+  const disputed = v.leastBad ? `<div class="warn">${t('в серии брак у всех кадров, у этого — наименьший; оставить ли его, решать вам')}</div>`
+    : v.best && v.note ? `<div class="sub">${t('из равноценных этот кадр выбрала модель: «{note}»', { note: escapeHtml(v.note) })}</div>`
+    : v.disputed && (v.best || v.outcome === 'equal') ? `<div class="warn">${v.best ? t('у лучшего есть равноценные: различия только при 100 % — выбор за вами') : t('этот кадр равноценен лучшему: различия только при 100 % — выбор за вами')}</div>` : '';
+  return `<section class="recommendation advice"><div class="eyebrow">${t('Рекомендация системы')}</div><h3>${t('Оценка в серии')}</h3>
     <div class="big-metric"><span class="value">${place}</span>${status}</div>${disputed}
-    ${findings}${why ? `<details class="panel-fold" data-fold="reasons"><summary>Почему такая оценка</summary>${why}<div class="sub">балл ${formatNumber(v.score)}</div></details>` : ''}
-    ${disagree}<p class="note">Оценка предварительная: правила и веса ручные, до обучения на разметке.</p></section>`;
+    ${findings}${why ? `<details class="panel-fold" data-fold="reasons"><summary>${t('Почему такая оценка')}</summary>${why}<div class="sub">${t('балл {v}', { v: formatNumber(v.score) })}</div></details>` : ''}
+    ${disagree}<p class="note">${t('Оценка предварительная: правила и веса ручные, до обучения на разметке.')}</p></section>`;
 }
 
 /** Несогласие с оценкой кадра: записанные (с отменой) и кнопка, если есть с чем спорить. */
@@ -515,9 +516,9 @@ function disagreeHtml(p, st, feedback) {
   const byId = new Map(st.photos.map((q) => [q.id, q]));
   const own = (feedback ?? []).filter((f) => f.photo_id === p.id);
   const done = own.map((f) => `<div class="feedback-item"><span class="muted">${escapeHtml(feedbackText(f, byId))}</span>
-    <button type="button" class="link-btn" data-unfeedback="${f.id}">отменить</button></div>`).join('');
+    <button type="button" class="link-btn" data-unfeedback="${f.id}">${t('отменить')}</button></div>`).join('');
   const can = feedback !== null && disagreementOptions(p, st.photos, feedback).length;
-  return `<div class="disagree">${done}${can ? '<button type="button" class="btn quiet" data-disagree title="Записать, в чём система ошиблась: эти пары подстраивают оценку под ваш отбор (калибровка)">Не согласен…</button>' : ''}</div>`;
+  return `<div class="disagree">${done}${can ? `<button type="button" class="btn quiet" data-disagree title="${t('Записать, в чём система ошиблась: эти пары подстраивают оценку под ваш отбор (калибровка)')}">${t('Не согласен…')}</button>` : ''}</div>`;
 }
 
 function panelHtml(p, d, st, feedback = null) {
@@ -526,13 +527,13 @@ function panelHtml(p, d, st, feedback = null) {
   const parts = [];
   parts.push(`<section><h2>${escapeHtml(p.path)}</h2>
     <div class="sub">${[p.time ? p.time.replace('T', ' ').slice(0, 19) : '', escapeHtml(p.camera), escapeHtml(p.exposure)].filter(Boolean).join(' · ')}</div></section>`);
-  parts.push(`<section class="personal-decision"><h3>Ваше решение</h3><div class="decision">
-      <button type="button" class="btn flag-btn pick" data-flag="pick" aria-pressed="${p.flag === 'pick'}">✓ Оставить <kbd>P</kbd></button>
-      <button type="button" class="btn flag-btn reject" data-flag="reject" aria-pressed="${p.flag === 'reject'}">✕ Отклонить <kbd>X</kbd></button>
-      <span class="star-btns">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-rating="${n}" class="${n <= p.rating ? 'on' : ''}" aria-label="${n} звёзд">★</button>`).join('')}</span>
+  parts.push(`<section class="personal-decision"><h3>${t('Ваше решение')}</h3><div class="decision">
+      <button type="button" class="btn flag-btn pick" data-flag="pick" aria-pressed="${p.flag === 'pick'}">✓ ${t('Оставить')} <kbd>P</kbd></button>
+      <button type="button" class="btn flag-btn reject" data-flag="reject" aria-pressed="${p.flag === 'reject'}">✕ ${t('Отклонить')} <kbd>X</kbd></button>
+      <span class="star-btns">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-rating="${n}" class="${n <= p.rating ? 'on' : ''}" aria-label="${plural(n, 'звезда', 'звезды', 'звёзд')}">★</button>`).join('')}</span>
     </div></section>`);
   if (!d) {
-    parts.push('<section class="muted">загрузка сведений…</section>');
+    parts.push(`<section class="muted">${t('загрузка сведений…')}</section>`);
     return parts.join('');
   }
   if (d.verdict) {
@@ -548,51 +549,53 @@ function panelHtml(p, d, st, feedback = null) {
     const m = d.main;
     const rel = sharpnessText(grade);
     const mo = d.motion;
-    const motion = mo ? `<div class="warn">похоже на смаз (${levelName(mo.level)}): направление ${formatNumber(mo.angle, 0)}°, края вдоль шире в ${formatNumber(mo.ratio)} раза — предварительно</div>` : '';
-    parts.push(`<section><h3>Резкость главной цели</h3>
-      <div class="big-metric"><span class="value">${grade ? (grade.ratio <= 1.0001 ? 'лучший' : `${sharpnessPercent(grade.ratio)} %`) : '—'}</span><span class="muted">${levelName(m.level)} · объект #${m.subject}</span></div>
+    const motion = mo ? `<div class="warn">${t('похоже на смаз ({level}): направление {angle}°, края вдоль шире в {k} раза — предварительно', { level: levelName(mo.level), angle: formatNumber(mo.angle, 0), k: formatNumber(mo.ratio) })}</div>` : '';
+    parts.push(`<section><h3>${t('Резкость главной цели')}</h3>
+      <div class="big-metric"><span class="value">${grade ? (grade.ratio <= 1.0001 ? t('лучший') : `${sharpnessPercent(grade.ratio)} %`) : '—'}</span><span class="muted">${levelName(m.level)} · ${t('объект #{n}', { n: m.subject })}</span></div>
       <div class="sub">${rel}</div>${motion}
-      ${kv([['σ края', `${formatNumber(m.sigma)} px`], ['log₂ отношения', formatNumber(m.logRatio)], ['опора', `${formatNumber(m.support, 0)} краёв`], ['мерили', m.probe ? 'проба, полное разрешение' : `карта кадра (×${formatNumber(m.scale)})`]])}
-      <p class="note">Резкость — относительно лучшего кадра серии по той же цели: вдвое более широкий край — 50 %. σ — ширина края в пикселях кадра: меньше — резче.</p></section>`);
+      ${kv([[t('σ края'), `${formatNumber(m.sigma)} px`], [t('log₂ отношения'), formatNumber(m.logRatio)], [t('опора'), t('{n} краёв', { n: formatNumber(m.support, 0) })], [t('мерили'), m.probe ? t('проба, полное разрешение') : t('карта кадра (×{k})', { k: formatNumber(m.scale) })]])}
+      <p class="note">${t('Резкость — относительно лучшего кадра серии по той же цели: вдвое более широкий край — 50 %. σ — ширина края в пикселях кадра: меньше — резче.')}</p></section>`);
   } else if (d.roles.focus?.status !== 'ok') {
-    parts.push(`<section><h3>Резкость</h3><div class="muted">${d.roles.sharpness_map ? 'цели фокуса не посчитаны (нужны модели GPU)' : 'кадр не проанализирован'}</div></section>`);
+    parts.push(`<section><h3>${t('Резкость')}</h3><div class="muted">${d.roles.sharpness_map ? t('цели фокуса не посчитаны (нужны модели GPU)') : t('кадр не проанализирован')}</div></section>`);
   }
   if (d.frame) {
-    parts.push(`<section><h3>Кадр целиком</h3>${kv([['σ краёв', `${formatNumber(d.frame.sigma)} px`], ['log₂ отношения', formatNumber(d.frame.logRatio)]])}
-      ${d.frame.motion ? `<div class="warn">похоже на смаз всего кадра (${formatNumber(d.frame.motion.angle, 0)}°)</div>` : ''}</section>`);
+    parts.push(`<section><h3>${t('Кадр целиком')}</h3>${kv([[t('σ краёв'), `${formatNumber(d.frame.sigma)} px`], [t('log₂ отношения'), formatNumber(d.frame.logRatio)]])}
+      ${d.frame.motion ? `<div class="warn">${t('похоже на смаз всего кадра ({angle}°)', { angle: formatNumber(d.frame.motion.angle, 0) })}</div>` : ''}</section>`);
   }
   if (d.faces.length) {
-    const states = { open: 'открыты', half: 'полузакрыты?', closed: 'закрыты?', wink: 'подмигивает', unknown: 'не оценить' };
-    parts.push(`<section><h3>Глаза <span class="faint">· предварительно</span></h3>${d.faces.map((f, i) => `
-      <div class="face-row"><span>лицо ${i + 1}</span><span class="state ${f.state}">${states[f.state]}</span>
-      <span class="muted">${f.eyes.map((e) => `${e.side === 'right' ? 'пр.' : 'лев.'} ${e.openness === null ? '—' : formatNumber(e.openness)}/${e.aperture === null ? '—' : formatNumber(e.aperture)}`).join(' · ')}${f.smile === null ? '' : ` · улыбка ${formatNumber(f.smile)}`}${f.yaw !== null && Math.abs(f.yaw) >= st.thresholds.eyeProfileYaw ? ` · в профиль (${formatNumber(Math.abs(f.yaw), 0)}°) — по ближнему глазу` : ''}</span></div>`).join('')}
-      <p class="note">открытость (модель) / просвет век; сомкнут глаз, у которого низки обе меры (при улыбке — только явное моргание: прищур от улыбки — норма); закрыт — если просвет совсем мал или моргание больше половины, иначе полузакрыт (не брак); если между веками видна радужка (взгляд вниз) — полузакрыт. Один глаз закрыт при открытом втором — подмигивание, не дефект. У лиц мельче ${st.thresholds.eyeMinFace} px глаза не оцениваются.</p></section>`);
+    const states = { open: t('открыты'), half: t('полузакрыты?'), closed: t('закрыты?'), wink: t('подмигивает'), unknown: t('не оценить') };
+    const side = { right: t('пр.'), left: t('лев.') };
+    parts.push(`<section><h3>${t('Глаза')} <span class="faint">· ${t('предварительно')}</span></h3>${d.faces.map((f, i) => `
+      <div class="face-row"><span>${t('лицо {n}', { n: i + 1 })}</span><span class="state ${f.state}">${states[f.state]}</span>
+      <span class="muted">${f.eyes.map((e) => `${e.side === 'right' ? side.right : side.left} ${e.openness === null ? '—' : formatNumber(e.openness)}/${e.aperture === null ? '—' : formatNumber(e.aperture)}`).join(' · ')}${f.smile === null ? '' : ` · ${t('улыбка {v}', { v: formatNumber(f.smile) })}`}${f.yaw !== null && Math.abs(f.yaw) >= st.thresholds.eyeProfileYaw ? ` · ${t('в профиль ({angle}°) — по ближнему глазу', { angle: formatNumber(Math.abs(f.yaw), 0) })}` : ''}</span></div>`).join('')}
+      <p class="note">${t('открытость (модель) / просвет век; сомкнут глаз, у которого низки обе меры (при улыбке — только явное моргание: прищур от улыбки — норма); закрыт — если просвет совсем мал или моргание больше половины, иначе полузакрыт (не брак); если между веками видна радужка (взгляд вниз) — полузакрыт. Один глаз закрыт при открытом втором — подмигивание, не дефект. У лиц мельче {px} px глаза не оцениваются.', { px: st.thresholds.eyeMinFace })}</p></section>`);
   }
   if (d.targets.length) {
     const main = d.main ? JSON.stringify(d.main.region) : null;
-    parts.push(`<section><h3>Цели фокуса</h3><table class="targets"><thead><tr><th>цель</th><th class="num">σ, px</th><th class="num">log₂</th><th class="num">опора</th><th></th></tr></thead><tbody>
-      ${d.targets.map((t) => `<tr class="${JSON.stringify(t.region) === main ? 'main' : ''}"><td>${levelName(t.level)} #${t.subject}</td><td class="num">${formatNumber(t.sigma)}</td><td class="num">${formatNumber(t.logRatio)}</td><td class="num">${formatNumber(t.support, 0)}</td><td class="faint">${t.probe ? 'проба' : 'карта'}</td></tr>`).join('')}
+    parts.push(`<section><h3>${t('Цели фокуса')}</h3><table class="targets"><thead><tr><th>${t('цель')}</th><th class="num">σ, px</th><th class="num">log₂</th><th class="num">${t('опора')}</th><th></th></tr></thead><tbody>
+      ${d.targets.map((tg) => `<tr class="${JSON.stringify(tg.region) === main ? 'main' : ''}"><td>${levelName(tg.level)} #${tg.subject}</td><td class="num">${formatNumber(tg.sigma)}</td><td class="num">${formatNumber(tg.logRatio)}</td><td class="num">${formatNumber(tg.support, 0)}</td><td class="faint">${tg.probe ? t('проба') : t('карта')}</td></tr>`).join('')}
       </tbody></table></section>`);
   }
   if (d.subjects.length) {
-    parts.push(`<section><h3>Объекты</h3>${kv(d.subjects.slice(0, 12).map((s) => [`#${s.index}`, `${escapeHtml(s.label)} · ${Math.round(s.score * 100)}% · заметность ${formatNumber(s.prominence)}`]))}</section>`);
+    parts.push(`<section><h3>${t('Объекты')}</h3>${kv(d.subjects.slice(0, 12).map((s) => [`#${s.index}`, `${escapeHtml(s.label)} · ${Math.round(s.score * 100)}% · ${t('заметность {v}', { v: formatNumber(s.prominence) })}`]))}</section>`);
   }
   const errors = Object.entries(d.roles).filter(([, r]) => r?.status === 'error');
   const missing = Object.entries(d.roles).filter(([, r]) => r === null).map(([k]) => k);
   if (errors.length || missing.length) {
-    parts.push(`<section><h3>Анализ</h3>${missing.length ? `<div class="muted">не посчитано: ${missing.join(', ')}</div>` : ''}
+    parts.push(`<section><h3>${t('Анализ')}</h3>${missing.length ? `<div class="muted">${t('не посчитано: {list}', { list: missing.join(', ') })}</div>` : ''}
       ${errors.map(([k, r]) => `<div class="errors">${k}: ${escapeHtml(r.error)}</div>`).join('')}</section>`);
   }
-  parts.push(`<section>${kv([['файл', `${formatNumber(d.file.bytes / 2 ** 20, 1)} МБ · ${d.w}×${d.h}`], ['объектив', escapeHtml(d.file.lens ?? '')], ['вспышка', d.file.flash === null ? '' : d.file.flash ? 'да' : 'нет']])}
-    ${d.file.exists ? '' : '<div class="warn">файл не найден на диске</div>'}</section>`);
-  return parts.slice(0, advancedAt).join('') + `<details class="panel-fold measurements" data-fold="measurements"><summary>Измерения и сведения о файле</summary><div class="measurement-sections">${parts.slice(advancedAt).join('')}</div></details>`;
+  const flash = d.file.flash === null ? '' : d.file.flash ? t('сработала') : t('не сработала');
+  parts.push(`<section>${kv([[t('файл'), `${formatNumber(d.file.bytes / 2 ** 20, 1)} ${t('МБ')} · ${d.w}×${d.h}`], [t('объектив'), escapeHtml(d.file.lens ?? '')], [t('вспышка'), flash]])}
+    ${d.file.exists ? '' : `<div class="warn">${t('файл не найден на диске')}</div>`}</section>`);
+  return parts.slice(0, advancedAt).join('') + `<details class="panel-fold measurements" data-fold="measurements"><summary>${t('Измерения и сведения о файле')}</summary><div class="measurement-sections">${parts.slice(advancedAt).join('')}</div></details>`;
 }
 
 function layerChips(onToggle) {
   const box = document.createElement('div');
   box.className = 'seg layer-chips';
   box.setAttribute('role', 'group');
-  box.setAttribute('aria-label', 'Слои');
+  box.setAttribute('aria-label', t('Слои'));
   const buttons = {};
   for (const [key, text, k] of LAYERS) {
     const b = Object.assign(document.createElement('button'), { type: 'button', title: `${text} (${k})` });
@@ -635,7 +638,7 @@ export class LoupeView {
     stageEl.classList.remove('photo-opening');
     this.stage = initialStage ?? new Stage(stageEl);
     this.legend = Object.assign(document.createElement('div'), { className: 'legend', hidden: true });
-    this.legend.innerHTML = '<span>резко</span><span class="scale"></span><span>мягко</span>';
+    this.legend.innerHTML = `<span>${t('резко')}</span><span class="scale"></span><span>${t('мягко')}</span>`;
     stageEl.append(this.legend);
     this.panel = Object.assign(document.createElement('aside'), { className: 'panel' });
     this.panel.hidden = innerWidth <= 900 || !prefs.get('panel');
@@ -647,10 +650,10 @@ export class LoupeView {
       if (e.target.matches('details[data-fold]')) prefs.set(`fold.${e.target.dataset.fold}`, e.target.open);
     }, true);
     this.dock = Object.assign(document.createElement('div'), { className: 'photo-dock' });
-    this.dock.innerHTML = `<button type="button" class="btn" data-action="pick" title="Оставить (P)">${icon('check')}<span>Оставить</span></button>
-      <button type="button" class="btn" data-action="reject" title="Отклонить (X)">${icon('close')}<span>Отклонить</span></button>
-      <span class="dock-divider"></span><button type="button" class="icon-btn" data-action="fit" title="Вписать кадр" aria-label="Вписать кадр">${icon('focus')}</button>
-      <button type="button" class="btn" data-action="zoom" title="Главная цель в масштабе 100 % (Z)">100 %</button>`;
+    this.dock.innerHTML = `<button type="button" class="btn" data-action="pick" title="${t('Оставить (P)')}">${icon('check')}<span>${t('Оставить')}</span></button>
+      <button type="button" class="btn" data-action="reject" title="${t('Отклонить (X)')}">${icon('close')}<span>${t('Отклонить')}</span></button>
+      <span class="dock-divider"></span><button type="button" class="icon-btn" data-action="fit" title="${t('Вписать кадр')}" aria-label="${t('Вписать кадр')}">${icon('focus')}</button>
+      <button type="button" class="btn" data-action="zoom" title="${t('Главная цель в масштабе 100 % (Z)')}">100 %</button>`;
     for (const type of ['pointerdown', 'pointerup', 'dblclick', 'wheel']) this.dock.addEventListener(type, (e) => e.stopPropagation());
     this.dock.onclick = (e) => {
       const action = e.target.closest('[data-action]')?.dataset.action;
@@ -708,16 +711,16 @@ export class LoupeView {
     const p = this.st.byPath.get(this.path);
     const options = disagreementOptions(p, this.st.photos, this.feedback ?? []);
     if (!options.length) return;
-    openDialog(`<h2>Не согласен с оценкой</h2>
-      <p class="muted">По таким отметкам калибровка подстраивает оценку под ваш отбор.</p>
+    openDialog(`<h2>${t('Не согласен с оценкой')}</h2>
+      <p class="muted">${t('По таким отметкам калибровка подстраивает оценку под ваш отбор.')}</p>
       ${options.map((o, i) => `<label class="radio"><input type="radio" name="kind" value="${i}" ${i === 0 ? 'checked' : ''}> ${escapeHtml(o.text)}</label>`).join('')}
-      <label class="radio"><input type="checkbox" name="keep" ${p.flag === 'pick' ? '' : 'checked'}> и оставить этот кадр (<kbd>P</kbd>)</label>
-      <div class="buttons"><button class="btn" value="cancel" formnovalidate>Отмена</button><button class="btn primary" value="ok">Записать</button></div>`,
+      <label class="radio"><input type="checkbox" name="keep" ${p.flag === 'pick' ? '' : 'checked'}> ${t('и оставить этот кадр ({p})', { p: '<kbd>P</kbd>' })}</label>
+      <div class="buttons"><button class="btn" value="cancel" formnovalidate>${t('Отмена')}</button><button class="btn primary" value="ok">${t('Записать')}</button></div>`,
     async (data) => {
       const o = options[Number(data.get('kind') ?? 0)];
       await api.addFeedback(this.st.id, o.kind, p.id, o.other?.id ?? null);
       if (data.get('keep') && p.flag !== 'pick') await this.st.decide([p.path], { type: 'flag', flag: 'pick' });
-      toast('Записано: пара для калибровки', 'info', 3000);
+      toast(t('Записано: пара для калибровки'), 'info', 3000);
       this.loadFeedback();
       return true;
     });
@@ -738,12 +741,12 @@ export class LoupeView {
 
   buildToolbar() {
     const tb = document.querySelector('#toolbar');
-    const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: '▦ Сетка' });
-    back.title = 'К сетке (G)';
+    const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: `▦ ${t('Сетка')}` });
+    back.title = t('К сетке (G)');
     back.style.textDecoration = 'none';
-    back.innerHTML = `${icon('grid')}Сетка`;
-    const prev = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '‹', title: 'Предыдущий (←)' });
-    const next = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '›', title: 'Следующий (→)' });
+    back.innerHTML = `${icon('grid')}${t('Сетка')}`;
+    const prev = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '‹', title: t('Предыдущий (←)') });
+    const next = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-btn', textContent: '›', title: t('Следующий (→)') });
     prev.onclick = () => this.step(-1);
     next.onclick = () => this.step(1);
     prev.innerHTML = icon('left'); next.innerHTML = icon('right');
@@ -754,15 +757,15 @@ export class LoupeView {
       this.layers.sync();
       this.drawLayers();
     });
-    const info = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Сведения', title: 'Панель сведений (I)' });
+    const info = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: t('Сведения'), title: t('Панель сведений (I)') });
     info.onclick = () => this.togglePanel();
-    info.innerHTML = `${icon('panel')}<span>Сведения</span>`;
-    info.classList.add('inspector-toggle'); info.setAttribute('aria-label', 'Панель сведений');
+    info.innerHTML = `${icon('panel')}<span>${t('Сведения')}</span>`;
+    info.classList.add('inspector-toggle'); info.setAttribute('aria-label', t('Панель сведений'));
     this.info = info;
     info.setAttribute('aria-pressed', String(!this.panel.hidden));
     info.classList.add('push');
-    const trace = Object.assign(document.createElement('button'), { type: 'button', className: 'btn dev-only', title: 'Как решала система (J)' });
-    trace.innerHTML = `${icon('trace')}<span>Ход решения</span>`;
+    const trace = Object.assign(document.createElement('button'), { type: 'button', className: 'btn dev-only', title: t('Как решала система (J)') });
+    trace.innerHTML = `${icon('trace')}<span>${t('Ход решения')}</span>`;
     trace.onclick = () => this.trace.toggle();
     tb.append(back, prev, this.position, next, this.layers.el, trace, info);
   }
@@ -783,7 +786,7 @@ export class LoupeView {
   show(path) {
     const p = this.st.byPath.get(path);
     if (!p) {
-      toast('Кадр не найден в съёмке', 'warn');
+      toast(t('Кадр не найден в съёмке'), 'warn');
       return go(routes.shoot(this.st.id), true);
     }
     const changed = path !== this.path || !this.stage.photo;
@@ -828,7 +831,7 @@ export class LoupeView {
 
     const p = this.st.byPath.get(this.path);
     if (!p) {
-      toast('Кадр больше не входит в съёмку', 'info');
+      toast(t('Кадр больше не входит в съёмку'), 'info');
       go(routes.shoot(this.st.id), true);
       return;
     }
@@ -837,13 +840,13 @@ export class LoupeView {
       this.restore.setPhoto();
     }
     setCrumbs([
-      { text: 'Библиотека', href: routes.library() },
+      { text: t('Библиотека'), href: routes.library() },
       { text: this.st.shoot.name, href: routes.shoot(this.st.id) },
       { text: p.path.split('/').at(-1), title: p.path },
     ]);
     const order = this.st.order();
     const i = this.index();
-    this.position.textContent = i >= 0 ? `${i + 1} из ${order.length}` : 'вне фильтра';
+    this.position.textContent = i >= 0 ? t('{n} из {total}', { n: i + 1, total: order.length }) : t('вне фильтра');
     this.panel.innerHTML = panelHtml(p, this.details ? { ...this.details, flag: p.flag, rating: p.rating } : null, this.st, this.feedback);
     this.panel.querySelectorAll('details[data-fold]').forEach((d) => { d.open = Boolean(prefs.get(`fold.${d.dataset.fold}`)); });
     this.dock.querySelectorAll('[data-action=pick], [data-action=reject]').forEach((b) => b.setAttribute('aria-pressed', String(p.flag === b.dataset.action)));
@@ -945,7 +948,7 @@ export class LoupeView {
       case 'nextSeries': {
         const next = nextSeriesTarget(this.st.arranged().groups, this.path, a.back, adviceOn());
         if (next) this.show(next);
-        else toast(a.back ? 'Раньше серий без решения нет' : 'Дальше серий без решения нет', 'info', 2000);
+        else toast(a.back ? t('Раньше серий без решения нет') : t('Дальше серий без решения нет'), 'info', 2000);
         return;
       }
       case 'undo': return this.st.undo();
@@ -965,7 +968,7 @@ export class LoupeView {
         return go(routes.shoot(this.st.id));
       case 'compare': {
         const g = this.st.burstOf(this.path);
-        if (!g || g.photos.length < 2) return toast('В серии один кадр', 'info', 2000);
+        if (!g || g.photos.length < 2) return toast(t('В серии один кадр'), 'info', 2000);
         return go(routes.compare(this.st.id, pickForCompare(this.st, g, this.path)));
       }
       default:
@@ -980,7 +983,7 @@ export class CompareView {
     this.st = st;
     this.paths = paths.filter((p) => st.byPath.has(p)).slice(0, 4);
     if (this.paths.length < 2) {
-      toast('Для сравнения нужно 2–4 кадра', 'warn');
+      toast(t('Для сравнения нужно 2–4 кадра'), 'warn');
       go(routes.shoot(st.id), true);
       return;
     }
@@ -991,9 +994,9 @@ export class CompareView {
     root.append(this.box);
     this.panes = this.paths.map((path, i) => this.makePane(path, i));
     setCrumbs([
-      { text: 'Библиотека', href: routes.library() },
+      { text: t('Библиотека'), href: routes.library() },
       { text: st.shoot.name, href: routes.shoot(st.id) },
-      { text: `сравнение ${this.paths.length} кадров` },
+      { text: t('сравнение {n} кадров', { n: this.paths.length }) },
     ]);
     this.buildToolbar();
     this.unsubscribe = st.subscribe(() => this.refresh());
@@ -1038,21 +1041,21 @@ export class CompareView {
 
   buildToolbar() {
     const tb = document.querySelector('#toolbar');
-    const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: '▦ Сетка' });
+    const back = Object.assign(document.createElement('a'), { className: 'btn', href: routes.shoot(this.st.id), textContent: `▦ ${t('Сетка')}` });
     back.style.textDecoration = 'none';
-    const eyes = Object.assign(document.createElement('button'), { type: 'button', className: 'btn primary', textContent: 'К глазам · 100 %', title: 'Каждую панель — к её главной цели, 100 % (Z)' });
+    const eyes = Object.assign(document.createElement('button'), { type: 'button', className: 'btn primary', textContent: t('К глазам · 100 %'), title: t('Каждую панель — к её главной цели, 100 % (Z)') });
     eyes.onclick = () => this.zoomAll();
-    const fit = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: 'Вписать' });
+    const fit = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: t('Вписать') });
     fit.onclick = () => this.panes.forEach((p) => p.stage.fit());
     this.layers = layerChips((key) => {
       toggleLayer(key);
       this.layers.sync();
       this.refresh();
     });
-    back.innerHTML = `${icon('grid')}Сетка`;
+    back.innerHTML = `${icon('grid')}${t('Сетка')}`;
     const candidates = Object.assign(document.createElement('div'), { className: 'candidate-controls' });
-    candidates.innerHTML = `<button class="icon-btn" type="button" data-step="-1" title="Предыдущий кандидат" aria-label="Предыдущий кандидат">${icon('left')}</button>
-      <span>Кандидат</span><button class="icon-btn" type="button" data-step="1" title="Следующий кандидат" aria-label="Следующий кандидат">${icon('right')}</button>`;
+    candidates.innerHTML = `<button class="icon-btn" type="button" data-step="-1" title="${t('Предыдущий кандидат')}" aria-label="${t('Предыдущий кандидат')}">${icon('left')}</button>
+      <span>${t('Кандидат')}</span><button class="icon-btn" type="button" data-step="1" title="${t('Следующий кандидат')}" aria-label="${t('Следующий кандидат')}">${icon('right')}</button>`;
     candidates.onclick = (e) => { const b = e.target.closest('[data-step]'); if (b) this.stepCandidate(Number(b.dataset.step)); };
     tb.append(back, eyes, fit, this.layers.el, candidates);
   }
@@ -1070,7 +1073,7 @@ export class CompareView {
       this.activate(slot); this.refresh();
       return;
     }
-    toast(delta > 0 ? 'Это последний доступный кандидат' : 'Это первый доступный кандидат', 'info', 1800);
+    toast(delta > 0 ? t('Это последний доступный кандидат') : t('Это первый доступный кандидат'), 'info', 1800);
   }
 
   activate(i) {
@@ -1117,14 +1120,14 @@ export class CompareView {
       const p = this.st.byPath.get(entry.path);
       let text = '';
       let numbers = '';
-      if (ref && entry === ref) text = this.pinned !== null ? 'опорный кадр' : 'лучший из сравниваемых';
+      if (ref && entry === ref) text = this.pinned !== null ? t('опорный кадр') : t('лучший из сравниваемых');
       else if (ref && p && refP && p.series !== null && p.series !== undefined && p.series === refP.series) {
         const cmp = compareVerdicts(entry.details?.verdict, ref.details?.verdict);
         text = compareText(cmp, this.pinned !== null ? 'pinned' : 'best');
         numbers = compareNumbers(cmp);
-      } else if (ref && p && refP) text = 'другая серия — места не сравниваются';
+      } else if (ref && p && refP) text = t('другая серия — места не сравниваются');
       entry.why.textContent = text;
-      entry.why.title = numbers ? `вклады в балл: ${numbers}` : '';
+      entry.why.title = numbers ? t('вклады в балл: {list}', { list: numbers }) : '';
       entry.why.hidden = !text;
     }
   }
@@ -1150,12 +1153,12 @@ export class CompareView {
       const grade = this.st.grade(p.path);
       const sharp = sharpnessShort(grade);
       const sigma = p.main && sharp ? `<span title="${levelName(p.main.level)}: ${sharpnessText(grade)}">${levelName(p.main.level)} ${sharp}</span>` : '';
-      const eyes = p.faces ? (p.closed ? `<span class="warn">глаза закрыты у ${p.closed}</span>` : '<span class="muted">глаза открыты</span>') : '';
+      const eyes = p.faces ? (p.closed ? `<span class="warn">${t('глаза закрыты у {n}', { n: p.closed })}</span>` : `<span class="muted">${t('глаза открыты')}</span>`) : '';
       entry.head.innerHTML = `<span class="flag-mark ${p.flag}">${flagMark(p.flag) || '○'}</span><span class="name" title="${escapeHtml(p.path)}">${escapeHtml(p.path.split('/').at(-1))}</span>
         ${starsHtml(p.rating)}<span class="spacer"></span><span class="compare-metric advice">${eyes}<span>${sigma}</span>${grade ? `<span class="dot ${grade.grade}"></span>` : ''}</span>
-        <button type="button" class="icon-btn" data-action="pick" aria-label="Оставить кадр" aria-pressed="${p.flag === 'pick'}">${icon('check')}</button>
-        <button type="button" class="icon-btn" data-action="reject" aria-label="Отклонить кадр" aria-pressed="${p.flag === 'reject'}">${icon('close')}</button>
-        <button type="button" class="icon-btn pin-button" data-action="pin" aria-label="${k === this.pinned ? 'Открепить опорный кадр' : 'Закрепить опорный кадр'}" aria-pressed="${k === this.pinned}" title="${k === this.pinned ? 'Опорный кадр' : 'Закрепить для сравнения'}">${icon('pin')}</button>`;
+        <button type="button" class="icon-btn" data-action="pick" aria-label="${t('Оставить кадр')}" aria-pressed="${p.flag === 'pick'}">${icon('check')}</button>
+        <button type="button" class="icon-btn" data-action="reject" aria-label="${t('Отклонить кадр')}" aria-pressed="${p.flag === 'reject'}">${icon('close')}</button>
+        <button type="button" class="icon-btn pin-button" data-action="pin" aria-label="${k === this.pinned ? t('Открепить опорный кадр') : t('Закрепить опорный кадр')}" aria-pressed="${k === this.pinned}" title="${k === this.pinned ? t('Опорный кадр') : t('Закрепить для сравнения')}">${icon('pin')}</button>`;
       drawLayers(entry.stage.svg, entry.details, layers, grade);
       entry.pane.classList.toggle('active', k === this.active);
       entry.pane.classList.toggle('pinned', k === this.pinned);

@@ -5,45 +5,47 @@
 // за человеком. Панель кадра (TracePanel) и журнал съёмки (JournalPanel) берут это с
 // сервера и обновляются по событиям: идёт анализ — шаги заполняются на глазах.
 import { api } from './api.js';
+import { formatNumber } from './core.js';
 import { icon } from './icons.js';
+import { locale, t } from './i18n.js';
 import { devMode, escapeHtml, events, prefs } from './shell.js';
 
 const KIND_ICON = { model: 'eye', measure: 'focus', rule: 'layers', judge: 'scale', consultant: 'chat', human: 'person', system: 'server' };
 const STATUS_TEXT = {
-  ok: 'готово', error: 'ошибка', pending: 'ещё не было', blocked: 'не может: вход с ошибкой',
-  skipped: 'не нужен', waiting: 'ждёт', running: 'идёт сейчас',
+  ok: t('готово'), error: t('ошибка'), pending: t('ещё не было'), blocked: t('не может: вход с ошибкой'),
+  skipped: t('не нужен'), waiting: t('ждёт'), running: t('идёт сейчас'),
 };
 const STAGE_TITLE = {
-  perception: 'Наблюдатели: что увидели',
-  series: 'Серия: с какими кадрами сравнивать',
-  judge: 'Судья: решение и причина',
-  doubt: 'Сомнение',
-  consultant: 'Консультант: выбор по смыслу',
-  human: 'Человек',
-  final: 'Итог',
+  perception: t('Наблюдатели: что увидели'),
+  series: t('Серия: с какими кадрами сравнивать'),
+  judge: t('Судья: решение и причина'),
+  doubt: t('Сомнение'),
+  consultant: t('Консультант: выбор по смыслу'),
+  human: t('Человек'),
+  final: t('Итог'),
 };
 // виды заданий — как в server/trace.py JOB_RU: события `job` приходят без подписи
 const JOB_TEXT = {
-  ingest: 'импорт', analyze: 'анализ', assess: 'пересчёт оценки', refine: 'вопрос консультанту',
-  groups: 'группы', atlas: 'Атлас', export: 'экспорт', gc: 'очистка',
+  ingest: t('импорт'), analyze: t('анализ'), assess: t('пересчёт оценки'), refine: t('вопрос консультанту'),
+  groups: t('группы'), atlas: t('Атлас'), export: t('экспорт'), gc: t('очистка'),
 };
 const CYCLE = [
-  ['perception', 'Видят', 'eye'],
-  ['judge', 'Решает', 'scale'],
-  ['doubt', 'Сомневается', 'help'],
-  ['consultant', 'Спрашивает', 'chat'],
-  ['human', 'Человек', 'person'],
+  ['perception', t('Видят'), 'eye'],
+  ['judge', t('Решает'), 'scale'],
+  ['doubt', t('Сомневается'), 'help'],
+  ['consultant', t('Спрашивает'), 'chat'],
+  ['human', t('Человек'), 'person'],
 ];
 
 function seconds(s) {
   if (s == null) return '';
-  return s < 1 ? `${Math.round(s * 1000)} мс` : `${s.toFixed(1).replace('.', ',')} с`;
+  return s < 1 ? t('{n} мс', { n: Math.round(s * 1000) }) : t('{n} с', { n: formatNumber(s, 1) });
 }
 
 function clock(iso) {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 
 function jobsLine(list) {
@@ -51,7 +53,7 @@ function jobsLine(list) {
   return list.map((j) => {
     const pct = j.total ? Math.round((100 * j.done) / j.total) : null;
     const bar = pct == null ? '<span class="trace-bar indeterminate"><i></i></span>' : `<span class="trace-bar"><i style="width:${pct}%"></i></span>`;
-    return `<div class="trace-now"><span class="trace-pulse"></span><div><b>${escapeHtml(j.kindText)}</b>${j.state === 'queued' ? ' — в очереди' : ''}${j.message ? `: ${escapeHtml(j.message)}` : ''}${j.total ? ` · ${j.done}/${j.total}` : ''}${bar}</div></div>`;
+    return `<div class="trace-now"><span class="trace-pulse"></span><div><b>${escapeHtml(j.kindText)}</b>${j.state === 'queued' ? ` — ${t('в очереди')}` : ''}${j.message ? `: ${escapeHtml(j.message)}` : ''}${j.total ? ` · ${j.done}/${j.total}` : ''}${bar}</div></div>`;
   }).join('');
 }
 
@@ -64,7 +66,7 @@ function cycleHtml(steps) {
     const rank = { error: 5, running: 4, ok: 3, waiting: 2, pending: 1, blocked: 1, skipped: 0 };
     if (!prev || (rank[s.status] ?? 0) > (rank[prev] ?? 0)) by.set(key, s.status);
   }
-  return `<div class="trace-cycle" aria-label="Цикл решения">${CYCLE.map(([key, title, ic], i) => {
+  return `<div class="trace-cycle" aria-label="${t('Цикл решения')}">${CYCLE.map(([key, title, ic], i) => {
     const st = by.get(key) ?? 'pending';
     return `${i ? '<span class="trace-arrow">→</span>' : ''}<span class="trace-node ${st}" title="${escapeHtml(STATUS_TEXT[st] ?? st)}">${icon(ic)}<span>${title}</span></span>`;
   }).join('')}</div>`;
@@ -78,7 +80,7 @@ function stepHtml(s, fresh) {
     <div class="trace-body">
       <div class="trace-head"><b title="${escapeHtml(s.what)}">${escapeHtml(s.actor)}</b><span class="trace-meta">${escapeHtml(meta)}</span></div>
       <div class="trace-summary">${escapeHtml(s.summary)}</div>
-      ${details ? `<details class="trace-more"><summary>подробнее</summary>${details}</details>` : ''}
+      ${details ? `<details class="trace-more"><summary>${t('подробнее')}</summary>${details}</details>` : ''}
     </div></li>`;
 }
 
@@ -88,7 +90,7 @@ export class TracePanel {
   /** host — куда встать (поверх сцены просмотра); onOpen(photoId) — открыть кадр серии. */
   constructor(host, { onOpen } = {}) {
     this.el = Object.assign(document.createElement('aside'), { className: 'trace-panel' });
-    this.el.setAttribute('aria-label', 'Как решала система');
+    this.el.setAttribute('aria-label', t('Как решала система'));
     this.el.hidden = !(devMode.on() && prefs.get('tracePanel') !== false);
     host.append(this.el);
     this.onOpen = onOpen;
@@ -159,9 +161,9 @@ export class TracePanel {
 
   render() {
     const d = this.data;
-    const head = `<header><span class="trace-title">${icon('trace')}Как решала система</span><span class="trace-dev">разработчик</span>
-      <button type="button" class="icon-btn" data-close title="Скрыть (J)" aria-label="Скрыть">${icon('close')}</button></header>`;
-    if (!d) { this.el.innerHTML = `${head}<p class="muted">загружаю…</p>`; return; }
+    const head = `<header><span class="trace-title">${icon('trace')}${t('Как решала система')}</span><span class="trace-dev">${t('разработчик')}</span>
+      <button type="button" class="icon-btn" data-close title="${t('Скрыть (J)')}" aria-label="${t('Скрыть')}">${icon('close')}</button></header>`;
+    if (!d) { this.el.innerHTML = `${head}<p class="muted">${t('загружаю…')}</p>`; return; }
     if (d.error) { this.el.innerHTML = `${head}<p class="muted">${escapeHtml(d.error)}</p>`; return; }
     const groups = new Map();
     for (const s of d.steps) {
@@ -182,13 +184,14 @@ export class TracePanel {
         const open = prefs.get('traceObservers') ?? busy;
         const total = list.reduce((sum, s) => sum + (s.seconds ?? 0), 0);
         const devices = [...new Set(list.map((s) => s.device).filter(Boolean))].join(', ');
-        const brief = [`${ok} из ${list.length}`, total ? seconds(total) : '', devices].filter(Boolean).join(' · ');
+        const brief = [t('{n} из {total}', { n: ok, total: list.length }), total ? seconds(total) : '', devices].filter(Boolean).join(' · ');
         body += `<details class="trace-group stage-perception" ${open ? 'open' : ''}><summary><h4>${escapeHtml(STAGE_TITLE[stage])}<span class="trace-count">${escapeHtml(brief)}</span></h4></summary>${steps}</details>`;
         continue;
       }
       body += `<section class="trace-group stage-${stage}"><h4>${escapeHtml(STAGE_TITLE[stage] ?? stage)}</h4>${steps}`;
       if (stage === 'judge' && d.series?.length > 1) {
-        body += `<div class="trace-series">${d.series.map((m) => `<button type="button" class="${m.self ? 'self' : ''} v-${m.value}" data-open="${escapeHtml(m.id)}" title="${escapeHtml(`${m.name}: место ${m.rank}${m.score != null ? `, балл ${m.score}` : ''}`)}">
+        const place = (m) => (m.score != null ? t('{name}: место {rank}, балл {score}', { name: m.name, rank: m.rank, score: m.score }) : t('{name}: место {rank}', { name: m.name, rank: m.rank }));
+        body += `<div class="trace-series">${d.series.map((m) => `<button type="button" class="${m.self ? 'self' : ''} v-${m.value}" data-open="${escapeHtml(m.id)}" title="${escapeHtml(place(m))}">
           <img alt="" loading="lazy" src="${api.previewUrl(m.id, 128)}"><span>${m.rank}</span></button>`).join('')}</div>`;
       }
       body += '</section>';
@@ -211,7 +214,7 @@ export class JournalPanel {
     this.shoot = shootId;
     this.onOpen = onOpen;
     this.el = Object.assign(document.createElement('aside'), { className: 'journal-panel' });
-    this.el.setAttribute('aria-label', 'Журнал решений съёмки');
+    this.el.setAttribute('aria-label', t('Журнал решений съёмки'));
     this.el.hidden = !(devMode.on() && prefs.get('journalPanel'));
     this.host = host;
     host.append(this.el);
@@ -296,25 +299,25 @@ export class JournalPanel {
 
   render() {
     const d = this.data;
-    const head = `<header><span class="trace-title">${icon('trace')}Журнал решений</span><span class="trace-dev">разработчик</span>
-      <button type="button" class="icon-btn" data-close title="Скрыть (J)" aria-label="Скрыть">${icon('close')}</button></header>`;
-    if (!d) { this.el.innerHTML = `${head}<p class="muted">загружаю…</p>`; return; }
+    const head = `<header><span class="trace-title">${icon('trace')}${t('Журнал решений')}</span><span class="trace-dev">${t('разработчик')}</span>
+      <button type="button" class="icon-btn" data-close title="${t('Скрыть (J)')}" aria-label="${t('Скрыть')}">${icon('close')}</button></header>`;
+    if (!d) { this.el.innerHTML = `${head}<p class="muted">${t('загружаю…')}</p>`; return; }
     if (d.error) { this.el.innerHTML = `${head}<p class="muted">${escapeHtml(d.error)}</p>`; return; }
     const s = d.summary;
     // звенья цикла: видят → собирают серии → решает и сомневается → спрашивает → человек
     const cards = [
-      ['eye', s.observers, 'нейросетей', `видели ${s.perceived} из ${s.photos} кадров`],
-      ['layers', s.series ?? '—', 'серий', 'кадры одного момента'],
-      ['help', s.disputed, 'сомнений', 'судья сам не решил'],
-      ['chat', `${s.accepted}/${s.consulted}`, 'консультант', 'принято / спрошено'],
-      ['person', s.human, 'человек', 'решений'],
+      ['eye', s.observers, t('нейросетей'), t('видели {n} из {total} кадров', { n: s.perceived, total: s.photos })],
+      ['layers', s.series ?? '—', t('серий'), t('кадры одного момента')],
+      ['help', s.disputed, t('сомнений'), t('судья сам не решил')],
+      ['chat', `${s.accepted}/${s.consulted}`, t('консультант'), t('принято / спрошено')],
+      ['person', s.human, t('человек'), t('решений')],
     ].map(([ic, big, title, small]) => `<div class="journal-card" title="${escapeHtml(`${title}: ${small}`)}">
       <span class="journal-card-top">${icon(ic)}<b>${escapeHtml(big)}</b></span><em>${title}</em><span>${small}</span></div>`).join('');
     const rows = d.entries.map((e) => `<li class="journal-row kind-${e.kind} level-${e.level}">
       <time>${clock(e.at)}</time><span class="journal-actor">${icon(KIND_ICON[e.kind] ?? 'image')}${escapeHtml(e.actor)}</span>
-      <span class="journal-text">${escapeHtml(e.text)}${e.photo ? ` <button type="button" class="link-btn" data-open="${escapeHtml(e.photo)}">открыть</button>` : ''}
+      <span class="journal-text">${escapeHtml(e.text)}${e.photo ? ` <button type="button" class="link-btn" data-open="${escapeHtml(e.photo)}">${t('открыть')}</button>` : ''}
       ${e.details?.length ? `<small>${e.details.map(escapeHtml).join(' · ')}</small>` : ''}</span></li>`).join('');
-    const live = this.live.map((x) => `<li class="journal-row live kind-${x.kind}"><time>${clock(x.at)}</time><span class="journal-actor"><span class="trace-pulse"></span>сейчас</span><span class="journal-text">${escapeHtml(x.text)}</span></li>`).join('');
+    const live = this.live.map((x) => `<li class="journal-row live kind-${x.kind}"><time>${clock(x.at)}</time><span class="journal-actor"><span class="trace-pulse"></span>${t('сейчас')}</span><span class="journal-text">${escapeHtml(x.text)}</span></li>`).join('');
     const list = this.el.querySelector('.journal-list');
     const atBottom = !list || list.scrollHeight - list.scrollTop - list.clientHeight < 40;
     this.el.innerHTML = `${head}<div class="journal-cards">${cards}</div>${jobsLine(d.jobs)}<ol class="journal-list">${rows}${live}</ol>`;

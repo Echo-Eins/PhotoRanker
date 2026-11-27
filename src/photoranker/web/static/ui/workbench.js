@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { LANGS, lang, setLang } from './i18n.js';
+import { LANGS, lang, setLang, t } from './i18n.js';
 import { openDialog, prefs } from './shell.js';
 
 export const motionReduced = () => prefs.get('motion') === 'reduce'
@@ -39,11 +39,13 @@ export function rememberView(shoot, path = null) {
 
 /** Кнопка языка в левой панели: два языка — щелчок переключает. Подсказка — на обоих
  * языках: найти её должен и тот, кто не читает нынешний. */
+const LANG_LABEL = 'Язык · Language'; // i18n: нет — подпись на обоих языках: найдёт и тот, кто не читает нынешний
+
 function installLanguage() {
   const b = document.querySelector('#lang-button');
   const other = lang === 'ru' ? 'en' : 'ru';
   b.querySelector('.rail-lang').textContent = lang.toUpperCase();
-  b.title = lang === 'ru' ? 'Язык: русский · Switch to English' : 'Language: English · Переключить на русский';
+  b.title = lang === 'ru' ? 'Язык: русский · Switch to English' : 'Language: English · Переключить на русский'; // i18n: нет — подсказка на обоих языках
   b.onclick = () => setLang(other);
 }
 
@@ -63,13 +65,13 @@ export function installWorkbench() {
     document.querySelector('#focus-mode').setAttribute('aria-pressed', String(on));
   };
   document.querySelector('#appearance-button').onclick = () => {
-    const form = openDialog(`<div class="dialog-eyebrow">РАБОЧЕЕ ПРОСТРАНСТВО</div><h2>Настроить под себя</h2>
-      <p class="muted">Параметры сохраняются на этом устройстве.</p>
-      <label class="field"><span>Плотность интерфейса</span><select name="density"><option value="comfortable">Комфортная</option><option value="compact">Компактная</option></select></label>
-      <label class="field"><span>Язык · Language</span><select name="lang">${LANGS.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-      <label class="field"><span>Движение</span><select name="motion"><option value="system">Как в системе</option><option value="full">Плавные переходы</option><option value="reduce">Минимум анимации</option></select></label>
-      <label class="radio"><input type="checkbox" name="advance">После решения переходить к следующему кадру</label>
-      <div class="buttons"><button class="btn" value="cancel">Отмена</button><button class="btn primary" value="save">Сохранить</button></div>`, (data) => {
+    const form = openDialog(`<div class="dialog-eyebrow">${t('РАБОЧЕЕ ПРОСТРАНСТВО')}</div><h2>${t('Настроить под себя')}</h2>
+      <p class="muted">${t('Параметры сохраняются на этом устройстве.')}</p>
+      <label class="field"><span>${t('Плотность интерфейса')}</span><select name="density"><option value="comfortable">${t('Комфортная')}</option><option value="compact">${t('Компактная')}</option></select></label>
+      <label class="field"><span>${LANG_LABEL}</span><select name="lang">${LANGS.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+      <label class="field"><span>${t('Движение')}</span><select name="motion"><option value="system">${t('Как в системе')}</option><option value="full">${t('Плавные переходы')}</option><option value="reduce">${t('Минимум анимации')}</option></select></label>
+      <label class="radio"><input type="checkbox" name="advance">${t('После решения переходить к следующему кадру')}</label>
+      <div class="buttons"><button class="btn" value="cancel">${t('Отмена')}</button><button class="btn primary" value="save">${t('Сохранить')}</button></div>`, (data) => {
       prefs.set('density', data.get('density')); prefs.set('motion', data.get('motion'));
       prefs.set('advance', Boolean(data.get('advance'))); applyPreferences();
       window.dispatchEvent(new CustomEvent('appearancechange'));
@@ -88,7 +90,7 @@ export function resizePanel(panel, { key = 'panelWidth', min = 290, max = 520 } 
   const handle = document.createElement('div');
   handle.className = 'panel-resizer'; handle.tabIndex = 0;
   handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical');
-  handle.setAttribute('aria-label', 'Ширина панели сведений');
+  handle.setAttribute('aria-label', t('Ширина панели сведений'));
   const controller = new AbortController(), { signal } = controller;
   const set = (width) => {
     const n = Math.max(min, Math.min(max, width));

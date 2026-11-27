@@ -3,7 +3,7 @@ import { renderAtlas } from './atlas/atlas.js';
 import { inApp, installDesktop, renderImport, renderLayout } from './desktop.js';
 import { ViewLifetime } from './lifetime.js';
 import { installWorkbench, rememberView, setScreen } from './workbench.js';
-import { translateStatic } from './i18n.js';
+import { t, translateStatic } from './i18n.js';
 import { renderLibrary } from './library.js';
 import { renderServer } from './server.js';
 import { atlasReturn, escapeHtml, events, jobs, reportError, showHelp } from './shell.js';
@@ -63,7 +63,7 @@ async function route() {
     } else if (r.name === 'atlas') {
       rendered = await renderAtlas(view, location.hash, scope);
     } else if (r.name === 'import' || r.name === 'layout') {
-      if (!inApp) throw new Error('импорт с карты и раскладка на диск — в приложении PhotoRanker на ПК');
+      if (!inApp) throw new Error(t('импорт с карты и раскладка на диск — в приложении PhotoRanker на ПК'));
       rendered = r.name === 'import' ? await renderImport(view, r.params, scope) : await renderLayout(view, r.shoot, scope);
     } else {
       let opening = null;
@@ -73,8 +73,8 @@ async function route() {
         const el = Object.assign(document.createElement('div'), { className: 'photo-opening' });
         view.append(el);
         opening = new Stage(el); opening.setPhoto(preview);
-        const back = Object.assign(document.createElement('a'), { className: 'btn', href: atlasReturn.hash ?? '#/atlas', textContent: '← Атлас' });
-        const status = Object.assign(document.createElement('span'), { className: 'muted', textContent: 'Загружаю сведения…' });
+        const back = Object.assign(document.createElement('a'), { className: 'btn', href: atlasReturn.hash ?? '#/atlas', textContent: `← ${t('Атлас')}` });
+        const status = Object.assign(document.createElement('span'), { className: 'muted', textContent: t('Загружаю сведения…') });
         status.setAttribute('role', 'status'); $('#toolbar').append(back, status);
         const temporary = opening;
         scope.own(() => { if (opening) temporary.destroy(); });
@@ -87,7 +87,7 @@ async function route() {
       if (r.name === 'shoot') {
         rendered = new ShootView(view, state);
         if (inApp) {
-          const b = Object.assign(document.createElement('a'), { className: 'btn', href: `#/layout/${encodeURIComponent(r.shoot)}`, textContent: 'Разложить на диск' });
+          const b = Object.assign(document.createElement('a'), { className: 'btn', href: `#/layout/${encodeURIComponent(r.shoot)}`, textContent: t('Разложить на диск') });
           $('#toolbar').append(b);
         }
       }
@@ -104,7 +104,7 @@ async function route() {
   } catch (e) {
     if (token !== routing) return;
     scope.dispose();
-    view.innerHTML = `<div class="empty"><h2>Не открылось</h2><p>${escapeHtml(e.message)}</p><p><a href="#/">К библиотеке</a></p></div>`;
+    view.innerHTML = `<div class="empty"><h2>${t('Не открылось')}</h2><p>${escapeHtml(e.message)}</p><p><a href="#/">${t('К библиотеке')}</a></p></div>`;
   }
 }
 

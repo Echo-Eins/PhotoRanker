@@ -5,6 +5,7 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { plural } from './core.js';
 import { inApp } from './desktop.js';
+import { t } from './i18n.js';
 import { escapeHtml, prefs } from './shell.js';
 
 /** Путь, как его вставляют: кавычки по краям («Копировать как путь» Проводника) — прочь. */
@@ -14,7 +15,7 @@ export const cleanPath = (text) => String(text ?? '').trim().replace(/^["']+|["'
 export const isFullPath = (p) => /^(\/|~|[A-Za-z]:[\\/]|\\\\)/.test(p);
 
 const windows = /Windows/i.test(navigator.userAgent);
-export const examplePath = (tail) => (windows ? `C:\\Users\\…\\Pictures\\${tail}` : `/home/…/Фото/${tail}`);
+export const examplePath = (tail) => (windows ? `C:\\Users\\…\\Pictures\\${tail}` : t('/home/…/Фото/{tail}', { tail }));
 export const joinPath = (dir, name) => {
   const sep = dir.includes('\\') || /^[A-Za-z]:/.test(dir) ? '\\' : '/';
   return `${dir.replace(/[\\/]+$/, '')}${sep}${name}`;
@@ -61,7 +62,7 @@ export function attachFolderPicker(input, button, box, { purpose, hint } = {}) {
     }
     box.removeAttribute('aria-busy');
     if (!data) {
-      box.innerHTML = `<p class="warn">${escapeHtml(problem || 'папки недоступны')}</p>`;
+      box.innerHTML = `<p class="warn">${escapeHtml(problem || t('папки недоступны'))}</p>`;
       return;
     }
     current = data;
@@ -70,20 +71,20 @@ export function attachFolderPicker(input, button, box, { purpose, hint } = {}) {
 
   function render(d, problem) {
     const here = d.path
-      ? [d.images ? `${plural(d.images, 'снимок', 'снимка', 'снимков')} прямо в этой папке` : 'снимков прямо в этой папке нет',
-        d.folders.length ? `вложенных папок ${d.folders.length}` : '', d.truncated ? 'показана часть' : ''].filter(Boolean).join(' · ')
-      : 'Выберите, откуда начать';
+      ? [d.images ? t('{n} прямо в этой папке', { n: plural(d.images, 'снимок', 'снимка', 'снимков') }) : t('снимков прямо в этой папке нет'),
+        d.folders.length ? t('вложенных папок {n}', { n: d.folders.length }) : '', d.truncated ? t('показана часть') : ''].filter(Boolean).join(' · ')
+      : t('Выберите, откуда начать');
     box.innerHTML = `
       <div class="fb-head">
-        <button type="button" class="icon-btn" data-up title="Папка выше (Backspace)" aria-label="Папка выше" ${d.parent ? '' : 'disabled'}>${icon('left')}</button>
-        <div class="fb-path" title="${escapeHtml(d.path ?? '')}">${escapeHtml(d.path ? (d.path.length > 64 ? `…${d.path.slice(-63)}` : d.path) : 'Места на этом компьютере')}</div>
+        <button type="button" class="icon-btn" data-up title="${t('Папка выше (Backspace)')}" aria-label="${t('Папка выше')}" ${d.parent ? '' : 'disabled'}>${icon('left')}</button>
+        <div class="fb-path" title="${escapeHtml(d.path ?? '')}">${escapeHtml(d.path ? (d.path.length > 64 ? `…${d.path.slice(-63)}` : d.path) : t('Места на этом компьютере'))}</div>
       </div>
-      <div class="fb-places" role="group" aria-label="Места">${d.places.map((p, i) => `<button type="button" class="fb-place" data-place="${i}" title="${escapeHtml(p.path)}">${escapeHtml(p.name)}</button>`).join('')}</div>
+      <div class="fb-places" role="group" aria-label="${t('Места')}">${d.places.map((p, i) => `<button type="button" class="fb-place" data-place="${i}" title="${escapeHtml(p.path)}">${escapeHtml(p.name)}</button>`).join('')}</div>
       ${problem ? `<p class="warn fb-problem">${escapeHtml(problem)}</p>` : ''}
-      <ul class="fb-list" aria-label="Вложенные папки">${d.folders.map((f, i) => `<li><button type="button" data-folder="${i}">${icon('folder')}<span>${escapeHtml(f.name)}</span></button></li>`).join('')
-        || (d.path ? '<li class="muted fb-empty">вложенных папок нет</li>' : '')}</ul>
+      <ul class="fb-list" aria-label="${t('Вложенные папки')}">${d.folders.map((f, i) => `<li><button type="button" data-folder="${i}">${icon('folder')}<span>${escapeHtml(f.name)}</span></button></li>`).join('')
+        || (d.path ? `<li class="muted fb-empty">${t('вложенных папок нет')}</li>` : '')}</ul>
       <div class="fb-foot"><span class="muted">${escapeHtml(here)}${hint && d.path ? ` · ${escapeHtml(hint)}` : ''}</span>
-        <button type="button" class="btn primary" data-choose ${d.path ? '' : 'disabled'}>Выбрать эту папку</button></div>`;
+        <button type="button" class="btn primary" data-choose ${d.path ? '' : 'disabled'}>${t('Выбрать эту папку')}</button></div>`;
     box.querySelector('[data-up]').onclick = () => d.parent && show(d.parent);
     box.querySelectorAll('[data-place]').forEach((b) => { b.onclick = () => show(d.places[Number(b.dataset.place)].path); });
     box.querySelectorAll('[data-folder]').forEach((b) => { b.onclick = () => show(d.folders[Number(b.dataset.folder)].path); });
@@ -99,11 +100,15 @@ export function attachFolderPicker(input, button, box, { purpose, hint } = {}) {
   });
 }
 
-/** Место для копий по умолчанию: «Изображения\PhotoRanker\<съёмка>» этого компьютера. */
+/** Место для копий по умолчанию: «Изображения\PhotoRanker\<съёмка>» этого компьютера. Папку
+ *  «Изображения» сервер отмечает kind: 'pictures' (имя места — на языке страницы); у старого
+ *  сервера поля нет — по русскому имени. */
 export async function defaultExportFolder(shootName) {
   const { places } = await api.folders('');
-  const base = places.find((p) => p.name.startsWith('Изображения')) ?? places[0];
+  const base = places.find((p) => p.kind === 'pictures')
+    ?? places.find((p) => p.name.startsWith('Изображения')) // i18n: нет — имя от старого сервера
+    ?? places[0];
   if (!base) return '';
-  const name = shootName.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'Съёмка';
+  const name = shootName.replace(/[\\/:*?"<>|]+/g, ' ').trim() || t('Съёмка');
   return joinPath(joinPath(base.path, 'PhotoRanker'), name);
 }

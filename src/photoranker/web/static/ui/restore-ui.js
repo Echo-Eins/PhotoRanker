@@ -7,6 +7,8 @@
 // держите; сила — смешивание с исходником; «Сохранить копию» — полный кадр новым файлом
 // (исходник не меняется). Переход к другому кадру задачу не отменяет: она досчитывается, итог
 // ждёт возвращения к кадру, а о готовности сообщает уведомление со ссылкой на кадр.
+import { plural } from './core.js';
+import { t } from './i18n.js';
 import { escapeHtml, events, toast } from './shell.js';
 
 let statusCache = null;
@@ -26,14 +28,14 @@ function shownByTool(id) {
   return false;
 }
 
-function finished(t) {
-  const known = started.get(t.id);
-  if (!known || ACTIVE.includes(t.state)) return;
-  started.delete(t.id);
-  if (t.state === 'cancelled' || shownByTool(t.id)) return;
-  const open = { label: 'Открыть кадр', run: () => { location.hash = known.href; } };
-  if (t.state === 'done') toast(`Исправление готово: ${known.name}`, 'ok', 15000, { actions: [open] });
-  else toast(`Исправление не удалось: ${known.name}\n${t.error ?? 'ошибка'}`, 'error', 0, { actions: [open] });
+function finished(task) {
+  const known = started.get(task.id);
+  if (!known || ACTIVE.includes(task.state)) return;
+  started.delete(task.id);
+  if (task.state === 'cancelled' || shownByTool(task.id)) return;
+  const open = { label: t('Открыть кадр'), run: () => { location.hash = known.href; } };
+  if (task.state === 'done') toast(t('Исправление готово: {name}', { name: known.name }), 'ok', 15000, { actions: [open] });
+  else toast(`${t('Исправление не удалось: {name}', { name: known.name })}\n${task.error ?? t('ошибка')}`, 'error', 0, { actions: [open] });
 }
 
 /** Страховка к событиям для невидимых задач: поток событий мог оборваться. */
@@ -192,12 +194,12 @@ export class RestoreTool {
     const { w, h } = p;
     const out = [];
     const r = d.main?.region;
-    if (r?.type === 'disk') out.push({ key: 'main', label: 'главная цель', box: square(r.x, r.y, Math.max(SNAP_MIN, r.r * 6), w, h) });
-    else if (r?.box) out.push({ key: 'main', label: 'главная цель', box: grow(r.box, 1.3, w, h) });
-    (d.faces ?? []).slice(0, 4).forEach((f, k) => out.push({ key: `face${k}`, label: `лицо ${k + 1}`, box: grow(f.box, 1.7, w, h) }));
+    if (r?.type === 'disk') out.push({ key: 'main', label: t('главная цель'), box: square(r.x, r.y, Math.max(SNAP_MIN, r.r * 6), w, h) });
+    else if (r?.box) out.push({ key: 'main', label: t('главная цель'), box: grow(r.box, 1.3, w, h) });
+    (d.faces ?? []).slice(0, 4).forEach((f, k) => out.push({ key: `face${k}`, label: t('лицо {n}', { n: k + 1 }), box: grow(f.box, 1.7, w, h) }));
     (d.subjects ?? []).slice(0, 3).forEach((s) => out.push({ key: `subject${s.index}`, label: `${s.label} #${s.index}`, box: grow(s.box, 1.1, w, h) }));
     const max = this.maxSide();
-    if (w <= max && h <= max) out.push({ key: 'all', label: 'весь кадр', box: [0, 0, w, h] });
+    if (w <= max && h <= max) out.push({ key: 'all', label: t('весь кадр'), box: [0, 0, w, h] });
     return out;
   }
 
@@ -215,7 +217,7 @@ export class RestoreTool {
     if (!host) return;
     host.hidden = false;
     const st = this.status;
-    if (!st) { host.innerHTML = '<h3>Исправить резкость</h3><div class="muted">загрузка…</div>'; return; }
+    if (!st) { host.innerHTML = `<h3>${t('Исправить резкость')}</h3><div class="muted">${t('загрузка…')}</div>`; return; }
     const modes = st.modes.filter((m) => m.available);
     if (!modes.length) {
       // без моделей раздел не занимает панель каждого кадра: как подключить — на странице «Сервер»
@@ -226,8 +228,8 @@ export class RestoreTool {
     if (!modes.some((m) => m.key === this.mode)) this.mode = modes[0].key;
     const suggested = this.suggested(this.loupe.details);
     const d = this.loupe.details;
-    const t = this.task;
-    const busy = t && ['queued', 'running'].includes(t.state);
+    const task = this.task;
+    const busy = task && ['queued', 'running'].includes(task.state);
     const box = this.box;
     const tiles = box ? this.tilesFor(box) : 0;
     const areas = this.areas(d);
@@ -235,36 +237,37 @@ export class RestoreTool {
     const info = this.modeInfo();
     const enhance = (info?.scales?.length ?? 0) > 1;
     const chainTitle = (k) => st.modes.find((m) => m.key === k)?.title ?? k;
+    const device = task?.device ? ` · ${task.device.startsWith('cuda') ? t('видеокарта') : t('процессор')}` : '';
     host.innerHTML = `
-      <h3>Исправить резкость <span class="faint">· нейросеть</span></h3>
-      <div class="seg rx-modes" role="group" aria-label="Что исправить">${st.modes.map((m) => `<button type="button" data-rx-mode="${m.key}" aria-pressed="${m.key === this.mode}" ${m.available ? '' : 'disabled'} title="${escapeHtml(m.available ? m.hint : `${m.hint} — недоступно: ${m.why}`)}">${escapeHtml(m.title)}${m.key === suggested ? ' <span class="rx-tip">по находкам</span>' : ''}</button>`).join('')}</div>
+      <h3>${t('Исправить резкость')} <span class="faint">· ${t('нейросеть')}</span></h3>
+      <div class="seg rx-modes" role="group" aria-label="${t('Что исправить')}">${st.modes.map((m) => `<button type="button" data-rx-mode="${m.key}" aria-pressed="${m.key === this.mode}" ${m.available ? '' : 'disabled'} title="${escapeHtml(m.available ? m.hint : t('{hint} — недоступно: {why}', { hint: m.hint, why: m.why }))}">${escapeHtml(m.title)}${m.key === suggested ? ` <span class="rx-tip">${t('по находкам')}</span>` : ''}</button>`).join('')}</div>
       <div class="rx-areas">${areas.map((a) => `<button type="button" class="btn" data-rx-area="${a.key}">${escapeHtml(a.label)}</button>`).join('')}
-        <button type="button" class="btn${this.picking ? ' on' : ''}" data-rx="pick" title="Щёлкнуть по месту, которое должно стать резким; колесо с Alt и [ ] — размер">✛ указать на снимке</button></div>
+        <button type="button" class="btn${this.picking ? ' on' : ''}" data-rx="pick" title="${t('Щёлкнуть по месту, которое должно стать резким; колесо с Alt и [ ] — размер')}">✛ ${t('указать на снимке')}</button></div>
       ${enhance ? `
       <div class="rx-enhance">
-        <span class="seg" role="group" aria-label="Увеличение">${info.scales.map((k) => `<button type="button" data-rx-scale="${k}" aria-pressed="${k === this.scale}" title="${k === 1 ? 'без увеличения — вклеить в кадр' : `итог в ${k} раза больше, отдельным файлом; область — до ${Math.floor(info.maxOut / k)} px`}">×${k}</button>`).join('')}</span>
-        <label>сначала убрать <select data-rx="chain"><option value="">ничего</option>${info.chains.map((k) => `<option value="${k}" ${k === this.chain ? 'selected' : ''} ${st.modes.find((m) => m.key === k)?.available ? '' : 'disabled'}>${escapeHtml(chainTitle(k))}</option>`).join('')}</select></label>
+        <span class="seg" role="group" aria-label="${t('Увеличение')}">${info.scales.map((k) => `<button type="button" data-rx-scale="${k}" aria-pressed="${k === this.scale}" title="${k === 1 ? t('без увеличения — вклеить в кадр') : t('итог в {k} раза больше, отдельным файлом; область — до {px} px', { k, px: Math.floor(info.maxOut / k) })}">×${k}</button>`).join('')}</span>
+        <label>${t('сначала убрать')} <select data-rx="chain"><option value="">${t('ничего')}</option>${info.chains.map((k) => `<option value="${k}" ${k === this.chain ? 'selected' : ''} ${st.modes.find((m) => m.key === k)?.available ? '' : 'disabled'}>${escapeHtml(chainTitle(k))}</option>`).join('')}</select></label>
       </div>
-      <div class="warn rx-generative">Детали дорисовывает нейросеть (OSEDiff): лица, глаза и мелкий текст могут измениться — для печати и показа, а не для решения «резкий ли кадр».</div>` : ''}
-      <label class="rx-size">Область <input type="range" min="128" max="${max}" step="32" value="${Math.min(max, box ? Math.max(box[2] - box[0], box[3] - box[1]) : this.side)}" data-rx="side"> <output>${box ? `${box[2] - box[0]}×${box[3] - box[1]} px` : '—'}</output></label>
+      <div class="warn rx-generative">${t('Детали дорисовывает нейросеть (OSEDiff): лица, глаза и мелкий текст могут измениться — для печати и показа, а не для решения «резкий ли кадр».')}</div>` : ''}
+      <label class="rx-size">${t('Область')} <input type="range" min="128" max="${max}" step="32" value="${Math.min(max, box ? Math.max(box[2] - box[0], box[3] - box[1]) : this.side)}" data-rx="side"> <output>${box ? `${box[2] - box[0]}×${box[3] - box[1]} px` : '—'}</output></label>
       <div class="rx-actions">
         ${busy
-          ? `<button type="button" class="btn" data-rx="cancel">Отменить</button>`
-          : `<button type="button" class="btn primary" data-rx="run" ${box ? '' : 'disabled'}>Исправить <kbd>Enter</kbd></button>`}
-        <span class="muted rx-plan">${box ? `${tiles} ${tiles === 1 ? 'плитка' : tiles < 5 ? 'плитки' : 'плиток'}${t?.device ? ` · ${t.device.startsWith('cuda') ? 'видеокарта' : 'процессор'}` : ''}` : 'выберите область'}</span>
+          ? `<button type="button" class="btn" data-rx="cancel">${t('Отмена')}</button>`
+          : `<button type="button" class="btn primary" data-rx="run" ${box ? '' : 'disabled'}>${t('Исправить')} <kbd>Enter</kbd></button>`}
+        <span class="muted rx-plan">${box ? `${plural(tiles, 'плитка', 'плитки', 'плиток')}${device}` : t('выберите область')}</span>
       </div>
-      <div class="rx-progress" ${busy ? '' : 'hidden'}><i style="width:${t?.total ? Math.round((100 * t.done) / t.total) : 0}%"></i><span class="muted"></span></div>
-      ${t?.state === 'error' ? `<div class="errors">${escapeHtml(t.error ?? 'ошибка')}</div>` : ''}
-      ${t?.state === 'done' ? `
-        <label class="rx-strength">Сила <input type="range" min="0" max="100" step="5" value="${Math.round(this.strength * 100)}" data-rx="strength"> <output>${Math.round(this.strength * 100)} %</output></label>
+      <div class="rx-progress" ${busy ? '' : 'hidden'}><i style="width:${task?.total ? Math.round((100 * task.done) / task.total) : 0}%"></i><span class="muted"></span></div>
+      ${task?.state === 'error' ? `<div class="errors">${escapeHtml(task.error ?? t('ошибка'))}</div>` : ''}
+      ${task?.state === 'done' ? `
+        <label class="rx-strength">${t('Сила')} <input type="range" min="0" max="100" step="5" value="${Math.round(this.strength * 100)}" data-rx="strength"> <output>${Math.round(this.strength * 100)} %</output></label>
         <div class="rx-actions">
-          <button type="button" class="btn" data-rx="zoom" title="Область — во весь экран">приблизить</button>
-          <button type="button" class="btn" data-rx="split" title="Ползунок «до / после» — посередине">до / после</button>
-          <button type="button" class="btn primary" data-rx="save">${t.scale > 1 ? `Сохранить область ×${t.scale}` : 'Сохранить копию'}</button>
+          <button type="button" class="btn" data-rx="zoom" title="${t('Область — во весь экран')}">${t('приблизить')}</button>
+          <button type="button" class="btn" data-rx="split" title="${t('Ползунок «до / после» — посередине')}">${t('до / после')}</button>
+          <button type="button" class="btn primary" data-rx="save">${task.scale > 1 ? t('Сохранить область ×{k}', { k: task.scale }) : t('Сохранить копию')}</button>
         </div>
-        ${t.prompt ? `<div class="muted rx-prompt" title="Теги, по которым нейросеть дорисовывала детали">теги: ${escapeHtml(t.prompt.replace(/[ ,]+$/, ''))}</div>` : ''}
-        ${(t.saved ?? []).map((f) => `<div class="rx-saved">сохранено: <a href="/api/v1/restore/files/${encodeURIComponent(f)}" download="${escapeHtml(f)}">${escapeHtml(f)}</a></div>`).join('')}` : ''}
-      <p class="note">Сеть дорисовывает детали по выученному, а не возвращает утраченное — смотрите итог при 100 % (ползунок на снимке, <kbd>\\</kbd> — исходник, пока держите). Исходник не меняется: сохраняется копия. Лучше всего — смаз и шевелёнка; лёгкая мягкость почти не меняется.</p>`;
+        ${task.prompt ? `<div class="muted rx-prompt" title="${t('Теги, по которым нейросеть дорисовывала детали')}">${t('теги: {tags}', { tags: escapeHtml(task.prompt.replace(/[ ,]+$/, '')) })}</div>` : ''}
+        ${(task.saved ?? []).map((f) => `<div class="rx-saved">${t('сохранено:')} <a href="/api/v1/restore/files/${encodeURIComponent(f)}" download="${escapeHtml(f)}">${escapeHtml(f)}</a></div>`).join('')}` : ''}
+      <p class="note">${t('Сеть дорисовывает детали по выученному, а не возвращает утраченное — смотрите итог при 100 % (ползунок на снимке, {key} — исходник, пока держите). Исходник не меняется: сохраняется копия. Лучше всего — смаз и шевелёнка; лёгкая мягкость почти не меняется.', { key: '<kbd>\\</kbd>' })}</p>`;
     this.updateProgress();
   }
 
@@ -287,11 +290,12 @@ export class RestoreTool {
 
   updateProgress() {
     const bar = this.panel?.querySelector('.rx-progress');
-    const t = this.task;
-    if (!bar || !t) return;
-    bar.hidden = !['queued', 'running'].includes(t.state);
-    bar.querySelector('i').style.width = `${t.total ? Math.round((100 * t.done) / t.total) : 0}%`;
-    bar.querySelector('span').textContent = t.state === 'queued' ? 'в очереди…' : `${t.done} из ${t.total}${t.eta != null ? ` · ещё ≈ ${Math.max(1, Math.round(t.eta))} с` : ''}`;
+    const task = this.task;
+    if (!bar || !task) return;
+    bar.hidden = !['queued', 'running'].includes(task.state);
+    bar.querySelector('i').style.width = `${task.total ? Math.round((100 * task.done) / task.total) : 0}%`;
+    const eta = task.eta != null ? ` · ${t('ещё ≈ {s} с', { s: Math.max(1, Math.round(task.eta)) })}` : '';
+    bar.querySelector('span').textContent = task.state === 'queued' ? t('в очереди…') : `${t('{n} из {total}', { n: task.done, total: task.total })}${eta}`;
   }
 
   /** Щелчки раздела (делегирование: панель перерисовывается). */
@@ -351,7 +355,7 @@ export class RestoreTool {
     if (el.dataset.rx === 'chain') {
       this.chain = el.value || null;
       this.userChain = true;
-      this.panel.querySelector('.rx-plan').textContent = this.box ? `${this.tilesFor(this.box)} плиток` : '';
+      this.panel.querySelector('.rx-plan').textContent = this.box ? plural(this.tilesFor(this.box), 'плитка', 'плитки', 'плиток') : '';
       return;
     }
     if (el.dataset.rx === 'side') {
@@ -365,7 +369,7 @@ export class RestoreTool {
         this.clearResult();
       }
       el.nextElementSibling.textContent = this.box ? `${this.box[2] - this.box[0]}×${this.box[3] - this.box[1]} px` : '—';
-      this.panel.querySelector('.rx-plan').textContent = this.box ? `${this.tilesFor(this.box)} плиток` : '';
+      this.panel.querySelector('.rx-plan').textContent = this.box ? plural(this.tilesFor(this.box), 'плитка', 'плитки', 'плиток') : '';
       this.drawOverlay();
     }
     if (el.dataset.rx === 'strength') {
@@ -393,7 +397,7 @@ export class RestoreTool {
         }),
       });
       const data = await r.json();
-      if (!r.ok) throw new Error(data.error ?? data.detail ?? `ошибка ${r.status}`);
+      if (!r.ok) throw new Error(data.error ?? data.detail ?? t('ошибка {status}', { status: r.status }));
       started.set(data.id, { name: String(this.loupe.path ?? p.id).split('/').pop(), href: location.hash });
       watch();
       if (this.destroyed || generation !== this.requestGeneration || this.photo?.id !== p.id) return;
@@ -403,7 +407,7 @@ export class RestoreTool {
       this.drawOverlay();
       this.poll();
     } catch (e) {
-      toast(`Исправление: ${e.message}`, 'error');
+      toast(t('Исправление: {error}', { error: e.message }), 'error');
     }
   }
 
@@ -442,25 +446,25 @@ export class RestoreTool {
   }
 
   async save() {
-    const t = this.task;
-    if (!t || t.state !== 'done') return;
+    const task = this.task;
+    if (!task || task.state !== 'done') return;
     try {
-      const r = await fetch(`/api/v1/restore/${t.id}/save`, {
+      const r = await fetch(`/api/v1/restore/${task.id}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-PhotoRanker': '1' },
         body: JSON.stringify({ strength: this.strength }),
       });
       const data = await r.json();
-      if (!r.ok) throw new Error(data.error ?? data.detail ?? `ошибка ${r.status}`);
-      t.saved = [...(t.saved ?? []), data.file];
+      if (!r.ok) throw new Error(data.error ?? data.detail ?? t('ошибка {status}', { status: r.status }));
+      task.saved = [...(task.saved ?? []), data.file];
       this.render();
       const a = Object.assign(document.createElement('a'), { href: data.url, download: data.file });
       document.body.append(a);
       a.click();
       a.remove();
-      toast(`Копия сохранена: ${data.file}`, 'ok');
+      toast(t('Копия сохранена: {file}', { file: data.file }), 'ok');
     } catch (e) {
-      toast(`Сохранение: ${e.message}`, 'error');
+      toast(t('Сохранение: {error}', { error: e.message }), 'error');
     }
   }
 
@@ -473,8 +477,8 @@ export class RestoreTool {
   buildOverlay() {
     const box = Object.assign(document.createElement('div'), { className: 'rx-box', hidden: true });
     box.innerHTML = `<img class="rx-after" alt="" draggable="false">
-      <span class="rx-split" title="Тащить: слева — до, справа — после"><i></i></span>
-      <span class="rx-tag rx-tag-before">До</span><span class="rx-tag rx-tag-after">После</span>
+      <span class="rx-split" title="${t('Тащить: слева — до, справа — после')}"><i></i></span>
+      <span class="rx-tag rx-tag-before">${t('До')}</span><span class="rx-tag rx-tag-after">${t('После')}</span>
       <span class="rx-tag rx-hint"></span>`;
     this.loupe.stage.canvas.append(box);
     // перетаскивание: рамка — двигает область (пока результата нет), ручка — ползунок
@@ -523,14 +527,14 @@ export class RestoreTool {
     const [x0, y0, x1, y1] = this.box;
     Object.assign(el.style, { left: `${(100 * x0) / p.w}%`, top: `${(100 * y0) / p.h}%`, width: `${(100 * (x1 - x0)) / p.w}%`, height: `${(100 * (y1 - y0)) / p.h}%` });
     el.hidden = false;
-    const t = this.task;
-    const done = t?.state === 'done';
+    const task = this.task;
+    const done = task?.state === 'done';
     el.classList.toggle('picking', this.picking);
-    el.classList.toggle('busy', Boolean(t && ['queued', 'running'].includes(t.state)));
+    el.classList.toggle('busy', Boolean(task && ['queued', 'running'].includes(task.state)));
     el.classList.toggle('done', done);
     const img = el.querySelector('.rx-after');
     if (done) {
-      const url = `/api/v1/restore/${t.id}/after.jpg`;
+      const url = `/api/v1/restore/${task.id}/after.jpg`;
       if (img.dataset.src !== url) { img.dataset.src = url; img.src = url; }
       img.hidden = this.peek;
       img.style.opacity = String(this.strength);
@@ -542,7 +546,7 @@ export class RestoreTool {
       delete img.dataset.src;
     }
     el.querySelector('.rx-split').hidden = !done;
-    el.querySelector('.rx-hint').textContent = done ? '' : this.picking ? 'щёлкните, где должно быть резко' : '';
+    el.querySelector('.rx-hint').textContent = done ? '' : this.picking ? t('щёлкните, где должно быть резко') : '';
     this.placeTags();
   }
 

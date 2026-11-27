@@ -1,6 +1,7 @@
 // Запросы к серверу (API v1, docs/SERVER.md). Изменяющие — с заголовком X-PhotoRanker: без
 // него сервер их не примет (защита от запросов чужих страниц в том же браузере). Браузер в
 // сети без входа получает 401 — тогда страница входа по коду сопряжения.
+import { t } from './i18n.js';
 
 export class ApiError extends Error {
   constructor(status, message, cause) {
@@ -20,22 +21,22 @@ async function request(method, url, body) {
   try {
     response = await fetch(url, init);
   } catch (error) {
-    throw new ApiError(0, 'сервер не отвечает — он запущен? (photoranker serve)', error);
+    throw new ApiError(0, t('сервер не отвечает — он запущен? (photoranker serve)'), error);
   }
   if (response.status === 401) {
     location.href = '/pair';
-    throw new ApiError(401, 'нужен вход: код сопряжения с экрана сервера');
+    throw new ApiError(401, t('нужен вход: код сопряжения с экрана сервера'));
   }
   const text = await response.text();
   let data = null;
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    if (response.ok) throw new ApiError(502, 'сервер вернул повреждённый ответ; обновите страницу');
+    if (response.ok) throw new ApiError(502, t('сервер вернул повреждённый ответ; обновите страницу'));
   }
   if (!response.ok) {
     const detail = data?.error ?? (Array.isArray(data?.detail) ? data.detail.map((d) => d.msg).join('; ') : data?.detail);
-    throw new ApiError(response.status, detail || text || `ошибка ${response.status}`);
+    throw new ApiError(response.status, detail || text || t('ошибка {status}', { status: response.status }));
   }
   return data;
 }

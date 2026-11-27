@@ -1,5 +1,5 @@
 // Чистая логика интерфейса отбора — без DOM, проверяется `node --test tests/web/ui-core.test.mjs`.
-import { pluralWord } from './i18n.js';
+import { lang, locale, pluralWord, t } from './i18n.js';
 
 /** Кадры подряд с паузой не больше gap секунд — одна серия. Без времени — отдельная группа
  *  в конце. gap ≤ 0 — всё одной группой. Кадры — в порядке времени (как отдаёт сервер). */
@@ -21,7 +21,7 @@ export function groupBursts(photos, gapSeconds) {
     current.photos.push(p);
     last = p.ts;
   }
-  if (untimed.length) groups.push({ key: 'untimed', title: 'Без времени съёмки', photos: untimed });
+  if (untimed.length) groups.push({ key: 'untimed', title: t('Без времени съёмки'), photos: untimed });
   return groups;
 }
 
@@ -48,7 +48,7 @@ export function groupSeries(photos, info = new Map()) {
   // по номеру серии: стадия серий упорядочила их по поправленному времени (часы камер),
   // а кадры приходят по времени камеры — у второй камеры с отстающими часами раньше
   groups.sort((a, b) => a.index - b.index);
-  if (outside.length) groups.push({ key: 'outside', title: 'Вне серий — нужен анализ', photos: outside });
+  if (outside.length) groups.push({ key: 'outside', title: t('Вне серий — нужен анализ'), photos: outside });
   return groups;
 }
 
@@ -76,15 +76,15 @@ export function sharpnessPercent(ratio) {
 /** Резкость главной цели словами: «резче всех в серии», «резкость 77 % от лучшего в
  *  серии»; grade — из gradeSharpness, без него — сравнить не с чем. */
 export function sharpnessText(grade) {
-  if (!grade) return 'в серии не с чем сравнить';
-  if (grade.ratio <= 1.0001) return 'резче всех в серии';
-  return `резкость ${sharpnessPercent(grade.ratio)} % от лучшего в серии`;
+  if (!grade) return t('в серии не с чем сравнить');
+  if (grade.ratio <= 1.0001) return t('резче всех в серии');
+  return t('резкость {pct} % от лучшего в серии', { pct: sharpnessPercent(grade.ratio) });
 }
 
 /** Коротко — для шапки панели сравнения: «97 %», у лучшего — «лучший». */
 export function sharpnessShort(grade) {
   if (!grade) return '';
-  return grade.ratio <= 1.0001 ? 'лучший' : `${sharpnessPercent(grade.ratio)} %`;
+  return grade.ratio <= 1.0001 ? t('лучший') : `${sharpnessPercent(grade.ratio)} %`;
 }
 
 /** Резкость главной цели относительно лучших кадров серии. Сравниваются только кадры с
@@ -121,46 +121,48 @@ export const FLAG_FILTERS = {
   kept: (p) => p.flag !== 'reject',
 };
 
-/** Находки: код → слова для людей (photoranker.domain.findings). */
+/** Находки: код → слова для людей (photoranker.domain.findings). Значения — русские, как в
+ *  словаре сервера (их сверяет test_server_manifest.py); на язык страницы — findingText(). */
 export const FINDING_TEXT = {
-  'focus.missed': 'фокус мимо',
-  'focus.soft_overall': 'мягко',
-  'blur.camera_shake': 'шевелёнка',
-  'blur.subject_motion': 'смаз объекта',
-  'eyes.closed': 'закрыты глаза',
-  'eyes.half_closed': 'полузакрыты глаза',
-  'exposure.highlights_clipped': 'выбиты света',
-  'exposure.shadows_crushed': 'провалены тени',
-  'exposure.subject_under': 'недодержка',
-  'exposure.subject_over': 'пересвет',
-  'framing.subject_cut': 'срезано лицо',
-  'framing.cut_at_joint': 'край по суставу',
+  'focus.missed': 'фокус мимо', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'focus.soft_overall': 'мягко', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'blur.camera_shake': 'шевелёнка', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'blur.subject_motion': 'смаз объекта', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'eyes.closed': 'закрыты глаза', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'eyes.half_closed': 'полузакрыты глаза', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'exposure.highlights_clipped': 'выбиты света', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'exposure.shadows_crushed': 'провалены тени', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'exposure.subject_under': 'недодержка', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'exposure.subject_over': 'пересвет', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'framing.subject_cut': 'срезано лицо', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'framing.cut_at_joint': 'край по суставу', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
 };
 
 /** Итог кадра в серии (photoranker.domain.ranking.Outcome): слова для сетки и панели. */
 export const OUTCOME_TEXT = {
-  best: 'лучший',
-  equal: 'равноценен лучшему',
-  spare: 'запасной',
-  weak: 'слабее лучшего',
-  reject: 'брак',
+  best: t('лучший'),
+  equal: t('равноценен лучшему'),
+  spare: t('запасной'),
+  weak: t('слабее лучшего'),
+  reject: t('брак'),
 };
 
-/** Признаки ранжирования: имя → слова (photoranker.analysis.ranking). */
+/** Признаки ранжирования: имя → слова (photoranker.analysis.ranking); русские, как у
+ *  FINDING_TEXT, на язык страницы — featureText(). */
 export const FEATURE_TEXT = {
-  'focus.visible': 'мягче на экране (от лучшего в серии)',
-  'focus.fine': 'мягче при 100 % (от лучшего в серии)',
-  'defect.minor': 'мелкие дефекты резкости — видны при 100 %',
+  'focus.visible': 'мягче на экране (от лучшего в серии)', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'focus.fine': 'мягче при 100 % (от лучшего в серии)', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'defect.minor': 'мелкие дефекты резкости — видны при 100 %', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
   // признаки выражения: в объяснении — когда калибровка даст им вес
-  'face.smile': 'улыбка',
-  'face.facing': 'лица к камере',
-  'eyes.open_min': 'глаза открыты',
-  'exposure.ev_off': 'экспозиция не как у серии',
+  'face.smile': 'улыбка', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'face.facing': 'лица к камере', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'eyes.open_min': 'глаза открыты', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
+  'exposure.ev_off': 'экспозиция не как у серии', // i18n: нет — сверяется с сервером (test_server_manifest), перевод при показе
   ...FINDING_TEXT,
 };
 
-export const findingText = (code) => FINDING_TEXT[code] ?? code;
-export const featureText = (name) => FEATURE_TEXT[name] ?? name;
+export const findingText = (code) => (FINDING_TEXT[code] ? t(FINDING_TEXT[code]) : code);
+export const featureText = (name) => (FEATURE_TEXT[name] ? t(FEATURE_TEXT[name]) : name);
 
 /** Почему кадр a выше или ниже b в одной серии (оценки — из сведений кадра): порядок
  *  (брак ниже любого без брака, иначе — место) и вклады признаков, которые различаются
@@ -183,14 +185,21 @@ export function compareVerdicts(a, b, limit = 3) {
 
 // Достоинство кадра коротко — для «обращённость к камере ниже»
 const MERIT = {
-  'face.smile': 'улыбка',
-  'face.facing': 'обращённость к камере',
-  'eyes.open_min': 'открытость глаз',
+  'face.smile': t('улыбка'),
+  'face.facing': t('обращённость к камере'),
+  'eyes.open_min': t('открытость глаз'),
 };
 
+// с чем сравнивали: выше, ниже, наравне и «у него — дефект» — целыми фразами (порядок слов)
 const AGAINST = {
-  pinned: ['выше опорного', 'ниже опорного', 'наравне с опорным', 'опорного'],
-  best: ['выше лучшего', 'ниже лучшего', 'наравне с лучшим', 'лучшего'],
+  pinned: {
+    above: t('выше опорного'), below: t('ниже опорного'), level: t('наравне с опорным'),
+    has: (what) => t('у опорного — {what}', { what }),
+  },
+  best: {
+    above: t('выше лучшего'), below: t('ниже лучшего'), level: t('наравне с лучшим'),
+    has: (what) => t('у лучшего — {what}', { what }),
+  },
 };
 
 /** Та же разница словами — у кого что: «ниже лучшего: фокус мимо, мягче на экране;
@@ -199,14 +208,14 @@ const AGAINST = {
  *  или лучший из сравниваемых (best). */
 export function compareText(cmp, against = 'pinned') {
   if (!cmp) return '';
-  const [above, below, level, other] = AGAINST[against];
-  const head = cmp.order > 0 ? above : cmp.order < 0 ? below : level;
+  const ref = AGAINST[against];
+  const head = cmp.order > 0 ? ref.above : cmp.order < 0 ? ref.below : ref.level;
   const merit = (f) => MERIT[f] ?? featureText(f);
   // diff < 0 — против этого кадра: его дефект или его достоинство меньше
-  const minus = cmp.reasons.filter((r) => r.diff < 0).map((r) => (r.bad ? featureText(r.feature) : `${merit(r.feature)} ниже`));
-  const plus = cmp.reasons.filter((r) => r.diff > 0).map((r) => (r.bad ? `у ${other} — ${featureText(r.feature)}` : `${merit(r.feature)} выше`));
-  const lead = minus.length ? 'зато ' : '';
-  const parts = [minus.join(', '), plus.length ? lead + plus.join(', ') : ''].filter(Boolean);
+  const minus = cmp.reasons.filter((r) => r.diff < 0).map((r) => (r.bad ? featureText(r.feature) : t('{what} ниже', { what: merit(r.feature) })));
+  const plus = cmp.reasons.filter((r) => r.diff > 0).map((r) => (r.bad ? ref.has(featureText(r.feature)) : t('{what} выше', { what: merit(r.feature) })));
+  const list = plus.join(', ');
+  const parts = [minus.join(', '), plus.length ? (minus.length ? t('зато {list}', { list }) : list) : ''].filter(Boolean);
   return parts.length ? `${head}: ${parts.join('; ')}` : head;
 }
 
@@ -299,17 +308,18 @@ export function doubtfulGroups(groups) {
 /** Почему серия отдельно от предыдущей — словами (info из сводки серий). */
 export function boundaryText(info) {
   if (!info?.cut) return '';
-  const sim = info.similarity === null || info.similarity === undefined ? '' : ` (сходство ${formatNumber(info.similarity, 2)})`;
+  const noSim = info.similarity === null || info.similarity === undefined;
   switch (info.cut) {
-    case 'orientation': return 'другая ориентация кадра';
-    case 'similarity': return `другой сюжет, план или место${sim}`;
+    case 'orientation': return t('другая ориентация кадра');
+    case 'similarity': return noSim ? t('другой сюжет, план или место')
+      : t('другой сюжет, план или место (сходство {v})', { v: formatNumber(info.similarity, 2) });
     case 'scale': {
       const s = info.scale;
-      if (!s) return 'сменилась крупность людей';
-      return s > 1 ? `люди крупнее в ${formatNumber(s, 1)} раза` : `люди мельче в ${formatNumber(1 / s, 1)} раза`;
+      if (!s) return t('сменилась крупность людей');
+      return s > 1 ? t('люди крупнее в {k} раза', { k: formatNumber(s, 1) }) : t('люди мельче в {k} раза', { k: formatNumber(1 / s, 1) });
     }
-    case 'composition': return 'сменился состав группы';
-    case 'edit': return 'так разделили вы';
+    case 'composition': return t('сменился состав группы');
+    case 'edit': return t('так разделили вы');
     default: return '';
   }
 }
@@ -348,7 +358,7 @@ export function shiftText(seconds) {
   let s = Math.round(Math.abs(seconds));
   const h = Math.floor(s / 3600); s -= h * 3600;
   const m = Math.floor(s / 60); s -= m * 60;
-  return sign + [h ? `${h} ч` : '', m ? `${m} мин` : '', s && !h ? `${s} с` : ''].filter(Boolean).join(' ');
+  return sign + [h ? t('{n} ч', { n: h }) : '', m ? t('{n} мин', { n: m }) : '', s && !h ? t('{n} с', { n: s }) : ''].filter(Boolean).join(' ');
 }
 
 /** Кадры серии с этого и дальше (по времени) — то, что станет отдельной серией; null —
@@ -665,16 +675,16 @@ export function relativeSync(other, otherDims, before, after, dims) {
 
 // ---- подписи ----
 
-const LEVEL_NAMES = { eye: 'глаз', face: 'лицо', head: 'голова', body: 'тело', object: 'предмет', frame: 'кадр' };
+const LEVEL_NAMES = { eye: t('глаз'), face: t('лицо'), head: t('голова'), body: t('тело'), object: t('предмет'), frame: t('кадр') };
 export const levelName = (level) => LEVEL_NAMES[level] ?? level;
 
 /** Почему у съёмки нет рекомендаций, хотя кадры посчитаны: оценку посчитала прежняя версия.
  *  stale сервер пересчитывает сам (секунды, без моделей), analysis ждёт анализа кадров. */
 export function assessmentNote(state) {
   return {
-    stale: 'оценка устарела — пересчитывается',
-    analysis: 'оценка устарела — нужен анализ кадров',
-    error: 'оценка не посчитана: ошибка',
+    stale: t('оценка устарела — пересчитывается'),
+    analysis: t('оценка устарела — нужен анализ кадров'),
+    error: t('оценка не посчитана: ошибка'),
   }[state] ?? '';
 }
 
@@ -688,22 +698,25 @@ export function disagreementOptions(p, photos, feedback = []) {
   const out = [];
   if (!v.best && p.series !== null && p.series !== undefined) {
     const best = photos.find((q) => q !== p && q.series === p.series && q.verdict?.best);
-    if (best) out.push({ kind: 'prefer', other: best, text: `этот кадр лучше выбранного системой лучшим — ${best.path}` });
+    if (best) out.push({ kind: 'prefer', other: best, text: t('этот кадр лучше выбранного системой лучшим — {path}', { path: best.path }) });
   }
-  if (v.rejected) out.push({ kind: 'not_reject', other: null, text: 'это не брак' });
+  if (v.rejected) out.push({ kind: 'not_reject', other: null, text: t('это не брак') });
   const done = (o) => feedback.some((f) => f.photo_id === p.id && f.kind === o.kind && (f.other_id ?? null) === (o.other?.id ?? null));
   return out.filter((o) => !done(o));
 }
 
 /** Записанное несогласие кадра — словами; byId — кадры съёмки по photo_id. */
 export function feedbackText(item, byId) {
-  if (item.kind === 'not_reject') return 'вы отметили: не брак';
+  if (item.kind === 'not_reject') return t('вы отметили: не брак');
   const other = byId.get(item.other_id);
-  return `вы отметили: лучше, чем ${other ? other.path : 'кадр, выбранный системой'}`;
+  return other ? t('вы отметили: лучше, чем {path}', { path: other.path }) : t('вы отметили: лучше, чем кадр, выбранный системой');
 }
 
+/** Дробное число с заданным числом знаков: «1,23» по-русски, «1.23» по-английски. */
 export function formatNumber(v, digits = 2) {
-  return v === null || v === undefined ? '—' : v.toFixed(digits).replace('.', ',');
+  if (v === null || v === undefined) return '—';
+  const s = v.toFixed(digits);
+  return lang === 'en' ? s : s.replace('.', ',');
 }
 
 export function formatTime(iso) {
@@ -711,10 +724,11 @@ export function formatTime(iso) {
   return iso.slice(11, 19);
 }
 
+/** Дата из ISO по правилам языка: 07.10.2026 / 10/07/2026. */
 export function formatDate(iso) {
   if (!iso) return '';
-  const [y, m, d] = iso.slice(0, 10).split('-');
-  return `${d}.${m}.${y}`;
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString(locale, { day: '2-digit', month: '2-digit', year: 'numeric', timeZone: 'UTC' });
 }
 
 /** «5 кадров» — по-русски три формы; на другом языке — формы из словаря (i18n.js). */

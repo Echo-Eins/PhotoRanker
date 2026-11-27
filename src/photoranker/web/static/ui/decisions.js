@@ -1,5 +1,7 @@
 // Очередь решений и подтверждённая история. Один движок для сетки, просмотра и Атласа.
 // Запись атомарна; inverse меняет только те поля, которые меняла исходная команда.
+import { t } from './i18n.js';
+
 export class DecisionJournal {
   constructor({ read, paint, write, refresh = async () => {}, prepare = async () => {}, limit = 500 }) {
     Object.assign(this, { read, paint, write, refresh, prepare, limit });
@@ -22,7 +24,7 @@ export class DecisionJournal {
       await this.prepare(keys);
       const step = keys.map((key) => {
         const old = this.read(key);
-        if (!old) throw new Error('Кадр больше не доступен. Обновите съёмку.');
+        if (!old) throw new Error(t('Кадр больше не доступен. Обновите съёмку.'));
         const patch = typeof change === 'function' ? change(old) : change;
         const fields = Object.keys(patch).filter((f) => old[f] !== patch[f]);
         return { key, before: Object.fromEntries(fields.map((f) => [f, old[f]])), after: Object.fromEntries(fields.map((f) => [f, patch[f]])) };

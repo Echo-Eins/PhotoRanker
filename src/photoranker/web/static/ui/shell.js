@@ -1,5 +1,6 @@
 // Общее для экранов: настройки, уведомления, диалоги, фоновые задачи, справка, переходы.
 import { api } from './api.js';
+import { t } from './i18n.js';
 import { analysisNotice, jobProgress } from './job-status.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -36,7 +37,7 @@ export const devMode = {
   },
   toggle() {
     this.set(!this.on());
-    toast(this.on() ? 'Режим разработчика: журнал решений — клавиша J' : 'Режим разработчика выключен', 'info', 3000);
+    toast(this.on() ? t('Режим разработчика: журнал решений — клавиша J') : t('Режим разработчика выключен'), 'info', 3000);
   },
   onChange(fn) { devListeners.add(fn); return () => devListeners.delete(fn); },
 };
@@ -65,8 +66,8 @@ export function toast(text, kind = 'info', ms = 5000, { actions = [] } = {}) {
     close.type = 'button';
     close.className = 'toast-close';
     close.textContent = '×';
-    close.title = 'Закрыть';
-    close.setAttribute('aria-label', 'Закрыть');
+    close.title = t('Закрыть');
+    close.setAttribute('aria-label', t('Закрыть'));
     close.onclick = () => el.remove();
     el.append(span, close);
     for (const a of actions) addToastAction(el, a);
@@ -99,9 +100,9 @@ function addCopyAction(el) {
   if (el.querySelector('[data-copy]')) return;
   const text = el.querySelector('.text');
   const b = addToastAction(el, {
-    label: 'Скопировать текст',
+    label: t('Скопировать текст'),
     keep: true,
-    run: async () => ((await copyText(text.textContent, text)) ? 'Скопировано' : 'Текст выделен — Ctrl+C'),
+    run: async () => ((await copyText(text.textContent, text)) ? t('Скопировано') : t('Текст выделен — Ctrl+C')),
   });
   b.dataset.copy = '';
 }
@@ -184,7 +185,7 @@ export const jobs = (() => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'icon-btn job-stop';
-    b.title = j.cancel_requested ? 'Останавливается…' : `Остановить: ${j.title}`;
+    b.title = j.cancel_requested ? t('Останавливается…') : t('Остановить: {title}', { title: j.title });
     b.setAttribute('aria-label', b.title);
     b.textContent = '■';
     b.disabled = j.cancel_requested;
@@ -220,7 +221,7 @@ export const jobs = (() => {
     }
     if (active.length > 2) {
       const more = Object.assign(document.createElement('button'), { type: 'button', className: 'btn job-more', textContent: `+${active.length - 2}` });
-      more.title = 'Все задания';
+      more.title = t('Все задания');
       more.setAttribute('aria-haspopup', 'dialog');
       more.onclick = togglePopover;
       box.append(more);
@@ -230,7 +231,7 @@ export const jobs = (() => {
   }
 
   function fillPopover(active) {
-    popover.innerHTML = `<div class="jobs-pop-head"><b>Задания</b><a href="#/server">история и ошибки — «Сервер»</a></div>`;
+    popover.innerHTML = `<div class="jobs-pop-head"><b>${t('Задания')}</b><a href="#/server">${t('история и ошибки — «Сервер»')}</a></div>`;
     for (const j of active) {
       const p = jobProgress(j);
       const item = Object.assign(document.createElement('div'), { className: 'jobs-pop-item' });
@@ -249,7 +250,7 @@ export const jobs = (() => {
   function openPopover() {
     popover = Object.assign(document.createElement('div'), { className: 'jobs-pop', id: 'jobs-pop' });
     popover.setAttribute('role', 'dialog');
-    popover.setAttribute('aria-label', 'Задания');
+    popover.setAttribute('aria-label', t('Задания'));
     document.body.append(popover);
     document.addEventListener('pointerdown', onOutside, true);
     document.addEventListener('keydown', onKey, true);
@@ -388,74 +389,81 @@ jobs.onFinished((j) => {
     // анализ продолжается с того же места: посчитанное хранится в каталоге
     const resume = j.kind === 'analyze' && j.shoot_id;
     const actions = resume
-      ? [{ label: 'Продолжить анализ', run: () => api.analyze(j.shoot_id).then(({ job }) => jobs.track(job)).catch(reportError) }]
+      ? [{ label: t('Продолжить анализ'), run: () => api.analyze(j.shoot_id).then(({ job }) => jobs.track(job)).catch(reportError) }]
       : [];
-    return toast(`${j.title}: ошибка\n${j.error ?? ''}${resume ? '\nПосчитанное сохранено — анализ можно продолжить.' : ''}`, 'error', 0, { actions });
+    const more = resume ? `\n${t('Посчитанное сохранено — анализ можно продолжить.')}` : '';
+    return toast(`${t('{title}: ошибка', { title: j.title })}\n${j.error ?? ''}${more}`, 'error', 0, { actions });
   }
-  if (j.state === 'cancelled') return toast(`${j.title}: остановлено${j.kind === 'analyze' ? ', посчитанное сохранено' : ''}`, 'warn');
+  if (j.state === 'cancelled') {
+    return toast(j.kind === 'analyze' ? t('{title}: остановлено, посчитанное сохранено', { title: j.title }) : t('{title}: остановлено', { title: j.title }), 'warn');
+  }
   const r = j.result ?? {};
   if (j.kind === 'analyze') {
     const entry = { job: j, el: toast('', 'info', 0) };
     analysisToasts.set(j.id, entry);
     updateAnalysisToast(entry);
   } else if (j.kind === 'ingest') {
-    const open = r.shoot_id ? [{ label: 'Открыть съёмку', run: () => go(routes.shoot(r.shoot_id)) }] : [];
-    toast(`${j.title}: новых ${r.added}, без изменений ${r.unchanged}, убрано ${r.removed}${r.failed_total ? `, не прочитано ${r.failed_total}` : ''}${r.analyze_job_id ? '\nАнализ запущен — ход вверху справа' : ''}`, r.failed_total ? 'warn' : 'ok', 12000, { actions: open });
+    const open = r.shoot_id ? [{ label: t('Открыть съёмку'), run: () => go(routes.shoot(r.shoot_id)) }] : [];
+    const counts = t('{title}: новых {added}, без изменений {unchanged}, убрано {removed}', { title: j.title, added: r.added, unchanged: r.unchanged, removed: r.removed });
+    const unread = r.failed_total ? t(', не прочитано {n}', { n: r.failed_total }) : '';
+    toast(`${counts}${unread}${r.analyze_job_id ? `\n${t('Анализ запущен — ход вверху справа')}` : ''}`, r.failed_total ? 'warn' : 'ok', 12000, { actions: open });
   } else if (j.kind === 'export') {
     const extra = [];
-    if (r.conflicts?.length) extra.push(`не перезаписаны (там другие файлы): ${r.conflicts.length}`);
-    if (r.missing?.length) extra.push(`исходных файлов нет: ${r.missing.length}`);
-    toast(`Экспорт в ${r.dest}: скопировано ${r.copied}, уже были ${r.same}${extra.length ? `\n${extra.join('\n')}` : ''}`, extra.length ? 'warn' : 'ok', 15000,
-      { actions: r.dest ? [{ label: 'Открыть папку', keep: true, run: () => revealFolder(r.dest) }] : [] });
+    if (r.conflicts?.length) extra.push(t('не перезаписаны (там другие файлы): {n}', { n: r.conflicts.length }));
+    if (r.missing?.length) extra.push(t('исходных файлов нет: {n}', { n: r.missing.length }));
+    const head = t('Экспорт в {dest}: скопировано {copied}, уже были {same}', { dest: r.dest, copied: r.copied, same: r.same });
+    toast(`${head}${extra.length ? `\n${extra.join('\n')}` : ''}`, extra.length ? 'warn' : 'ok', 15000,
+      { actions: r.dest ? [{ label: t('Открыть папку'), keep: true, run: () => revealFolder(r.dest) }] : [] });
   }
 });
 
 // ---- справка ----
 export function showHelp() {
+  const k = (key) => `<kbd>${key}</kbd>`;
+  const click = t('щелчок');
   const form = openDialog(`
-    <h2>Клавиши</h2>
+    <h2>${t('Клавиши')}</h2>
     <label class="check dev-toggle"><input type="checkbox" name="dev" ${devMode.on() ? 'checked' : ''}>
-      <span><b>Режим разработчика</b> — журнал решений: кто из моделей что увидел, что решил судья, где он засомневался и кого спросил; вживую во время анализа (<kbd>J</kbd> — панель, <kbd>Shift</kbd>+<kbd>J</kbd> — режим)</span></label>
+      <span><b>${t('Режим разработчика')}</b> — ${t('журнал решений: кто из моделей что увидел, что решил судья, где он засомневался и кого спросил; вживую во время анализа ({j} — панель, {shiftJ} — режим)', { j: k('J'), shiftJ: `${k('Shift')}+${k('J')}` })}</span></label>
     <div class="help-grid">
-      <h4>Отбор (в сетке — для всех выделенных)</h4>
-      <span><kbd>P</kbd></span><span>оставить</span>
-      <span><kbd>X</kbd></span><span>отклонить</span>
-      <span><kbd>U</kbd></span><span>снять флаг</span>
-      <span><kbd>1</kbd>…<kbd>5</kbd>, <kbd>0</kbd></span><span>звёзды, убрать звёзды</span>
-      <span><kbd>A</kbd></span><span>лучший в серии — кадр в фокусе; остальные без решения — в брак (оставленные <kbd>P</kbd> запасные не трогаются); затем — следующая серия</span>
-      <span><kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd></span><span>к предложению системы в следующей / предыдущей серии без решения; спорные первыми — фильтр «Проверить выбор»</span>
-      <span><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></span><span>отменить / вернуть</span>
-      <h4>Сетка</h4>
-      <span><kbd>←</kbd><kbd>→</kbd><kbd>↑</kbd><kbd>↓</kbd></span><span>по кадрам; с <kbd>Shift</kbd> — выделять</span>
-      <span>щелчок, <kbd>Ctrl</kbd>+щелчок, <kbd>Shift</kbd>+щелчок</span><span>выбрать, добавить, выбрать подряд</span>
-      <span><kbd>Enter</kbd> / двойной щелчок</span><span>открыть кадр</span>
-      <span><kbd>C</kbd></span><span>сравнить выделенные (2–4) или серию</span>
-      <span><kbd>B</kbd></span><span>серии: показать / скрыть</span>
-      <span><kbd>S</kbd></span><span>серия: с кадра в фокусе — новая серия</span>
-      <span><kbd>M</kbd></span><span>серия: объединить с предыдущей; отмена — в уведомлении</span>
-      <span><kbd>Ctrl</kbd>+<kbd>A</kbd>, <kbd>Esc</kbd></span><span>выделить все, снять выделение</span>
-      <h4>Просмотр и сравнение</h4>
-      <span><kbd>←</kbd><kbd>→</kbd></span><span>предыдущий / следующий кадр (в сравнении — панель)</span>
-      <span><kbd>Z</kbd>, щелчок</span><span>100 % (пиксель снимка на пиксель экрана) — к главной цели или туда, где щёлкнули</span>
-      <span>колесо, перетаскивание</span><span>масштаб, сдвиг</span>
-      <span><kbd>T</kbd> <kbd>F</kbd> <kbd>O</kbd> <kbd>K</kbd> <kbd>H</kbd></span><span>слои: цели фокуса, лица и глаза, объекты, поза, карта резкости</span>
-      <span><kbd>I</kbd></span><span>панель сведений</span>
-      <span>Булавка в сравнении</span><span>закрепить опорный кадр; кнопки «Кандидат» меняют соседний кадр</span>
-      <span>Разделитель панели</span><span>перетащить или сфокусировать Tab и изменить ширину стрелками</span>
-      <span><kbd>G</kbd>, <kbd>Esc</kbd></span><span>к сетке</span>
-      <h4>Атлас</h4>
-      <span><kbd>Home</kbd>, <kbd>+</kbd>, <kbd>−</kbd></span><span>показать всю карту, приблизить, отдалить</span>
-      <span><kbd>Enter</kbd> на подписи группы</span><span>войти в группу; Backspace — на уровень выше</span>
-      <span><kbd>B</kbd> в группе</span><span>башня: кадры группы по спирали, колесо — вверх и вниз; кнопка «◈ башня» — в панели группы справа; <kbd>Esc</kbd> — назад</span>
-      <span>Перетаскивание подписи</span><span>переместить кластер вместе с кадрами; сброс — в «Виде карты»</span>
-      <span>Вид карты</span><span>обложки групп, превью при наведении и видимость связей</span>
-      <h4>Режим разработчика</h4>
-      <span><kbd>J</kbd></span><span>в кадре — «Как решала система», в сетке — журнал решений съёмки</span>
-      <span><kbd>Shift</kbd>+<kbd>J</kbd></span><span>включить / выключить режим</span>
+      <h4>${t('Отбор (в сетке — для всех выделенных)')}</h4>
+      <span>${k('P')}</span><span>${t('оставить')}</span>
+      <span>${k('X')}</span><span>${t('отклонить')}</span>
+      <span>${k('U')}</span><span>${t('снять флаг')}</span>
+      <span>${k('1')}…${k('5')}, ${k('0')}</span><span>${t('звёзды, убрать звёзды')}</span>
+      <span>${k('A')}</span><span>${t('лучший в серии — кадр в фокусе; остальные без решения — в брак (оставленные {p} запасные не трогаются); затем — следующая серия', { p: k('P') })}</span>
+      <span>${k('N')} / ${k('Shift')}+${k('N')}</span><span>${t('к предложению системы в следующей / предыдущей серии без решения; спорные первыми — фильтр «Проверить выбор»')}</span>
+      <span>${k('Ctrl')}+${k('Z')} / ${k('Ctrl')}+${k('Shift')}+${k('Z')}</span><span>${t('отменить / вернуть')}</span>
+      <h4>${t('Сетка')}</h4>
+      <span>${k('←')}${k('→')}${k('↑')}${k('↓')}</span><span>${t('по кадрам; с {shift} — выделять', { shift: k('Shift') })}</span>
+      <span>${click}, ${k('Ctrl')}+${click}, ${k('Shift')}+${click}</span><span>${t('выбрать, добавить, выбрать подряд')}</span>
+      <span>${k('Enter')} / ${t('двойной щелчок')}</span><span>${t('открыть кадр')}</span>
+      <span>${k('C')}</span><span>${t('сравнить выделенные (2–4) или серию')}</span>
+      <span>${k('B')}</span><span>${t('серии: показать / скрыть')}</span>
+      <span>${k('S')}</span><span>${t('серия: с кадра в фокусе — новая серия')}</span>
+      <span>${k('M')}</span><span>${t('серия: объединить с предыдущей; отмена — в уведомлении')}</span>
+      <span>${k('Ctrl')}+${k('A')}, ${k('Esc')}</span><span>${t('выделить все, снять выделение')}</span>
+      <h4>${t('Просмотр и сравнение')}</h4>
+      <span>${k('←')}${k('→')}</span><span>${t('предыдущий / следующий кадр (в сравнении — панель)')}</span>
+      <span>${k('Z')}, ${click}</span><span>${t('100 % (пиксель снимка на пиксель экрана) — к главной цели или туда, где щёлкнули')}</span>
+      <span>${t('колесо, перетаскивание')}</span><span>${t('масштаб, сдвиг')}</span>
+      <span>${k('T')} ${k('F')} ${k('O')} ${k('K')} ${k('H')}</span><span>${t('слои: цели фокуса, лица и глаза, объекты, поза, карта резкости')}</span>
+      <span>${k('I')}</span><span>${t('панель сведений')}</span>
+      <span>${t('Булавка в сравнении')}</span><span>${t('закрепить опорный кадр; кнопки «Кандидат» меняют соседний кадр')}</span>
+      <span>${t('Разделитель панели')}</span><span>${t('перетащить или сфокусировать Tab и изменить ширину стрелками')}</span>
+      <span>${k('G')}, ${k('Esc')}</span><span>${t('к сетке')}</span>
+      <h4>${t('Атлас')}</h4>
+      <span>${k('Home')}, ${k('+')}, ${k('−')}</span><span>${t('показать всю карту, приблизить, отдалить')}</span>
+      <span>${t('{enter} на подписи группы', { enter: k('Enter') })}</span><span>${t('войти в группу; Backspace — на уровень выше')}</span>
+      <span>${t('{b} в группе', { b: k('B') })}</span><span>${t('башня: кадры группы по спирали, колесо — вверх и вниз; кнопка «◈ башня» — в панели группы справа; {esc} — назад', { esc: k('Esc') })}</span>
+      <span>${t('Перетаскивание подписи')}</span><span>${t('переместить кластер вместе с кадрами; сброс — в «Виде карты»')}</span>
+      <span>${t('Вид карты')}</span><span>${t('обложки групп, превью при наведении и видимость связей')}</span>
+      <h4>${t('Режим разработчика')}</h4>
+      <span>${k('J')}</span><span>${t('в кадре — «Как решала система», в сетке — журнал решений съёмки')}</span>
+      <span>${k('Shift')}+${k('J')}</span><span>${t('включить / выключить режим')}</span>
     </div>
-    <p class="note">Резкость сравнивается с лучшими кадрами той же серии, по цели одного уровня
-      (глаз с глазом). «Глаза закрыты» и «смаз» — предварительно: пороги уточнятся по разметке.</p>
-    <div class="buttons"><button class="btn primary" value="cancel">Понятно</button></div>`, () => true);
+    <p class="note">${t('Резкость сравнивается с лучшими кадрами той же серии, по цели одного уровня (глаз с глазом). «Глаза закрыты» и «смаз» — предварительно: пороги уточнятся по разметке.')}</p>
+    <div class="buttons"><button class="btn primary" value="cancel">${t('Понятно')}</button></div>`, () => true);
   form.querySelector('input[name=dev]').addEventListener('change', (e) => devMode.set(e.target.checked));
 }
 

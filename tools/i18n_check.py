@@ -221,6 +221,9 @@ def _js_strings(toks: list[Tok]) -> Iterator[tuple[Tok, str | None, int]]:
         if tok.kind == "tpl":
             for sub in tok.exprs or []:
                 yield from _js_strings(sub)
+        # исходник шейдера: кириллица там — комментарии GLSL
+        if tok.kind == "tpl" and "void main" in tok.value:
+            continue
         if tok.kind in ("str", "tpl") and CYR.search(tok.value):
             name, arg = _callee(toks, k)
             yield tok, name, arg
@@ -244,6 +247,42 @@ def en_ui() -> dict[str, object]:
         capture_output=True, encoding="utf-8", check=True,
     )  # fmt: skip
     return dict(json.loads(out.stdout))
+
+
+def part_conflicts() -> list[Hit]:
+    """Ключ в двух частях словаря с разными переводами: страница взяла бы последний."""
+    node = shutil.which("node")
+    if node is None:
+        raise SystemExit("нужен Node.js в PATH")
+    parts = sorted((UI / "i18n").glob("en-*.js"))
+    script = (
+        "const out = {};"
+        + "".join(
+            f"out[{json.dumps(p.name)}] = (await import({json.dumps(p.as_uri())})).default;"
+            for p in parts
+        )
+        + "console.log(JSON.stringify(out));"
+    )
+    out = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True, encoding="utf-8", check=True,
+    )  # fmt: skip
+    seen: dict[str, tuple[str, object]] = {}
+    hits: list[Hit] = []
+    for name, part in json.loads(out.stdout).items():
+        for key, value in part.items():
+            if key in seen and seen[key][1] != value:
+                where = f"src/photoranker/web/static/ui/i18n/{name}"
+                hits.append(
+                    Hit(
+                        where,
+                        0,
+                        f"{key} → {value!r}, в {seen[key][0]}: {seen[key][1]!r}",
+                        "разный перевод",
+                    )
+                )
+            seen.setdefault(key, (name, value))
+    return hits
 
 
 def check_ui(files: list[Path], en: dict[str, object]) -> list[Hit]:
@@ -392,6 +431,8 @@ def main() -> int:
     ui = [p for p in ui_files() if not wanted or p.resolve() in wanted]
     server = [p for p in server_files() if not wanted or p.resolve() in wanted]
     hits = (check_ui(ui, en_ui()) if ui else []) + (check_server(server) if server else [])
+    if not wanted:
+        hits += part_conflicts()
     by_file: dict[str, int] = {}
     for h in hits:
         by_file[h.file] = by_file.get(h.file, 0) + 1

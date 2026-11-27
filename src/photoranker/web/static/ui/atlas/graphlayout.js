@@ -7,14 +7,16 @@
 //
 // Чистые функции без DOM и WebGL — их проверяет tests/web/graphlayout_test.mjs.
 
+import { locale, t } from '../i18n.js';
+
 /** Вид группы-узла по раскладке; null — без узлов (свои оси: точечная диаграмма). */
 export const HUB_KIND = {
   similarity: 'visual', time: 'event', people: 'person', places: 'place', quality: 'decision', custom: null,
 };
 const DISC_MODES = new Set(['similarity', 'people', 'places']);
 const DECISION_ORDER = ['best', 'keep', 'review', 'duplicate', 'reject'];
-const DECISION_TITLES = { best: 'Лучшие', keep: 'Оставить', review: 'Проверить', duplicate: 'Дубликаты', reject: 'Брак' };
-const ORPHAN_TITLES = { visual: 'Без темы', event: 'Без времени', person: 'Без людей', place: 'Без места' };
+const DECISION_TITLES = { best: t('Лучшие'), keep: t('Оставить'), review: t('Проверить'), duplicate: t('Дубликаты'), reject: t('Брак') };
+const ORPHAN_TITLES = { visual: t('Без темы'), event: t('Без времени'), person: t('Без людей'), place: t('Без места') };
 export const GAP = 2.2; // зазор между узлами, клеток
 const LINK_GAP = 7; // длина связи между краями связанных узлов, клеток
 const BLOCK_ASPECT = 1.5; // блок «Время» и «Качество» — шире, чем выше (экран шире)
@@ -110,7 +112,7 @@ export function graphLayout(m, mode) {
       const i = orphans[k];
       let h = near ? near[k] : -1;
       if (h >= 0) soft[i] = 1;
-      else h = hubFor(`orphans:${kind}`, () => ({ name: ORPHAN_TITLES[kind] ?? 'Прочее', kind: 'orphans', group: -1 }));
+      else h = hubFor(`orphans:${kind}`, () => ({ name: ORPHAN_TITLES[kind] ?? t('Прочее'), kind: 'orphans', group: -1 }));
       hubOf[i] = h;
       hubs[h].members.push(i);
     }
@@ -405,7 +407,7 @@ function nearestFree(taken, W, x, y) {
     }
     if (best >= 0) return [best % W, Math.floor(best / W)];
   }
-  throw new Error('поле своих осей переполнено');
+  throw new Error(t('поле своих осей переполнено'));
 }
 
 function boundsOf(pos, hubs) {
@@ -499,12 +501,12 @@ export function overlaps(pos, size = 1) {
 
 /** Порядки кадров внутри группы (вид группы и «башня»). */
 export const ORDERS = {
-  defects: 'брак сверху',
-  quality: 'по качеству',
-  similar: 'по сходству',
-  time: 'по времени',
-  blur: 'по резкости: мягкие сверху',
-  exposure: 'по экспозиции: крайние сверху',
+  defects: t('брак сверху'),
+  quality: t('по качеству'),
+  similar: t('по сходству'),
+  time: t('по времени'),
+  blur: t('по резкости: мягкие сверху'),
+  exposure: t('по экспозиции: крайние сверху'),
 };
 const SECTION_GAP = 1.8; // строк между разделами: место подписи раздела
 
@@ -530,15 +532,15 @@ export function focusSequence(m, members, order) {
     const of = (d) => members.filter((i) => dec(i) === d);
     if (order === 'defects') {
       // брак — сначала худшие (что выбросить — видно первым); проверить и дубликаты — от лучших
-      section('Брак', of('reject').sort((a, b) => score(a) - score(b) || a - b));
-      section('Проверить', of('review').sort(byScore));
-      section('Дубликаты', of('duplicate').sort(byScore));
-      section('Остальные — по качеству', members.filter((i) => ['best', 'keep'].includes(dec(i))).sort(byScore));
+      section(DECISION_TITLES.reject, of('reject').sort((a, b) => score(a) - score(b) || a - b));
+      section(DECISION_TITLES.review, of('review').sort(byScore));
+      section(DECISION_TITLES.duplicate, of('duplicate').sort(byScore));
+      section(t('Остальные — по качеству'), members.filter((i) => ['best', 'keep'].includes(dec(i))).sort(byScore));
     } else {
-      for (const [d, title] of [['best', 'Лучшие'], ['keep', 'Оставить'], ['review', 'Проверить'], ['duplicate', 'Дубликаты'], ['reject', 'Брак']]) section(title, of(d).sort(byScore));
+      for (const d of ['best', 'keep', 'review', 'duplicate', 'reject']) section(DECISION_TITLES[d], of(d).sort(byScore));
     }
     const rest = members.filter((i) => !['reject', 'review', 'duplicate', 'best', 'keep'].includes(dec(i)));
-    section('Без решения', rest.sort(byScore));
+    section(t('Без решения'), rest.sort(byScore));
   } else if (order === 'similar' && m.sim) {
     const chain = similarityChain(m.sim, members, score);
     // разделы — где следующий кадр заметно дальше обычного шага цепочки
@@ -550,7 +552,7 @@ export function focusSequence(m, members, order) {
     for (let k = 1; k <= chain.length; k++) {
       const jump = k < chain.length && steps[k - 1] > typical * 3 && k - start >= 4;
       if (k === chain.length || jump) {
-        section(`Похожие · ${part++}`, chain.slice(start, k));
+        section(t('Похожие · {n}', { n: part++ }), chain.slice(start, k));
         start = k;
       }
     }
@@ -563,7 +565,7 @@ export function focusSequence(m, members, order) {
     const title = (i) => {
       const d = new Date(m.t[i] * 1000);
       const opts = oneDay ? { timeZone: 'UTC', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' } : { timeZone: 'UTC', day: 'numeric', month: 'long', year: 'numeric' };
-      return d.toLocaleString('ru-RU', opts);
+      return d.toLocaleString(locale, opts);
     };
     let start = 0;
     for (let k = 1; k <= known.length; k++) {
@@ -572,18 +574,18 @@ export function focusSequence(m, members, order) {
         start = k;
       }
     }
-    section('Без времени', sorted.filter((i) => !Number.isFinite(m.t[i])));
+    section(ORPHAN_TITLES.event, sorted.filter((i) => !Number.isFinite(m.t[i])));
   } else if (order === 'blur') {
     const blur = (i) => (Number.isFinite(m.blur?.[i]) ? m.blur[i] : -Infinity);
-    section('Мягкие сверху', members.filter((i) => Number.isFinite(m.blur?.[i])).sort((a, b) => blur(b) - blur(a) || a - b));
-    section('Без оценки резкости', members.filter((i) => !Number.isFinite(m.blur?.[i])).sort(byScore));
+    section(t('Мягкие сверху'), members.filter((i) => Number.isFinite(m.blur?.[i])).sort((a, b) => blur(b) - blur(a) || a - b));
+    section(t('Без оценки резкости'), members.filter((i) => !Number.isFinite(m.blur?.[i])).sort(byScore));
   } else if (order === 'exposure') {
     // экспозиция объекта — медиана яркости 0…1; крайние (тёмные и пересвеченные) — сверху
     const off = (i) => (Number.isFinite(m.exposure[i]) ? Math.abs(m.exposure[i] - 0.5) : -1);
-    section('Крайние сверху', members.filter((i) => Number.isFinite(m.exposure[i])).sort((a, b) => off(b) - off(a) || a - b));
-    section('Без оценки экспозиции', members.filter((i) => !Number.isFinite(m.exposure[i])).sort(byScore));
+    section(t('Крайние сверху'), members.filter((i) => Number.isFinite(m.exposure[i])).sort((a, b) => off(b) - off(a) || a - b));
+    section(t('Без оценки экспозиции'), members.filter((i) => !Number.isFinite(m.exposure[i])).sort(byScore));
   } else {
-    section('По качеству', [...members].sort(byScore));
+    section(t('По качеству'), [...members].sort(byScore));
   }
   return { seq, sections };
 }

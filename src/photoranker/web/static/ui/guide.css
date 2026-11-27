@@ -1,0 +1,108 @@
+/* Знакомство (окно при первом запуске) и справка «Как это работает» — guide.js. */
+
+/* ---- картинки: условные снимки и схемы ---- */
+.guide-art { width: 100%; height: auto; display: block; overflow: visible; }
+.guide-art .g-sky { fill: #2a3240; }
+.guide-art .tone-a .g-sky { fill: #2c3a4f; } .guide-art .tone-b .g-sky { fill: #34304a; }
+.guide-art .tone-c .g-sky { fill: #2a4240; } .guide-art .tone-d .g-sky { fill: #47362e; }
+.guide-art .g-sun { fill: #f5c542; opacity: .9; }
+.guide-art .g-hill { fill: #5a8f7b; }
+.guide-art .tone-b .g-hill { fill: #7b6fa8; } .guide-art .tone-c .g-hill { fill: #4f9a8a; } .guide-art .tone-d .g-hill { fill: #b07b52; }
+.guide-art .g-head, .guide-art .g-body { fill: #d9a98b; }
+.guide-art .g-body { fill: #5f7fb3; }
+.guide-art .g-eye { fill: #1b1d22; }
+.guide-art .g-eye-closed { fill: none; stroke: #1b1d22; stroke-width: 2; stroke-linecap: round; }
+.guide-art .g-best-ring { fill: none; stroke: var(--pick); stroke-width: 3.5; }
+.guide-art .g-badge { fill: var(--pick); }
+.guide-art .g-star { fill: #10241b; }
+.guide-art .g-tick { fill: none; stroke: #10241b; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.guide-art .g-spark { fill: var(--accent); opacity: .7; }
+.guide-art .g-folder { fill: #2b3442; stroke: var(--accent); stroke-width: 1.6; }
+.guide-art .g-arrow, .guide-art .g-link { fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.guide-art .g-link { stroke: #ffffff30; stroke-width: 2; }
+.guide-art .g-label { fill: var(--muted); font-size: 12px; font-family: var(--font); }
+.guide-art .g-value { fill: var(--text); font-size: 12px; font-family: var(--font); }
+.guide-art .g-tag { fill: var(--accent); font-size: 12px; font-weight: 600; font-family: var(--font); }
+.guide-art .g-box { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 6 4; }
+.guide-art .g-scan { stroke: var(--accent); stroke-width: 2; opacity: .55; }
+.guide-art .g-meter { fill: #ffffff14; }
+.guide-art .g-meter-on { fill: var(--pick); }
+.guide-art .g-ok { fill: none; stroke: var(--pick); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.guide-art .g-ok.big { stroke-width: 5; }
+.guide-art .g-reject { stroke: var(--reject); stroke-width: 4; stroke-linecap: round; }
+.guide-art .g-chip-best { fill: var(--pick); }
+.guide-art .g-chip-warn { fill: var(--reject); }
+.guide-art .g-chip-text { fill: #111; font-size: 10.5px; font-weight: 650; font-family: var(--font); }
+.guide-art .g-bracket { stroke: #ffffff30; stroke-width: 1.5; }
+.guide-art .g-hub { fill: #ffffff08; stroke: #ffffff26; stroke-width: 1.5; }
+.guide-art .g-dot { fill: #5a8f7b; }
+.guide-art .g-dot.tone-b { fill: #7b6fa8; } .guide-art .g-dot.tone-c { fill: #4f9a8a; } .guide-art .g-dot.tone-d { fill: #b07b52; }
+.guide-art .g-dim { fill: #11131699; }
+
+/* лёгкое движение — только при полной анимации */
+body[data-motion=full] .welcome .g-fly { animation: g-fly 2.6s var(--ease, ease) infinite; }
+body[data-motion=full] .welcome .g-fly.f2 { animation-delay: 1.3s; }
+body[data-motion=full] .welcome .g-scan { animation: g-scan 2.8s ease-in-out infinite alternate; }
+body[data-motion=full] .welcome .g-spark { animation: g-twinkle 2.2s ease-in-out infinite alternate; }
+body[data-motion=full] .welcome .g-spark.s2 { animation-delay: .7s; } body[data-motion=full] .welcome .g-spark.s3 { animation-delay: 1.4s; }
+@keyframes g-fly { 0% { transform: translate(0, 0); opacity: 0; } 15% { opacity: 1; } 70% { transform: translate(150px, -18px); opacity: 1; } 100% { transform: translate(160px, -20px); opacity: 0; } }
+@keyframes g-scan { from { transform: translateY(0); } to { transform: translateY(132px); } }
+@keyframes g-twinkle { from { opacity: .25; } to { opacity: .9; } }
+
+/* ---- переключатель языка ---- */
+.guide-lang { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
+.guide-lang button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer; }
+.guide-lang button[aria-pressed=true] { background: var(--surface-3); color: var(--text); }
+
+/* ---- окно знакомства ---- */
+.welcome { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 20px; background: #05070acc; backdrop-filter: blur(3px); }
+.welcome-card { width: min(880px, 100%); max-height: calc(100vh - 40px); overflow: auto; display: flex; flex-direction: column; gap: 18px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow, 0 18px 60px #000a); padding: 22px 26px; }
+.welcome-top { display: flex; align-items: center; gap: 12px; }
+.welcome-top .dialog-eyebrow { margin-right: auto; }
+.welcome-slide { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 32px; align-items: center; min-height: 300px; }
+.welcome-art { border-radius: 14px; background: radial-gradient(ellipse at 30% 20%, #9bbfff14, transparent 60%), var(--surface-2); padding: 22px 18px; }
+.welcome-text h2 { margin: 6px 0 10px; font-size: 24px; line-height: 1.2; }
+.welcome-text p { margin: 0 0 14px; color: var(--muted); font-size: 14px; line-height: 1.55; }
+.welcome-step { font-size: 11px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase; color: var(--accent); }
+.guide-points { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.guide-points li { position: relative; padding-left: 22px; font-size: 13px; line-height: 1.45; }
+.guide-points li::before { content: ''; position: absolute; left: 4px; top: .45em; width: 9px; height: 9px; border-radius: 50%; background: var(--pick); opacity: .85; }
+.welcome-nav { display: flex; align-items: center; gap: 12px; }
+.welcome-nav [data-next] { margin-left: auto; min-width: 150px; justify-content: center; }
+.welcome-dots { display: flex; gap: 7px; margin: 0 auto; }
+.welcome-dots button { width: 9px; height: 9px; padding: 0; border-radius: 50%; border: 0; background: var(--surface-3); cursor: pointer; }
+.welcome-dots button.on { background: var(--accent); width: 22px; border-radius: 5px; }
+@media (max-width: 760px) {
+  .welcome { padding: 10px; }
+  .welcome-card { padding: 16px; gap: 12px; }
+  .welcome-slide { grid-template-columns: 1fr; gap: 14px; min-height: 0; }
+  .welcome-art { padding: 12px; max-width: 360px; margin: 0 auto; width: 100%; }
+  .welcome-text h2 { font-size: 20px; }
+  .welcome-nav [data-next] { min-width: 0; }
+}
+
+/* ---- страница справки ---- */
+.guide { max-width: 1080px; margin: 0 auto; padding: 28px 28px 60px; overflow: auto; }
+.view:has(> .guide) { overflow: auto; }
+.guide-head { display: flex; align-items: flex-end; gap: 24px; flex-wrap: wrap; margin-bottom: 28px; }
+.guide-head > div:first-child { flex: 1 1 420px; min-width: 0; }
+.guide-head h1 { margin: 6px 0 10px; font-size: 30px; line-height: 1.15; }
+.guide-lead { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.55; max-width: 640px; }
+.guide-head-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.guide-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; }
+.guide-step { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 28px; align-items: center; padding: 20px; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); }
+.guide-step:nth-child(even) .guide-step-art { order: 2; }
+.guide-step-art { border-radius: 12px; background: var(--surface-2); padding: 16px; }
+.guide-step-text h2 { margin: 6px 0 8px; font-size: 20px; }
+.guide-step-text p { margin: 0 0 12px; color: var(--muted); line-height: 1.55; }
+.guide-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 22px; }
+.guide-note { padding: 18px 20px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-2); }
+.guide-note h3 { margin: 0 0 8px; font-size: 15px; }
+.guide-note p { margin: 0; color: var(--muted); line-height: 1.55; }
+@media (max-width: 760px) {
+  .guide { padding: 18px 14px 40px; }
+  .guide-head h1 { font-size: 24px; }
+  .guide-step { grid-template-columns: 1fr; gap: 14px; padding: 14px; }
+  .guide-step:nth-child(even) .guide-step-art { order: 0; }
+}

@@ -1,5 +1,6 @@
 // Лента времени (PLATFORM, 6.4): гистограмма кадров по времени; выделение на ней — фильтр,
 // двойной щелчок — снять.
+import { t } from '../i18n.js';
 
 export class Timeline {
   constructor(canvas, model) {
@@ -67,7 +68,7 @@ export class Timeline {
     ctx.clearRect(0, 0, this.w, this.h);
     if (!Number.isFinite(this.lo)) {
       ctx.fillStyle = '#7d879c';
-      ctx.fillText('у кадров нет времени съёмки', 8, this.h / 2 + 4);
+      ctx.fillText(t('у кадров нет времени съёмки'), 8, this.h / 2 + 4);
       return;
     }
     const bins = Math.max(20, Math.min(400, Math.floor(this.w / 3)));

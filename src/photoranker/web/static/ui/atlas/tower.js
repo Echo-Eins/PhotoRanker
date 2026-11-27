@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { PITCH, RISE, TOWER_GAP, towerAt, towerLayout } from './graphlayout.js';
 import { fitCell } from './model.js';
+import { locale, t } from '../i18n.js';
 
 const FOV = 50;
 const NEAR = 0.85; // ближе к стене — кадр во весь экран
@@ -663,15 +664,15 @@ export class Tower {
   buildOverlay() {
     this.overlay.innerHTML = `
       <div class="tower-head"><b class="tower-title"></b><span class="muted tower-pos"></span>
-        <button type="button" class="btn" data-tower="auto" title="Проезд по порядку (пробел)">▶ проезд</button>
-        <span class="tower-speed" role="group" aria-label="Скорость проезда">
-          <button type="button" class="btn" data-tower="slower" title="Медленнее ([)">−</button><output class="tower-speed-value" title="Скорость проезда: кадров в секунду"></output><button type="button" class="btn" data-tower="faster" title="Быстрее (])">+</button>
+        <button type="button" class="btn" data-tower="auto" title="${t('Проезд по порядку (пробел)')}">▶ ${t('проезд')}</button>
+        <span class="tower-speed" role="group" aria-label="${t('Скорость проезда')}">
+          <button type="button" class="btn" data-tower="slower" title="${t('Медленнее ([)')}">−</button><output class="tower-speed-value" title="${t('Скорость проезда: кадров в секунду')}"></output><button type="button" class="btn" data-tower="faster" title="${t('Быстрее (])')}">+</button>
         </span>
-        <button type="button" class="btn" data-tower="close" title="Выйти из башни (Esc)">✕</button></div>
+        <button type="button" class="btn" data-tower="close" title="${t('Выйти из башни (Esc)')}">✕</button></div>
       <div class="tower-labels"></div>
-      <nav class="tower-floors" aria-label="Разделы башни: щелчок — перейти">
-        <div class="tower-track" role="slider" tabindex="-1" aria-label="Место в башне: тянуть или щёлкнуть" aria-valuemin="1"><span class="tower-ticks"></span><i></i><b class="tower-tip" hidden></b></div><ol></ol></nav>
-      <p class="tower-hint muted">колесо, ↑ ↓ — по порядку · перетаскивание — по витку и этажам · Ctrl + колесо — ближе · ← → — соседний кадр · двойной щелчок — открыть</p>`;
+      <nav class="tower-floors" aria-label="${t('Разделы башни: щелчок — перейти')}">
+        <div class="tower-track" role="slider" tabindex="-1" aria-label="${t('Место в башне: тянуть или щёлкнуть')}" aria-valuemin="1"><span class="tower-ticks"></span><i></i><b class="tower-tip" hidden></b></div><ol></ol></nav>
+      <p class="tower-hint muted">${t('колесо, ↑ ↓ — по порядку · перетаскивание — по витку и этажам · Ctrl + колесо — ближе · ← → — соседний кадр · двойной щелчок — открыть')}</p>`;
     this.overlay.querySelector('[data-tower=close]').addEventListener('click', () => this.opts.onClose?.());
     this.overlay.querySelector('[data-tower=auto]').addEventListener('click', () => this.toggleAuto());
     this.overlay.querySelector('[data-tower=slower]').addEventListener('click', () => this.setSpeed(-1));
@@ -697,7 +698,7 @@ export class Tower {
     const show = (k, e) => {
       const sec = this.T.sections.find((x) => k >= x.start && k < x.end);
       tip.hidden = false;
-      tip.textContent = `${k + 1} из ${this.seq.length}${sec?.title ? ` · ${sec.title}` : ''}`;
+      tip.textContent = `${t('{n} из {total}', { n: k + 1, total: this.seq.length })}${sec?.title ? ` · ${sec.title}` : ''}`;
       tip.style.top = `${e.clientY - track.getBoundingClientRect().top}px`;
     };
     let dragging = false;
@@ -743,11 +744,11 @@ export class Tower {
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
     this.overlay.querySelector('.tower-title').textContent = this.title;
     const list = this.overlay.querySelector('.tower-floors ol');
-    list.innerHTML = this.T.sections.map((s) => `<li data-start="${s.start}"><span>${esc(s.title || 'все кадры')}</span> <span class="muted">${s.end - s.start}</span></li>`).join('');
-    this.overlay.querySelector('[data-tower=auto]').textContent = this.auto ? '❚❚ пауза' : '▶ проезд';
+    list.innerHTML = this.T.sections.map((s) => `<li data-start="${s.start}"><span>${esc(s.title || t('все кадры'))}</span> <span class="muted">${s.end - s.start}</span></li>`).join('');
+    this.overlay.querySelector('[data-tower=auto]').textContent = this.auto ? `❚❚ ${t('пауза')}` : `▶ ${t('проезд')}`;
     const speed = this.overlay.querySelector('.tower-speed-value');
-    speed.textContent = `×${this.speed < 1 ? String(this.speed).replace('.', ',') : this.speed}`;
-    speed.title = `Скорость проезда: ${String(+(AUTO_SPEED * this.speed).toFixed(2)).replace('.', ',')} кадра в секунду`;
+    speed.textContent = `×${this.speed.toLocaleString(locale)}`;
+    speed.title = t('Скорость проезда: {n} кадра в секунду', { n: (+(AUTO_SPEED * this.speed).toFixed(2)).toLocaleString(locale) });
     this.overlay.querySelector('[data-tower=slower]').disabled = this.speed <= AUTO_SPEEDS[0];
     this.overlay.querySelector('[data-tower=faster]').disabled = this.speed >= AUTO_SPEEDS[AUTO_SPEEDS.length - 1];
     // отметки разделов на ползунке
@@ -776,7 +777,7 @@ export class Tower {
     const n = this.seq.length;
     const k = Math.round(this.s);
     const sec = T.sections.findIndex((x) => k >= x.start && k < x.end);
-    this.overlay.querySelector('.tower-pos').textContent = n ? ` · ${k + 1} из ${n}${this.orderName ? ` · ${this.orderName}` : ''}` : '';
+    this.overlay.querySelector('.tower-pos').textContent = n ? ` · ${t('{n} из {total}', { n: k + 1, total: n })}${this.orderName ? ` · ${this.orderName}` : ''}` : '';
     this.overlay.querySelector('.tower-track i').style.top = `${n > 1 ? (100 * k) / (n - 1) : 0}%`;
     this.overlay.querySelector('.tower-track').setAttribute('aria-valuenow', String(k + 1));
     this.overlay.querySelectorAll('.tower-floors li').forEach((li, j) => li.classList.toggle('here', j === sec));

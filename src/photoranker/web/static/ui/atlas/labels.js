@@ -3,6 +3,8 @@
 
 import { escapeHtml } from '../shell.js';
 import { previewUrl } from './prefetch.js';
+import { t } from '../i18n.js';
+import { plural } from '../core.js';
 
 const MAX_LABELS = 40;
 
@@ -99,10 +101,10 @@ export class Labels {
       // Не менять DOM на каждом кадре полёта: изображения и фокус остаются на месте.
       if (el.dataset.content !== html) { el.innerHTML = html; el.dataset.content = html; }
       el.title = c.h.core < c.h.members.length
-        ? `${c.h.name}: ${c.h.core} кадров темы и ${c.h.members.length - c.h.core} ближайших по смыслу (снаружи)`
-        : `${c.h.name}: ${c.h.members.length} кадров`;
+        ? t('{name}: {core} кадров темы и {near} ближайших по смыслу (снаружи)', { name: c.h.name, core: c.h.core, near: c.h.members.length - c.h.core })
+        : `${c.h.name}: ${plural(c.h.members.length, 'кадр', 'кадра', 'кадров')}`;
       el.className = `atlas-label graph level-${c.level} kind-${c.h.kind}${c.pinned ? ' pinned' : ''}${c.compact ? ' cluster-overview' : ''}${L.mode !== 'focus' ? ' draggable' : ''}${r.draggingHub === c.k ? ' dragging' : ''}`;
-      if (L.mode !== 'focus') el.title += ' · Перетащите за подпись; двойной щелчок — войти';
+      if (L.mode !== 'focus') el.title += ` · ${t('Перетащите за подпись; двойной щелчок — войти')}`;
       el.style.width = c.compact ? `${c.width}px` : '';
       // раздел вида группы — подпись слева над своим блоком; узел — по центру над диском
       const left = c.h.kind === 'section' && !c.pinned;
@@ -181,7 +183,7 @@ export class Labels {
       delete el.dataset.hub;
       el.dataset.group = String(c.g.index);
       if (el.textContent !== c.g.name) el.textContent = c.g.name;
-      el.title = `${c.g.name} · ${c.g.size} кадров`;
+      el.title = `${c.g.name} · ${plural(c.g.size, 'кадр', 'кадра', 'кадров')}`;
       el.style.transform = `translate(${Math.round(c.x)}px, ${Math.round(c.y - 14)}px) translateX(-50%)`;
       // туман по глубине: дальние тусклее
       el.style.opacity = String(c.hi ? Math.max(0.35, Math.min(1, 160 / c.depth)) : 0.25);

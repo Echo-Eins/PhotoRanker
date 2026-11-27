@@ -2,7 +2,7 @@
 // её граф (graph2d.js: узлы-группы дисками кадров, без наложений), без WebGL — плоский
 // запасной режим (flat2d.js); панели, клавиши, адрес вида — здесь.
 import { ViewLifetime } from '../lifetime.js';
-import { keyAction, plural } from '../core.js';
+import { findingText, keyAction, plural } from '../core.js';
 import { atlasReturn, escapeHtml, events, go, openDialog, reportError, setCrumbs, toast } from '../shell.js';
 import { Flat2D } from './flat2d.js';
 import { Graph2D, loadPageTexture } from './graph2d.js';
@@ -20,14 +20,15 @@ import { bindSelection } from './select.js';
 import { Timeline } from './timeline.js';
 import { Tour } from './tour.js';
 import { icon } from '../icons.js';
+import { locale, num, t } from '../i18n.js';
 import { motionReduced } from '../workbench.js';
 import { loadShoot } from '../shoot.js';
 import { applyOffsets, bindHubDrag, hubKey } from './manual-layout.js';
 
 const PREFS = 'photoranker.atlas.v2';
 const KEY_LAYOUT = { Digit1: 'similarity', Digit2: 'time', Digit3: 'people', Digit4: 'places', Digit5: 'quality', Digit6: 'custom' };
-const COLOR_BY = { photo: 'снимок', decision: 'решение', event: 'событие', person: 'человек', place: 'место', visual: 'тема', finding: 'находка', score: 'балл', rating: 'рейтинг' };
-const SIZE_BY = { none: 'одинаково', score: 'балл', rating: 'рейтинг' };
+const COLOR_BY = { photo: t('снимок'), decision: t('решение'), event: t('событие'), person: t('человек'), place: t('место'), visual: t('тема'), finding: t('находка'), score: t('балл'), rating: t('рейтинг') };
+const SIZE_BY = { none: t('одинаково'), score: t('балл'), rating: t('рейтинг') };
 
 function prefs() {
   try { return JSON.parse(localStorage.getItem(PREFS) ?? '{}') ?? {}; } catch { return {}; }
@@ -80,69 +81,69 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   const benchErrors = [];
   if (params.bench) {
     window.addEventListener('error', (e) => benchErrors.push(`${e.message} ${e.filename}:${e.lineno}`), { signal: scope.signal });
-    window.addEventListener('unhandledrejection', (e) => benchErrors.push(`отказ: ${e.reason?.stack ?? e.reason}`), { signal: scope.signal });
+    window.addEventListener('unhandledrejection', (e) => benchErrors.push(`rejection: ${e.reason?.stack ?? e.reason}`), { signal: scope.signal });
   }
   const saved = prefs();
   const reduceMotion = motionReduced() || Boolean(saved.reduceMotion);
   const soft = softwareRenderer();
   // граф дёшев и для программного WebGL; плоский режим на холсте — когда WebGL нет вовсе
-  const noWebgl = soft === 'WebGL недоступен';
+  const noWebgl = Boolean(soft?.none);
   // вид один — граф; плоский — без WebGL или по адресу (mode=2d: проверки «умеет всё то же»)
   let mode = noWebgl || params.mode === '2d' ? '2d' : 'graph';
 
   view.innerHTML = `
     <div class="atlas" tabindex="-1">
       <aside class="atlas-left">
-        <div class="atlas-panel-heading"><span class="eyebrow">Навигатор</span><button type="button" class="icon-btn" data-map="sidebar" title="Скрыть навигатор" aria-label="Скрыть навигатор">${icon('left')}</button></div>
+        <div class="atlas-panel-heading"><span class="eyebrow">${t('Навигатор')}</span><button type="button" class="icon-btn" data-map="sidebar" title="${t('Скрыть навигатор')}" aria-label="${t('Скрыть навигатор')}">${icon('left')}</button></div>
         <div class="atlas-groups"></div>
-        <label class="atlas-order" hidden title="Порядок кадров в группе (← → — по нему)">Порядок <select data-order>${Object.entries(ORDERS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-        <button type="button" class="btn atlas-tower-btn" hidden title="Кадры группы по спирали в этом порядке: колесо — вверх и вниз (B)">◈ башня</button>
-        <details class="atlas-settings"><summary>${icon('sliders')}Вид карты</summary>
-        <label>Связи групп <select data-links><option value="all">Все связи</option><option value="context">Только при наведении</option><option value="none">Скрыть связи</option></select></label>
-        <label class="check"><input type="checkbox" data-covers> Обложки над кластерами</label>
-        <label>Превью при наведении <select data-hover><option value="zoom">После приближения</option><option value="always">Всегда</option><option value="off">Выключено</option></select></label>
-        <button type="button" class="btn reset-clusters" data-reset-positions>Сбросить позиции групп</button>
-        <p class="map-settings-hint">Перетаскивайте группы за подписи. Позиции сохраняются отдельно для каждой раскладки на этом устройстве.</p>
-        <label>Цвет <select data-color>${Object.entries(COLOR_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-        <ul class="atlas-legend" aria-label="Легенда цвета: щелчок — подсветить"></ul>
-        <label>Размер <select data-size>${Object.entries(SIZE_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
-        <label class="check"><input type="checkbox" data-reduce> уменьшить движение</label>
+        <label class="atlas-order" hidden title="${t('Порядок кадров в группе (← → — по нему)')}">${t('Порядок')} <select data-order>${Object.entries(ORDERS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <button type="button" class="btn atlas-tower-btn" hidden title="${t('Кадры группы по спирали в этом порядке: колесо — вверх и вниз (B)')}">${t('◈ башня')}</button>
+        <details class="atlas-settings"><summary>${icon('sliders')}${t('Вид карты')}</summary>
+        <label>${t('Связи групп')} <select data-links><option value="all">${t('Все связи')}</option><option value="context">${t('Только при наведении')}</option><option value="none">${t('Скрыть связи')}</option></select></label>
+        <label class="check"><input type="checkbox" data-covers> ${t('Обложки над кластерами')}</label>
+        <label>${t('Превью при наведении')} <select data-hover><option value="zoom">${t('После приближения')}</option><option value="always">${t('Всегда')}</option><option value="off">${t('Выключено')}</option></select></label>
+        <button type="button" class="btn reset-clusters" data-reset-positions>${t('Сбросить позиции групп')}</button>
+        <p class="map-settings-hint">${t('Перетаскивайте группы за подписи. Позиции сохраняются отдельно для каждой раскладки на этом устройстве.')}</p>
+        <label>${t('Цвет')} <select data-color>${Object.entries(COLOR_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <ul class="atlas-legend" aria-label="${t('Легенда цвета: щелчок — подсветить')}"></ul>
+        <label>${t('Размер')} <select data-size>${Object.entries(SIZE_BY).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
+        <label class="check"><input type="checkbox" data-reduce> ${t('уменьшить движение')}</label>
         </details>
       </aside>
       <div class="atlas-stage">
-        <div class="map-heading"><span class="eyebrow">АТЛАС</span><span class="map-context">Снимки и их связи</span></div>
+        <div class="map-heading"><span class="eyebrow">${t('АТЛАС')}</span><span class="map-context">${t('Снимки и их связи')}</span></div>
         <div class="atlas-overlay"><div class="atlas-labels"></div></div>
-        <canvas class="atlas-minimap" title="Мини-карта: щелчок — перелёт (M — скрыть)"></canvas>
+        <canvas class="atlas-minimap" title="${t('Мини-карта: щелчок — перелёт (M — скрыть)')}"></canvas>
         <div class="atlas-hover" hidden></div>
         <div class="atlas-status" aria-live="polite"></div>
         <div class="atlas-tour" hidden></div>
         <div class="atlas-tower" hidden></div>
-        <div class="map-controls" role="toolbar" aria-label="Навигация по карте">
-          <button class="icon-btn" type="button" data-map="in" title="Приблизить" aria-label="Приблизить">${icon('plus')}</button>
-          <button class="icon-btn" type="button" data-map="out" title="Отдалить" aria-label="Отдалить">−</button>
-          <span class="map-control-divider"></span><button class="icon-btn" type="button" data-map="fit" title="Показать все кадры" aria-label="Показать все кадры">${icon('focus')}</button>
-          <button class="icon-btn" type="button" data-map="up" title="На уровень выше" aria-label="На уровень выше">${icon('left')}</button>
+        <div class="map-controls" role="toolbar" aria-label="${t('Навигация по карте')}">
+          <button class="icon-btn" type="button" data-map="in" title="${t('Приблизить')}" aria-label="${t('Приблизить')}">${icon('plus')}</button>
+          <button class="icon-btn" type="button" data-map="out" title="${t('Отдалить')}" aria-label="${t('Отдалить')}">−</button>
+          <span class="map-control-divider"></span><button class="icon-btn" type="button" data-map="fit" title="${t('Показать все кадры')}" aria-label="${t('Показать все кадры')}">${icon('focus')}</button>
+          <button class="icon-btn" type="button" data-map="up" title="${t('На уровень выше')}" aria-label="${t('На уровень выше')}">${icon('left')}</button>
         </div>
-        <div class="map-hint">Колесо — масштаб <span>·</span> Shift + движение — выделение<b class="hint-tower" hidden> <span>·</span> B — башня</b></div>
+        <div class="map-hint">${t('Колесо — масштаб')} <span>·</span> ${t('Shift + движение — выделение')}<b class="hint-tower" hidden> <span>·</span> ${t('B — башня')}</b></div>
       </div>
-      <aside class="atlas-right"><div class="atlas-selection"><p class="muted">Щелчок — выбрать кадр, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо.</p></div></aside>
+      <aside class="atlas-right"><div class="atlas-selection"><p class="muted">${t('Щелчок — выбрать кадр, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо.')}</p></div></aside>
       <footer class="atlas-bottom">
-        <div class="atlas-layouts" role="group" aria-label="Раскладка">${LAYOUTS.map(([k, v], i) => `<button type="button" data-layout="${k}" title="${i + 1}">${v}</button>`).join('')}</div>
-        <canvas class="atlas-timeline" aria-label="Лента времени: выделение — фильтр, двойной щелчок — снять"></canvas>
+        <div class="atlas-layouts" role="group" aria-label="${t('Раскладка')}">${LAYOUTS.map(([k, v], i) => `<button type="button" data-layout="${k}" title="${i + 1}">${v}</button>`).join('')}</div>
+        <canvas class="atlas-timeline" aria-label="${t('Лента времени: выделение — фильтр, двойной щелчок — снять')}"></canvas>
         <div class="atlas-actions">
-          <button type="button" data-act="tour" title="Экскурсия по событию (T)">▶ экскурсия</button>
-          <button type="button" data-act="views" title="Сохранённые виды">★ виды</button>
+          <button type="button" data-act="tour" title="${t('Экскурсия по событию (T)')}">${t('▶ экскурсия')}</button>
+          <button type="button" data-act="views" title="${t('Сохранённые виды')}">${t('★ виды')}</button>
         </div>
       </footer>
     </div>`;
   const $ = (s) => view.querySelector(s);
   const stage = $('.atlas-stage');
   const toolbar = document.querySelector('#toolbar');
-  const search = Object.assign(document.createElement('input'), { type: 'search', className: 'atlas-search', placeholder: 'Найти группу или кадры…  /' });
-  search.setAttribute('aria-label', 'Поиск по Атласу');
-  search.title = 'Название группы или запрос, например: человек:Анна и рейтинг>=4';
-  const navigator = Object.assign(document.createElement('button'), { type: 'button', className: 'btn atlas-nav-toggle', title: 'Группы и настройки карты' });
-  navigator.innerHTML = `${icon('layers')}<span>Навигатор</span>`;
+  const search = Object.assign(document.createElement('input'), { type: 'search', className: 'atlas-search', placeholder: `${t('Найти группу или кадры…')}  /` });
+  search.setAttribute('aria-label', t('Поиск по Атласу'));
+  search.title = t('Название группы или запрос, например: человек:Анна и рейтинг>=4');
+  const navigator = Object.assign(document.createElement('button'), { type: 'button', className: 'btn atlas-nav-toggle', title: t('Группы и настройки карты') });
+  navigator.innerHTML = `${icon('layers')}<span>${t('Навигатор')}</span>`;
   const toggleNavigator = () => {
     const collapsed = $('.atlas').classList.toggle('navigator-closed');
     navigator.setAttribute('aria-expanded', String(!collapsed)); savePrefs({ navigatorClosed: collapsed });
@@ -171,15 +172,15 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   model.colorBy = params.color;
   model.sizeBy = params.size;
   if (params.axes?.length === 3 && params.axes.every((a) => a in FEATURES)) model.customAxes = params.axes;
-  $('.atlas-status').textContent = 'Собираю пространство…';
+  $('.atlas-status').textContent = t('Собираю пространство…');
   await model.load();
   scope.check();
   performance.mark('atlas:data'); // замер загрузки: данные, карточки, полные страницы
   $('.atlas-status').textContent = '';
   if (!model.n) {
     stage.innerHTML = model.scope === 'library'
-      ? '<div class="empty"><h2>В Атласе пока пусто</h2><p>Импортируйте и разберите съёмку — кадры появятся здесь сами.</p></div>'
-      : '<div class="empty"><h2>В выбранной области нет кадров</h2><p>Альбом пуст или съёмка ещё не разобрана.</p><p><button type="button" class="btn" data-rescope>Выбрать другие съёмки</button></p></div>';
+      ? `<div class="empty"><h2>${t('В Атласе пока пусто')}</h2><p>${t('Импортируйте и разберите съёмку — кадры появятся здесь сами.')}</p></div>`
+      : `<div class="empty"><h2>${t('В выбранной области нет кадров')}</h2><p>${t('Альбом пуст или съёмка ещё не разобрана.')}</p><p><button type="button" class="btn" data-rescope>${t('Выбрать другие съёмки')}</button></p></div>`;
     stage.querySelector('[data-rescope]')?.addEventListener('click', openScope);
     // первые кадры — экран целиком заново (пространство строится с ними)
     const off = events.on('atlas', (d) => {
@@ -230,7 +231,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
         renderer = new Graph2D(stage, model, { reduceMotion: $('[data-reduce]').checked });
         renderer.linkMode = $('[data-links]').value;
       } catch (e) {
-        toast(`Граф недоступен (${e.message}) — плоский режим`, 'warn');
+        toast(t('Граф недоступен ({why}) — плоский режим', { why: e.message }), 'warn');
         return makeRenderer('2d');
       }
       const rg = renderer;
@@ -465,7 +466,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       minimap.rebuild();
       view.querySelectorAll('[data-layout]').forEach((b) => b.classList.toggle('on', b.dataset.layout === name));
       renderGroups();
-      if (model.exact.get(name) === false || (name === 'similarity' && !model.exactAll)) status('Раскладка уточняется — сервер досчитывает её в фоне.');
+      if (model.exact.get(name) === false || (name === 'similarity' && !model.exactAll)) status(t('Раскладка уточняется — сервер досчитывает её в фоне.'));
       else status('');
       syncUrlSoon();
     } catch (e) {
@@ -498,12 +499,12 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
 
   /** Пункты цвета и размера без данных — недоступны (с причиной), а не «ничего не меняют». */
   function markOptions() {
-    const why = { rating: 'звёзд ещё нет', score: 'балла ещё нет', person: 'людей нет (узнавание выключено)', place: 'мест нет (нет GPS)', finding: 'находок нет', visual: 'тем нет', event: 'событий нет', series: 'серий нет' };
+    const why = { rating: t('звёзд ещё нет'), score: t('балла ещё нет'), person: t('людей нет (узнавание выключено)'), place: t('мест нет (нет GPS)'), finding: t('находок нет'), visual: t('тем нет'), event: t('событий нет'), series: t('серий нет') };
     for (const sel of ['[data-color]', '[data-size]']) {
       for (const opt of $(sel).options) {
         const ok = model.hasFeature(opt.value);
         opt.disabled = !ok;
-        opt.textContent = opt.textContent.replace(/ — .*$/, '') + (ok ? '' : ` — ${why[opt.value] ?? 'нет данных'}`);
+        opt.textContent = opt.textContent.replace(/ — .*$/, '') + (ok ? '' : ` — ${why[opt.value] ?? t('нет данных')}`);
       }
     }
   }
@@ -536,7 +537,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     const sel = model.selectedIndices();
     const focus = model.focusGroup;
     $('.atlas').classList.toggle('has-selection', sel.length > 0 || Boolean(focus));
-    $('.map-context').textContent = focus ? focus.name : `${model.n.toLocaleString('ru-RU')} кадров · ${model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length} групп`;
+    $('.map-context').textContent = focus ? focus.name : `${plural(model.n, 'кадр', 'кадра', 'кадров').replace(/^\d+/, num(model.n))} · ${plural(model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length, 'группа', 'группы', 'групп')}`;
     $('[data-map=up]').disabled = !focus;
     if (sel.length === 1) {
       const i = sel[0];
@@ -544,24 +545,24 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       box.innerHTML = `
         <figure class="atlas-card"></figure>
         <p><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b> ${model.rating[i] > 0 ? '★'.repeat(model.rating[i]) : ''}
-           ${Number.isFinite(model.t[i]) ? `<span class="muted">${new Date(model.t[i] * 1000).toLocaleString('ru-RU', { timeZone: 'UTC' })}</span>` : ''}</p>
-        ${model.findings[i].length ? `<p class="warn">${model.findings[i].map(escapeHtml).join(', ')}</p>` : ''}
+           ${Number.isFinite(model.t[i]) ? `<span class="muted">${new Date(model.t[i] * 1000).toLocaleString(locale, { timeZone: 'UTC' })}</span>` : ''}</p>
+        ${model.findings[i].length ? `<p class="warn">${model.findings[i].map((f) => escapeHtml(t(findingText(f)))).join(', ')}</p>` : ''}
         <p class="muted">${model.photoGroups[i].map((g) => escapeHtml(model.groups[g].name)).join(' · ')}</p>
         <div class="buttons">
-          <button type="button" data-dec="best">P лучший</button><button type="button" data-dec="keep">оставить</button><button type="button" data-dec="reject">X брак</button>
-          <button type="button" data-open>открыть</button><button type="button" data-graph>G граф</button>${towerButton()}
+          <button type="button" data-dec="best">P ${t('лучший')}</button><button type="button" data-dec="keep">${t('оставить')}</button><button type="button" data-dec="reject">X ${t('брак')}</button>
+          <button type="button" data-open>${t('открыть')}</button><button type="button" data-graph>G ${t('граф')}</button>${towerButton()}
         </div>`;
     } else if (sel.length > 1) {
-      box.innerHTML = `<p><b>Выбрано: ${sel.length}</b></p>
-        <div class="buttons"><button type="button" data-dec="best">P лучшие</button><button type="button" data-dec="keep">оставить</button><button type="button" data-dec="reject">X брак</button><button type="button" data-frame>F показать</button><button type="button" data-clear>снять</button></div>`;
+      box.innerHTML = `<p><b>${t('Выбрано: {n}', { n: sel.length })}</b></p>
+        <div class="buttons"><button type="button" data-dec="best">P ${t('лучшие')}</button><button type="button" data-dec="keep">${t('оставить')}</button><button type="button" data-dec="reject">X ${t('брак')}</button><button type="button" data-frame>F ${t('показать')}</button><button type="button" data-clear>${t('снять')}</button></div>`;
     } else if (focus) {
       const best = model.decisionNames.indexOf('best');
       const share = focus.members.filter((i) => model.decision[i] === best).length;
-      box.innerHTML = `<p><b>${escapeHtml(focus.name)}</b></p><p class="muted">${KIND_NAMES[focus.kind] ?? focus.kind}: ${focus.size} кадров, лучших ${share}</p>
-        <div class="buttons">${towerButton()}<button type="button" data-up>⌫ уровень вверх</button><button type="button" data-graph>G граф</button>${focus.kind === 'event' ? '<button type="button" data-act-tour>▶ экскурсия</button>' : ''}</div>`;
+      box.innerHTML = `<p><b>${escapeHtml(focus.name)}</b></p><p class="muted">${KIND_NAMES[focus.kind] ?? focus.kind}: ${t('{photos}, лучших {best}', { photos: plural(focus.size, 'кадр', 'кадра', 'кадров'), best: share })}</p>
+        <div class="buttons">${towerButton()}<button type="button" data-up>⌫ ${t('уровень вверх')}</button><button type="button" data-graph>G ${t('граф')}</button>${focus.kind === 'event' ? `<button type="button" data-act-tour>▶ ${t('экскурсия')}</button>` : ''}</div>`;
     } else {
       const groupsShown = model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length;
-      box.innerHTML = `<p class="muted">${model.n} кадров · групп ${groupsShown}. Колесо — масштаб к курсору, перетаскивание — сдвиг; щелчок — выбрать, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо; / — поиск.</p>`;
+      box.innerHTML = `<p class="muted">${plural(model.n, 'кадр', 'кадра', 'кадров')} · ${plural(groupsShown, 'группа', 'группы', 'групп')}. ${t('Колесо — масштаб к курсору, перетаскивание — сдвиг; щелчок — выбрать, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо; / — поиск.')}</p>`;
     }
     if (sel.length === 1) showCard(box.querySelector('.atlas-card'), sel[0]);
     box.querySelectorAll('[data-dec]').forEach((b) => b.addEventListener('click', () => decide({ choice: b.dataset.dec })));
@@ -578,8 +579,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   function towerButton() {
     if (!model.focusGroup || noWebgl) return '';
     return tower
-      ? '<button type="button" data-open-tower class="on" title="Вернуться к карте группы (B, Esc)">✕ закрыть башню</button>'
-      : '<button type="button" data-open-tower title="Кадры группы по спирали в этом порядке: колесо — вверх и вниз (B)">◈ башня</button>';
+      ? `<button type="button" data-open-tower class="on" title="${t('Вернуться к карте группы (B, Esc)')}">✕ ${t('закрыть башню')}</button>`
+      : `<button type="button" data-open-tower title="${t('Кадры группы по спирали в этом порядке: колесо — вверх и вниз (B)')}">◈ ${t('башня')}</button>`;
   }
 
   /** Снимок выбранного: раскодированный заранее — сразу; иначе сразу то, что уже есть на
@@ -677,7 +678,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     if (tower) { closeTower(); return true; }
     if (renderer?.kind !== 'graph') await makeRenderer('graph');
     const opened = openTower();
-    if (!opened) toast('Башня строится по кадрам группы — в группе пока нет кадров', 'info', 2500);
+    if (!opened) toast(t('Башня строится по кадрам группы — в группе пока нет кадров'), 'info', 2500);
     return opened;
   }
 
@@ -709,7 +710,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     if (!show) { relations.hide(); return; }
     const sel = model.selectedIndices();
     const node = sel.length === 1 ? model.ids[sel[0]] : model.focusGroup?.id;
-    if (!node) { relations.el.hidden = false; relations.status('Выберите кадр или войдите в группу — здесь будут его связи.'); return; }
+    if (!node) { relations.el.hidden = false; relations.status(t('Выберите кадр или войдите в группу — здесь будут его связи.')); return; }
     if (relations.open && relations.centre === node && relations.data) return; // уже он
     await relations.show(node).catch(reportError);
   }
@@ -724,7 +725,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     }
     const g = model.groups.find((x) => x.id === id);
     if (g) flyToGroup(g);
-    else relations?.status('Этого кадра нет в выбранной области Атласа.');
+    else relations?.status(t('Этого кадра нет в выбранной области Атласа.'));
   }
 
   function openRelation(id) {
@@ -732,7 +733,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     if (i != null) { openPhoto(i); return; }
     const g = model.groups.find((x) => x.id === id);
     if (g) { closeTower(); flyToGroup(g, true); return; }
-    relations?.status('Этого кадра нет в выбранной области Атласа.');
+    relations?.status(t('Этого кадра нет в выбранной области Атласа.'));
   }
 
   async function decide(change) {
@@ -742,7 +743,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       await model.decide(sel, change);
       refreshData();
       renderSelection();
-      toast(`Решение для ${sel.length} кадров сохранено`, 'ok', 2500);
+      toast(t('Решение сохранено: {photos}', { photos: plural(sel.length, 'кадр', 'кадра', 'кадров') }), 'ok', 2500);
     } catch (e) { reportError(e); }
   }
 
@@ -767,7 +768,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       const e = model.of.event[sel[0]];
       event = e >= 0 ? model.groups[e] : null;
     }
-    if (!event) { toast('Экскурсия — по событию: войдите в событие или выберите кадр в нём', 'info'); return; }
+    if (!event) { toast(t('Экскурсия — по событию: войдите в событие или выберите кадр в нём'), 'info'); return; }
     try { await tour.start(event); } catch (e) { reportError(e); }
   }
 
@@ -785,7 +786,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       results.hidden = searchDismissed || !res.length || !search.value.trim();
       results.innerHTML = res.slice(0, 12).map((r, k) => (r.kind === 'group'
         ? `<button type="button" data-k="${k}">${escapeHtml(r.group.name)} <span class="muted">${KIND_NAMES[r.group.kind] ?? ''} · ${r.group.size}</span></button>`
-        : `<button type="button" data-k="${k}">кадров по запросу: ${r.photos.length}</button>`)).join('');
+        : `<button type="button" data-k="${k}">${t('кадров по запросу: {n}', { n: r.photos.length })}</button>`)).join('');
       results.querySelectorAll('[data-k]').forEach((b) => b.addEventListener('click', () => flyToResult(res[Number(b.dataset.k)])));
       if (fly && res.length) {
         await flyToResult(res[searchIndex % res.length]);
@@ -873,18 +874,18 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     const views = r.views ?? [];
     const save = async (list) => {
       const res = await fetch('/api/v1/atlas/views', { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-PhotoRanker': '1' }, body: JSON.stringify({ views: list }) });
-      if (!res.ok) throw new Error('виды не сохранить');
+      if (!res.ok) throw new Error(t('виды не сохранить'));
     };
     const form = openDialog(`
-      <h2>Сохранённые виды</h2>
-      <p class="note">Видны на всех устройствах; адрес вида можно и просто скопировать.</p>
-      <ul class="atlas-views">${views.map((v, k) => `<li><a href="${escapeHtml(v.hash)}" data-k="${k}">${escapeHtml(v.name)}</a> <button type="button" class="icon-btn" data-del="${k}" aria-label="Удалить">×</button></li>`).join('') || '<li class="muted">пока нет</li>'}</ul>
-      <label>Сохранить этот вид как <input name="name" maxlength="120" required></label>
-      <div class="buttons"><button class="btn" value="cancel">Закрыть</button><button class="btn primary" value="save">Сохранить</button></div>`,
+      <h2>${t('Сохранённые виды')}</h2>
+      <p class="note">${t('Видны на всех устройствах; адрес вида можно и просто скопировать.')}</p>
+      <ul class="atlas-views">${views.map((v, k) => `<li><a href="${escapeHtml(v.hash)}" data-k="${k}">${escapeHtml(v.name)}</a> <button type="button" class="icon-btn" data-del="${k}" aria-label="${t('Удалить')}">×</button></li>`).join('') || `<li class="muted">${t('пока нет')}</li>`}</ul>
+      <label>${t('Сохранить этот вид как')} <input name="name" maxlength="120" required></label>
+      <div class="buttons"><button class="btn" value="cancel">${t('Закрыть')}</button><button class="btn primary" value="save">${t('Сохранить')}</button></div>`,
     async (data) => {
       views.push({ name: String(data.get('name')), hash: `#/atlas?${atlasQuery()}` });
       await save(views);
-      toast(`Вид «${data.get('name')}» сохранён`, 'ok');
+      toast(t('Вид «{name}» сохранён', { name: data.get('name') }), 'ok');
       return true;
     });
     form.querySelectorAll('[data-k]').forEach((a) => a.addEventListener('click', () => form.closest('dialog').close()));
@@ -946,7 +947,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       clearTimeout(hoverPrefetch);
       hoverPrefetch = setTimeout(() => {
         if (hovered !== i || !hoverAllowed(i) || scope.closed) return;
-        hover.innerHTML = `<img alt="" src="${previewUrl(model.ids[i], 320)}"><div><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b>${model.findings[i][0] ? ` · <span class="warn">${escapeHtml(model.findings[i][0])}</span>` : ''}</div>`;
+        hover.innerHTML = `<img alt="" src="${previewUrl(model.ids[i], 320)}"><div><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b>${model.findings[i][0] ? ` · <span class="warn">${escapeHtml(t(findingText(model.findings[i][0])))}</span>` : ''}</div>`;
         hover.hidden = false;
       }, 240);
     });
@@ -1093,8 +1094,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   $('.atlas-tower-btn').hidden = !model.focusGroup;
   if (params.tower && model.focusGroup) openTower();
   if (params.q) { search.value = params.q; runSearch(false); }
-  if (soft && mode === '2d') status(`Плоский режим: ${soft}.`);
-  if (!model.exactAll) status('Раскладка уточняется — сервер досчитывает её и миниатюры в фоне.');
+  if (soft && mode === '2d') status(t('Плоский режим: {why}.', { why: soft.text }));
+  if (!model.exactAll) status(t('Раскладка уточняется — сервер досчитывает её и миниатюры в фоне.'));
   if (params.bench) {
     runBench(renderer, model, benchErrors)
       .catch((e) => { window.__atlasBench = { error: String(e) }; })
@@ -1154,7 +1155,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       minimap.rebuild();
       updateEdges();
       const added = model.n - before;
-      if (added > 0) status(`+${plural(added, 'кадр', 'кадра', 'кадров')} — пространство пополнилось`);
+      if (added > 0) status(`+${t('{photos} — пространство пополнилось', { photos: plural(added, 'кадр', 'кадра', 'кадров') })}`);
       setTimeout(() => { if ($('.atlas-status')?.textContent.startsWith('+')) status(''); }, 6000);
     })();
     try {
@@ -1186,7 +1187,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
         e.preventDefault();
         return model[action.type]().finally(() => refreshData()).then((changed) => {
           if (changed) refreshData();
-          else toast(action.type === 'undo' ? 'Отменять нечего' : 'Возвращать нечего', 'info', 1500);
+          else toast(action.type === 'undo' ? t('Отменять нечего') : t('Возвращать нечего'), 'info', 1500);
         });
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;

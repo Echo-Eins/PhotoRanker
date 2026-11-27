@@ -2,6 +2,7 @@
 // показывается, когда он загружен и раскодирован (отсчёт идёт с этого момента, а не с
 // запроса), следующий загружается заранее; внизу — лента следующих кадров и ход времени.
 // Пробел — пауза, ← → — назад и вперёд, Esc — стоп. «Уменьшить движение» — без перелётов.
+import { locale, t } from '../i18n.js';
 
 const SHOW_MS = 4000;
 const MAX_STOPS = 60; // экскурсия по событию в 15 000 кадров — не 5 000 остановок
@@ -66,12 +67,12 @@ export class Tour {
 
   async start(event) {
     const stops = this.stops(event);
-    if (!stops.length) throw new Error('в событии нет кадров для экскурсии');
+    if (!stops.length) throw new Error(t('в событии нет кадров для экскурсии'));
     this.running = true;
     this.paused = false;
     this.step = 0;
     this.overlay.hidden = false;
-    this.overlay.innerHTML = '<div class="tour-card"><div class="tour-frame"><div class="tour-wait">загружаю снимок…</div></div><figcaption></figcaption><div class="tour-bar"><i></i></div><div class="tour-strip"></div></div>';
+    this.overlay.innerHTML = '<div class="tour-card"><div class="tour-frame"><div class="tour-wait">' + t('загружаю снимок…') + '</div></div><figcaption></figcaption><div class="tour-bar"><i></i></div><div class="tour-strip"></div></div>';
     const frame = this.overlay.querySelector('.tour-frame');
     const caption = this.overlay.querySelector('figcaption');
     const bar = this.overlay.querySelector('.tour-bar i');
@@ -86,8 +87,8 @@ export class Tour {
       if (!this.running) break;
       for (let j = 1; j <= 2 && k + j < stops.length; j++) this.image(stops[k + j].photo); // заранее
       frame.replaceChildren(img);
-      const time = Number.isFinite(this.model.t[photo]) ? new Date(this.model.t[photo] * 1000).toLocaleString('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
-      caption.innerHTML = `<b>${escape(event.name)}</b> · ${k + 1} из ${stops.length}${time ? ` · ${escape(time)}` : ''}${group ? ` · ${escape(group.name)}` : ''} <span class="muted">пробел — пауза, ← → — листать, Esc — стоп</span>`;
+      const time = Number.isFinite(this.model.t[photo]) ? new Date(this.model.t[photo] * 1000).toLocaleString(locale, { timeZone: 'UTC', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '';
+      caption.innerHTML = `<b>${escape(event.name)}</b> · ${t('{n} из {total}', { n: k + 1, total: stops.length })}${time ? ` · ${escape(time)}` : ''}${group ? ` · ${escape(group.name)}` : ''} <span class="muted">${t('пробел — пауза, ← → — листать, Esc — стоп')}</span>`;
       strip.innerHTML = stops.slice(k + 1, k + 1 + STRIP).map((s) => `<img alt="" loading="lazy" src="/api/v1/photos/${encodeURIComponent(this.model.ids[s.photo])}/preview?max=128">`).join('');
       // отсчёт — с показа; пауза его останавливает; листание — сразу
       let shown = 0;

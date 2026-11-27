@@ -1,7 +1,8 @@
 // Страницы миниатюр Атласа (docs/ATLAS.md, раздел 2): сначала уменьшенные (клетка
 // texture.small px — в 16 раз легче), и карточки появляются сразу; полные приходят следом по
 // одной и подменяются на месте. При новых данных перечитываются только страницы, у которых
-// сменилась версия. Один и тот же порядок — для текстур 3D и картинок плоского режима.
+// сменилась версия. Один и тот же порядок — для текстур графа и картинок плоского режима.
+import { t } from '../i18n.js';
 
 export class PageStore {
   /**
@@ -97,7 +98,7 @@ export function loadImage(url) {
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`страница ${url}`));
+    img.onerror = () => reject(new Error(t('страница {url}', { url })));
     img.src = url;
   });
 }

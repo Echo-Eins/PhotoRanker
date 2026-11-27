@@ -6,25 +6,27 @@
 // решения, группы — кругами с подписью; связи — цветом по виду, толщиной по весу; легенда —
 // и фильтр видов. Наведение — подсказка и соседи узла ярко; щелчок — выбрать (граф следует за
 // выбором, «←» — назад), двойной — открыть кадр или войти в группу.
+import { t } from '../i18n.js';
+import { plural } from '../core.js';
 
 const KINDS = {
-  similar: ['похож', '#5aa9ff'],
-  duplicate: ['дубликат', '#f2545b'],
-  time: ['рядом во времени', '#d29922'],
-  member: ['состоит в', '#8b949e'],
-  group_similar: ['похожие группы', '#a371f7'],
-  cooccur: ['вместе на кадре', '#3ecf8e'],
-  contains: ['входит в', '#6e7681'],
+  similar: [t('похож'), '#5aa9ff'],
+  duplicate: [t('дубликат'), '#f2545b'],
+  time: [t('рядом во времени'), '#d29922'],
+  member: [t('состоит в'), '#8b949e'],
+  group_similar: [t('похожие группы'), '#a371f7'],
+  cooccur: [t('вместе на кадре'), '#3ecf8e'],
+  contains: [t('входит в'), '#6e7681'],
 };
 const GROUP_COLORS = {
   event: '#f5b942', series: '#8b949e', person: '#3ecf8e', place: '#d2a8ff', visual: '#5aa9ff',
   animal: '#79c0ff', manual: '#ffa657', album: '#ffa657',
 };
 const GROUP_NAMES = {
-  event: 'событие', series: 'серия', person: 'человек', place: 'место', visual: 'тема',
-  animal: 'животное', manual: 'коллекция', album: 'альбом',
+  event: t('событие'), series: t('серия'), person: t('человек'), place: t('место'), visual: t('тема'),
+  animal: t('животное'), manual: t('коллекция'), album: t('альбом'),
 };
-const DECISION = { best: ['лучший', '#3ecf8e'], keep: ['оставить', '#5aa9ff'], review: ['проверить', '#f5b942'], reject: ['брак', '#f2545b'], duplicate: ['дубликат', '#a371f7'] };
+const DECISION = { best: [t('лучший'), '#3ecf8e'], keep: [t('оставить'), '#5aa9ff'], review: [t('проверить'), '#f5b942'], reject: [t('брак'), '#f2545b'], duplicate: [t('дубликат'), '#a371f7'] };
 const SIZES = ['compact', 'large', 'full'];
 const PHOTO = 76; // сторона миниатюры кадра, единицы графа
 const CENTRE = 150; // выбранного
@@ -100,24 +102,24 @@ export class RelationsPanel {
     this.el = document.createElement('section');
     this.el.className = 'atlas-rel';
     this.el.hidden = true;
-    this.el.setAttribute('aria-label', 'Связи выбранного');
+    this.el.setAttribute('aria-label', t('Связи выбранного'));
     this.el.innerHTML = `
-      <header class="rel-head" title="Тащить — переместить панель">
-        <button type="button" class="btn" data-rel="back" title="Назад к прежнему центру" disabled>←</button>
-        <b class="rel-title">Связи</b>
-        <span class="rel-hops" role="group" aria-label="Шагов от центра"><button type="button" class="btn" data-hops="1">1 шаг</button><button type="button" class="btn" data-hops="2">2 шага</button></span>
-        <button type="button" class="btn" data-rel="fit" title="Показать всё">⌖</button>
-        <button type="button" class="btn" data-rel="size" title="Крупнее">⤢</button>
-        <button type="button" class="btn" data-rel="min" title="Свернуть в полоску">▁</button>
-        <button type="button" class="btn" data-rel="close" title="Закрыть (G)">✕</button>
+      <header class="rel-head" title="${t('Тащить — переместить панель')}">
+        <button type="button" class="btn" data-rel="back" title="${t('Назад к прежнему центру')}" disabled>←</button>
+        <b class="rel-title">${t('Связи')}</b>
+        <span class="rel-hops" role="group" aria-label="${t('Шагов от центра')}"><button type="button" class="btn" data-hops="1">${plural(1, 'шаг', 'шага', 'шагов')}</button><button type="button" class="btn" data-hops="2">${plural(2, 'шаг', 'шага', 'шагов')}</button></span>
+        <button type="button" class="btn" data-rel="fit" title="${t('Показать всё')}">⌖</button>
+        <button type="button" class="btn" data-rel="size" title="${t('Крупнее')}">⤢</button>
+        <button type="button" class="btn" data-rel="min" title="${t('Свернуть в полоску')}">▁</button>
+        <button type="button" class="btn" data-rel="close" title="${t('Закрыть (G)')}">✕</button>
       </header>
       <div class="rel-body">
-        <svg class="rel-svg" role="img" aria-label="Граф связей"><defs><clipPath id="rel-clip" clipPathUnits="objectBoundingBox"><rect width="1" height="1" rx="0.08"/></clipPath></defs><g class="rel-world"></g></svg>
+        <svg class="rel-svg" role="img" aria-label="${t('Граф связей')}"><defs><clipPath id="rel-clip" clipPathUnits="objectBoundingBox"><rect width="1" height="1" rx="0.08"/></clipPath></defs><g class="rel-world"></g></svg>
         <div class="rel-tip" hidden></div>
         <p class="rel-status muted"></p>
       </div>
-      <footer class="rel-legend" aria-label="Виды связей: щелчок — скрыть или показать"></footer>
-      <span class="rel-resize" title="Тащить — размер"></span>`;
+      <footer class="rel-legend" aria-label="${t('Виды связей: щелчок — скрыть или показать')}"></footer>
+      <span class="rel-resize" title="${t('Тащить — размер')}"></span>`;
     stage.append(this.el);
     // события панели — её: щелчок, колесо и наведение не уходят сцене (не выбирают кадр под ней)
     for (const type of ['pointerdown', 'pointerup', 'pointermove', 'click', 'dblclick', 'wheel', 'contextmenu']) {
@@ -149,14 +151,14 @@ export class RelationsPanel {
     this.el.querySelector('[data-rel=back]').disabled = !this.history.length;
     this.el.querySelectorAll('[data-hops]').forEach((b) => b.classList.toggle('on', Number(b.dataset.hops) === this.hops));
     const token = (this.token = (this.token ?? 0) + 1);
-    this.status('Связи…');
+    this.status(t('Связи…'));
     let data;
     try {
       const r = await fetch(`/api/v1/graph/neighbors?node=${encodeURIComponent(node)}&hops=${this.hops}&limit=${this.hops === 2 ? 120 : 60}`);
       data = await r.json();
-      if (!r.ok) throw new Error(data.error ?? data.detail ?? `ошибка ${r.status}`);
+      if (!r.ok) throw new Error(data.error ?? data.detail ?? t('ошибка {status}', { status: r.status }));
     } catch (e) {
-      if (token === this.token) this.status(`Связей не получить: ${e.message}`);
+      if (token === this.token) this.status(t('Связей не получить: {why}', { why: e.message }));
       return;
     }
     if (token !== this.token) return; // пока ждали — выбрали другой
@@ -210,7 +212,7 @@ export class RelationsPanel {
     this.renderLegend();
     this.applyFilter();
     const c = this.at.get(center);
-    this.el.querySelector('.rel-title').textContent = `Связи: ${c ? (c.group ? c.name : 'кадр') : ''} · ${this.nodes.length - 1}`;
+    this.el.querySelector('.rel-title').textContent = `${t('Связи')}: ${c ? (c.group ? c.name : t('кадр')) : ''} · ${this.nodes.length - 1}`;
   }
 
   drawEdges() {
@@ -231,7 +233,7 @@ export class RelationsPanel {
     const counts = new Map();
     for (const e of this.edges) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1);
     this.el.querySelector('.rel-legend').innerHTML = [...counts].map(([kind, c]) => `<button type="button" class="rel-kind${this.hidden.has(kind) ? ' off' : ''}" data-kind="${esc(kind)}" aria-pressed="${!this.hidden.has(kind)}"><i style="background:${KINDS[kind]?.[1] ?? '#6e7681'}"></i>${esc(KINDS[kind]?.[0] ?? kind)} <span class="muted">${c}</span></button>`).join('')
-      || '<span class="muted">связей нет</span>';
+      || `<span class="muted">${t('связей нет')}</span>`;
   }
 
   /** Скрытые виды связей: их рёбра не видны, узлы, к которым от центра не дойти, — бледные. */
@@ -287,7 +289,7 @@ export class RelationsPanel {
     for (const p of ['left', 'top', 'width', 'height']) this.el.style[p] = own ? `${this.box[p]}px` : '';
     this.el.classList.toggle('placed', Boolean(own));
     this.el.querySelector('[data-rel=size]').textContent = this.size === 'full' ? '⤡' : '⤢';
-    this.el.querySelector('[data-rel=size]').title = this.size === 'full' ? 'Меньше' : 'Крупнее';
+    this.el.querySelector('[data-rel=size]').title = this.size === 'full' ? t('Меньше') : t('Крупнее');
     if (this.nodes) requestAnimationFrame(() => this.fit());
   }
 
@@ -409,8 +411,8 @@ export class RelationsPanel {
     const kinds = this.edges.filter((x) => (x.a === n.id || x.b === n.id) && (x.a === this.centre || x.b === this.centre)).map((x) => KINDS[x.kind]?.[0] ?? x.kind);
     const d = n.group ? null : this.decisionOf(n.id);
     this.tip.innerHTML = n.group
-      ? `<b>${esc(n.name)}</b><br><span class="muted">${esc(GROUP_NAMES[n.kind] ?? n.kind)} · ${n.size} кадров</span>${kinds.length ? `<br>${esc(kinds.join(', '))}` : ''}<br><span class="muted">щелчок — центр, двойной — перелёт</span>`
-      : `<img alt="" src="/api/v1/photos/${encodeURIComponent(n.id)}/preview?max=320"><br>${d ? `<b style="color:${DECISION[d]?.[1]}">${esc(DECISION[d]?.[0] ?? d)}</b>` : '<span class="muted">вне области Атласа</span>'}${kinds.length ? ` · ${esc(kinds.join(', '))}` : ''}<br><span class="muted">щелчок — выбрать, двойной или Shift — открыть</span>`;
+      ? `<b>${esc(n.name)}</b><br><span class="muted">${esc(GROUP_NAMES[n.kind] ?? n.kind)} · ${plural(n.size, 'кадр', 'кадра', 'кадров')}</span>${kinds.length ? `<br>${esc(kinds.join(', '))}` : ''}<br><span class="muted">${t('щелчок — центр, двойной — перелёт')}</span>`
+      : `<img alt="" src="/api/v1/photos/${encodeURIComponent(n.id)}/preview?max=320"><br>${d ? `<b style="color:${DECISION[d]?.[1]}">${esc(DECISION[d]?.[0] ?? d)}</b>` : `<span class="muted">${t('вне области Атласа')}</span>`}${kinds.length ? ` · ${esc(kinds.join(', '))}` : ''}<br><span class="muted">${t('щелчок — выбрать, двойной или Shift — открыть')}</span>`;
     const r = this.el.querySelector('.rel-body').getBoundingClientRect();
     const left = Math.min(r.width - 230, e.clientX - r.left + 14);
     this.tip.style.transform = `translate(${Math.max(4, left)}px, ${Math.max(4, Math.min(r.height - 120, e.clientY - r.top + 14))}px)`;

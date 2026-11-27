@@ -2,11 +2,12 @@
 // съёмок, альбомы и коллекции. Выбор — кнопкой «Съёмки» на панели Атласа (O): список с
 // галочками выпадает под ней, Атлас перестраивается сам вскоре после последней галочки.
 import { plural as pluralRaw } from '../core.js';
+import { locale, num, t } from '../i18n.js';
 import { escapeHtml } from '../shell.js';
 
 let cached = null;
 // «20 000 кадров», а не «20000 кадров»
-const plural = (n, ...forms) => pluralRaw(n, ...forms).replace(/^\d+/, n.toLocaleString('ru-RU'));
+const plural = (n, ...forms) => pluralRaw(n, ...forms).replace(/^\d+/, num(n));
 
 /** Съёмки и альбомы для выбора (GET /api/v1/atlas/scopes), один раз за страницу. */
 export async function scopeOptions(force = false) {
@@ -53,7 +54,7 @@ export function existingScope(scope, options) {
 /** Подпись области: «Вся библиотека», имя съёмки, «3 съёмки и 1 альбом». */
 export function scopeTitle(scope, options) {
   const p = parseScope(scope);
-  if (!p) return 'Вся библиотека';
+  if (!p) return t('Вся библиотека');
   const names = [
     ...options.shoots.filter((s) => p.shoots.has(s.id)).map((s) => s.name),
     ...options.collections.filter((c) => p.groups.has(c.id)).map((c) => c.name),
@@ -62,20 +63,20 @@ export function scopeTitle(scope, options) {
   const parts = [];
   if (p.shoots.size) parts.push(plural(p.shoots.size, 'съёмка', 'съёмки', 'съёмок'));
   if (p.groups.size) parts.push(plural(p.groups.size, 'альбом', 'альбома', 'альбомов'));
-  return parts.join(' и ') || 'Вся библиотека';
+  return (parts.length === 2 ? t('{a} и {b}', { a: parts[0], b: parts[1] }) : parts[0]) || t('Вся библиотека');
 }
 
 /** Подпись кнопки: одна съёмка или альбом — его имя; иначе «Съёмки: 3 из 12», «Все съёмки · 12». */
 export function scopeButtonText(scope, options) {
   const p = parseScope(scope);
   const total = options.shoots.length;
-  if (!p) return total === 1 ? options.shoots[0].name : total ? `Все съёмки · ${total.toLocaleString('ru-RU')}` : 'Вся библиотека';
+  if (!p) return total === 1 ? options.shoots[0].name : total ? t('Все съёмки · {n}', { n: num(total) }) : t('Вся библиотека');
   if (p.shoots.size + p.groups.size === 1) return scopeTitle(scope, options);
   const albums = p.groups.size ? ` + ${plural(p.groups.size, 'альбом', 'альбома', 'альбомов')}` : '';
-  return p.shoots.size ? `Съёмки: ${p.shoots.size} из ${total}${albums}` : plural(p.groups.size, 'альбом', 'альбома', 'альбомов');
+  return p.shoots.size ? `${t('Съёмки: {n} из {total}', { n: p.shoots.size, total })}${albums}` : plural(p.groups.size, 'альбом', 'альбома', 'альбомов');
 }
 
-const day = (sec) => (Number.isFinite(sec) ? new Date(sec * 1000).toLocaleDateString('ru-RU', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }) : null);
+const day = (sec) => (Number.isFinite(sec) ? new Date(sec * 1000).toLocaleDateString(locale, { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' }) : null);
 
 const APPLY_AFTER = 450; // мс после последней галочки: щелчки подряд — одна перестройка
 
@@ -87,10 +88,10 @@ let pop = null;
  * (Атлас перестраивается и создаёт новую кнопку — открытый список переходит к ней).
  */
 export function scopeButton(scope, apply) {
-  const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn atlas-scope-btn', title: 'Какие съёмки и альбомы показать в Атласе (O)' });
+  const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn atlas-scope-btn', title: t('Какие съёмки и альбомы показать в Атласе (O)') });
   btn.setAttribute('aria-haspopup', 'dialog');
   btn.setAttribute('aria-expanded', 'false');
-  btn.innerHTML = '<span class="atlas-scope-icon" aria-hidden="true">▤</span><span class="atlas-scope-name">Съёмки</span><span class="atlas-scope-caret" aria-hidden="true">▾</span>';
+  btn.innerHTML = `<span class="atlas-scope-icon" aria-hidden="true">▤</span><span class="atlas-scope-name">${t('Съёмки')}</span><span class="atlas-scope-caret" aria-hidden="true">▾</span>`;
   btn.addEventListener('click', () => (pop?.open ? pop.close() : openScope(btn, scope, apply)));
   scopeOptions().then((o) => { btn.querySelector('.atlas-scope-name').textContent = scopeButtonText(scope, o); }).catch(() => {});
   if (pop?.open) pop.adopt(btn, scope, apply);
@@ -118,11 +119,11 @@ class ScopePop {
     this.el = document.createElement('div');
     this.el.className = 'scope-pop';
     this.el.setAttribute('role', 'dialog');
-    this.el.setAttribute('aria-label', 'Что показать в Атласе');
+    this.el.setAttribute('aria-label', t('Что показать в Атласе'));
     const row = (kind, it) => {
       const range = kind === 'shoot' ? [day(it.first), day(it.last)].filter(Boolean) : [];
       const when = range.length === 2 && range[0] !== range[1] ? `${range[0]} — ${range[1]}` : range[0] ?? '';
-      const count = it.photos != null ? plural(it.photos, 'кадр', 'кадра', 'кадров') : (it.kind === 'album' ? 'умный альбом' : '');
+      const count = it.photos != null ? plural(it.photos, 'кадр', 'кадра', 'кадров') : (it.kind === 'album' ? t('умный альбом') : '');
       return `<li data-name="${escapeHtml(it.name.toLocaleLowerCase('ru'))}"><label class="scope-row">
         <input type="checkbox" data-kind="${kind}" value="${escapeHtml(it.id)}">
         ${kind === 'shoot' && it.cover ? `<img alt="" loading="lazy" src="/api/v1/photos/${encodeURIComponent(it.cover)}/preview?max=128">` : '<span class="scope-icon">▤</span>'}
@@ -131,13 +132,13 @@ class ScopePop {
     };
     this.el.innerHTML = `
       <div class="scope-tools">
-        <input type="search" class="scope-filter" placeholder="Найти съёмку или альбом" autocomplete="off" aria-label="Найти съёмку или альбом">
-        <button type="button" class="btn" data-all>Все</button><button type="button" class="btn" data-none>Ничего</button>
+        <input type="search" class="scope-filter" placeholder="${t('Найти съёмку или альбом')}" autocomplete="off" aria-label="${t('Найти съёмку или альбом')}">
+        <button type="button" class="btn" data-all>${t('Все')}</button><button type="button" class="btn" data-none>${t('Ничего')}</button>
       </div>
       <div class="scope-lists">
-        <h3>Съёмки <span class="muted">${opts.shoots.length}</span></h3>
-        <ul>${opts.shoots.map((s) => row('shoot', s)).join('') || '<li class="muted">съёмок нет</li>'}</ul>
-        ${opts.collections.length ? `<h3>Альбомы и коллекции <span class="muted">${opts.collections.length}</span></h3>
+        <h3>${t('Съёмки')} <span class="muted">${opts.shoots.length}</span></h3>
+        <ul>${opts.shoots.map((s) => row('shoot', s)).join('') || `<li class="muted">${t('съёмок нет')}</li>`}</ul>
+        ${opts.collections.length ? `<h3>${t('Альбомы и коллекции')} <span class="muted">${opts.collections.length}</span></h3>
         <ul>${opts.collections.map((c) => row('group', c)).join('')}</ul>` : ''}
       </div>
       <p class="scope-summary muted" aria-live="polite"></p>`;
@@ -203,12 +204,22 @@ class ScopePop {
     const total = this.opts.shoots.length;
     const frames = [...shoots].reduce((a, id) => a + (this.opts.shoots.find((x) => x.id === id)?.photos ?? 0), 0);
     const text = !shoots.size && !groups.size
-      ? 'Ничего не выбрано — отметьте хотя бы одну съёмку или альбом'
+      ? t('Ничего не выбрано — отметьте хотя бы одну съёмку или альбом')
       : shoots.size === total && !groups.size
-        ? `Вся библиотека · ${plural(frames, 'кадр', 'кадра', 'кадров')}`
-        : `Выбрано: ${[shoots.size ? plural(shoots.size, 'съёмка', 'съёмки', 'съёмок') : '', groups.size ? plural(groups.size, 'альбом', 'альбома', 'альбомов') : ''].filter(Boolean).join(' и ')}${shoots.size ? ` · ${plural(frames, 'кадр', 'кадра', 'кадров')}${groups.size ? ' и кадры альбомов' : ''}` : ''}`;
+        ? `${t('Вся библиотека')} · ${plural(frames, 'кадр', 'кадра', 'кадров')}`
+        : this.chosenText(shoots, groups, frames);
     this.el.querySelector('.scope-summary').textContent = text;
     this.el.classList.toggle('empty-choice', !shoots.size && !groups.size);
+  }
+
+  /** «Выбрано: 2 съёмки и 1 альбом · 840 кадров и кадры альбомов». */
+  chosenText(shoots, groups, frames) {
+    const s = shoots.size ? plural(shoots.size, 'съёмка', 'съёмки', 'съёмок') : '';
+    const g = groups.size ? plural(groups.size, 'альбом', 'альбома', 'альбомов') : '';
+    const what = s && g ? t('{a} и {b}', { a: s, b: g }) : s || g;
+    const photos = plural(frames, 'кадр', 'кадра', 'кадров');
+    const count = !shoots.size ? '' : groups.size ? t('{photos} и кадры альбомов', { photos }) : photos;
+    return t('Выбрано: {what}', { what }) + (count ? ` · ${count}` : '');
   }
 
   changed() {

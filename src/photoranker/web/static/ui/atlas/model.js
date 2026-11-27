@@ -1,19 +1,21 @@
 // Модель Атласа (docs/ATLAS.md, раздел 1): всё, кроме рисования, — столбцы кадров, раскладки,
-// фильтры, поиск, выделение, уровни, цвет и размер. Сцена 3D и плоский режим — два
-// рисовальщика одной модели: что умеет одна, умеет и другая.
+// фильтры, поиск, выделение, уровни, цвет и размер. Граф и плоский режим — два
+// рисовальщика одной модели: что умеет один, умеет и другой.
 
 import { DecisionJournal } from '../decisions.js';
+import { t } from '../i18n.js';
 import { api } from '../api.js';
+import { findingText } from '../core.js';
 
 export const LAYOUTS = [
-  ['similarity', 'Сходство'],
-  ['time', 'Время'],
-  ['people', 'Люди'],
-  ['places', 'Места'],
-  ['quality', 'Качество'],
-  ['custom', 'Свои оси'],
+  ['similarity', t('Сходство')],
+  ['time', t('Время')],
+  ['people', t('Люди')],
+  ['places', t('Места')],
+  ['quality', t('Качество')],
+  ['custom', t('Свои оси')],
 ];
-export const DECISION_NAMES = { best: 'лучший', keep: 'оставить', review: 'проверить', reject: 'брак', duplicate: 'дубликат' };
+export const DECISION_NAMES = { best: t('лучший'), keep: t('оставить'), review: t('проверить'), reject: t('брак'), duplicate: t('дубликат') };
 // цвет рамки решения: зелёный — лучший и оставить, жёлтый — проверить, красный — брак, серый — дубликат
 export const DECISION_COLORS = { best: [0.25, 0.73, 0.31], keep: [0.25, 0.6, 0.35], review: [0.82, 0.6, 0.13], reject: [0.97, 0.32, 0.29], duplicate: [0.5, 0.52, 0.56] };
 // палитра групп, различимая при дальтонизме (Okabe–Ito) и её продолжение
@@ -22,12 +24,12 @@ export const PALETTE = [
   [0.84, 0.37, 0.0], [0.8, 0.47, 0.65], [0.6, 0.6, 0.6], [0.55, 0.34, 0.65], [0.36, 0.78, 0.66],
 ];
 export const KIND_NAMES = {
-  event: 'События', series: 'Серии', place: 'Места', visual: 'Темы', person: 'Люди',
-  animal: 'Животные', manual: 'Коллекции', album: 'Альбомы',
+  event: t('События'), series: t('Серии'), place: t('Места'), visual: t('Темы'), person: t('Люди'),
+  animal: t('Животные'), manual: t('Коллекции'), album: t('Альбомы'),
 };
 export const FEATURES = {
-  t: 'время', score: 'балл', sharpness: 'резкость цели', exposure: 'экспозиция',
-  rating: 'рейтинг', decision: 'решение',
+  t: t('время'), score: t('балл'), sharpness: t('резкость цели'), exposure: t('экспозиция'),
+  rating: t('рейтинг'), decision: t('решение'),
 };
 
 const DPR_FLOOR = 0.5;
@@ -148,7 +150,7 @@ export class AtlasModel extends Emitter {
     const headers = this.etag ? { 'If-None-Match': this.etag } : {};
     const r = await fetch(`/api/v1/atlas?${q}`, { headers });
     if (r.status === 304) return false;
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `Атлас: ошибка ${r.status}`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? t('Атлас: ошибка {status}', { status: r.status }));
     const d = await r.json();
     const same = Boolean(this.raw) && d.base === this.base;
     if (d.delta && same) {
@@ -242,7 +244,7 @@ export class AtlasModel extends Emitter {
     if (name === 'custom') return this.customPositions();
     if (this.layouts.has(name)) return this.layouts.get(name);
     const r = await fetch(`/api/v1/atlas/layout/${name}?scope=${encodeURIComponent(this.scope)}`);
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? `раскладки «${name}» нет`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error ?? t('раскладки «{name}» нет', { name }));
     const pos = new Float32Array(await r.arrayBuffer());
     this.layouts.set(name, pos);
     this.exact.set(name, r.headers.get('X-Atlas-Exact') === '1');
@@ -342,7 +344,7 @@ export class AtlasModel extends Emitter {
   }
 
   crumbs() {
-    return [{ text: 'Библиотека', level: 0 }, ...this.focus.map((g, k) => ({ text: this.groups[g].name, level: k + 1 }))];
+    return [{ text: t('Библиотека'), level: 0 }, ...this.focus.map((g, k) => ({ text: this.groups[g].name, level: k + 1 }))];
   }
 
   // ---- выделение ----
@@ -428,7 +430,7 @@ export class AtlasModel extends Emitter {
       // все совпадения (а не первые 500): подсветка — по всем кадрам области
       const r = await fetch(`/api/v1/query?limit=0&q=${encodeURIComponent(query)}`).then((x) => x.json());
       if (token !== this.searchToken) return this.results; // набрали дальше — этот ответ устарел
-      if (!r.ok) throw new Error(`запрос: ${r.error} (знак ${r.position + 1})`);
+      if (!r.ok) throw new Error(t('запрос: {error} (знак {pos})', { error: r.error, pos: r.position + 1 }));
       photos = r.photos.map((id) => this.index.get(id)).filter((i) => i != null);
       for (const i of photos) mask[i] = 1;
     }
@@ -550,33 +552,33 @@ export class AtlasModel extends Emitter {
       if (groups.length > 10) {
         const top = new Set(groups.slice(0, 10).map(([g]) => g));
         const rest = limit((i) => { const g = this.groupOf(kind, i); return g >= 0 && !top.has(g); });
-        out.push({ label: `ещё ${groups.length - 10}`, color: null, count: count(rest), test: rest });
+        out.push({ label: t('ещё {n}', { n: groups.length - 10 }), color: null, count: count(rest), test: rest });
       }
       const none = limit((i) => this.groupOf(kind, i) < 0);
       const c = count(none);
-      if (c) out.push({ label: 'нет', color: grey, count: c, test: none });
+      if (c) out.push({ label: t('нет'), color: grey, count: c, test: none });
     } else if (by === 'score' || by === 'rating') {
       const q = by === 'score' ? quantileAxis(this.score, 2, 98, scope) : null;
       const value = (i) => (by === 'score' ? (Number.isFinite(this.score[i]) ? (q[i] + 50) / 100 : NaN) : (this.rating[i] > 0 ? this.rating[i] / 5 : NaN));
-      const bins = [[0, 0.34, 'низкий'], [0.34, 0.67, 'средний'], [0.67, 1.01, 'высокий']];
+      const bins = [[0, 0.34, t('низкий')], [0.34, 0.67, t('средний')], [0.67, 1.01, t('высокий')]];
       for (const [lo, hi, label] of bins) {
         const test = limit((i) => { const v = value(i); return v >= lo && v < hi; });
         const i0 = first(test);
-        out.push({ label: scope && by === 'score' ? `${label} в группе` : label, color: i0 != null ? Array.from(col.subarray(i0 * 3, i0 * 3 + 3)) : grey, count: count(test), test });
+        out.push({ label: scope && by === 'score' ? t('{label} в группе', { label }) : label, color: i0 != null ? Array.from(col.subarray(i0 * 3, i0 * 3 + 3)) : grey, count: count(test), test });
       }
       const none = limit((i) => Number.isNaN(value(i)));
       const c = count(none);
-      if (c) out.push({ label: by === 'score' ? 'без балла' : 'без звёзд', color: grey, count: c, test: none });
+      if (c) out.push({ label: by === 'score' ? t('без балла') : t('без звёзд'), color: grey, count: c, test: none });
     } else if (by === 'finding') {
       const codes = new Map();
       each((i) => { if (this.findings[i].length) codes.set(this.findings[i][0], (codes.get(this.findings[i][0]) ?? 0) + 1); });
       for (const [code, c] of [...codes].sort((a, b) => b[1] - a[1]).slice(0, 10)) {
         const test = limit((i) => this.findings[i][0] === code);
         const i0 = first(test);
-        out.push({ label: code, color: Array.from(col.subarray(i0 * 3, i0 * 3 + 3)), count: c, test });
+        out.push({ label: t(findingText(code)), color: Array.from(col.subarray(i0 * 3, i0 * 3 + 3)), count: c, test });
       }
       const none = limit((i) => !this.findings[i].length);
-      out.push({ label: 'без находок', color: grey, count: count(none), test: none });
+      out.push({ label: t('без находок'), color: grey, count: count(none), test: none });
     }
     return out;
   }

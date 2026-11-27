@@ -29,7 +29,7 @@
 .guide-art .g-meter-on { fill: var(--pick); }
 .guide-art .g-ok { fill: none; stroke: var(--pick); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
 .guide-art .g-ok.big { stroke-width: 5; }
-.guide-art .g-reject { stroke: var(--reject); stroke-width: 4; stroke-linecap: round; }
+.guide-art .g-reject-ring { fill: none; stroke: var(--reject); stroke-width: 3; stroke-dasharray: 5 3; }
 .guide-art .g-chip-best { fill: var(--pick); }
 .guide-art .g-chip-warn { fill: var(--reject); }
 .guide-art .g-chip-text { fill: #111; font-size: 10.5px; font-weight: 650; font-family: var(--font); }

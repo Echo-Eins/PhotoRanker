@@ -6,7 +6,8 @@ import { installWorkbench, rememberView, setScreen } from './workbench.js';
 import { t, translateStatic } from './i18n.js';
 import { renderLibrary } from './library.js';
 import { renderServer } from './server.js';
-import { atlasReturn, escapeHtml, events, jobs, reportError, showHelp } from './shell.js';
+import { renderGuide } from './guide.js';
+import { atlasReturn, escapeHtml, events, jobs, reportError, setCrumbs, showHelp } from './shell.js';
 import { ShootView, loadShoot } from './shoot.js';
 import { CompareView, LoupeView, Stage } from './viewer.js';
 
@@ -16,6 +17,7 @@ const $ = (sel) => document.querySelector(sel);
 // #/                          библиотека
 // #/s/<съёмка>                сетка
 // #/server                    сервер: состояние, устройства, сопряжение
+// #/guide                     справка «Как это работает» (guide.js)
 // #/atlas?…                   Атлас: пространство групп и кадров (docs/ATLAS.md)
 // #/import                    импорт карты или папки (только в окне приложения)
 // #/layout/<съёмка>           раскладка на диск (только в окне приложения)
@@ -24,6 +26,7 @@ const $ = (sel) => document.querySelector(sel);
 export function parseRoute(hash) {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'server') return { name: 'server' };
+  if (parts[0] === 'guide') return { name: 'guide' };
   if (parts[0]?.startsWith('atlas')) return { name: 'atlas' };
   if (parts[0]?.startsWith('import')) return { name: 'import', params: new URLSearchParams(hash.split('?')[1] ?? '') };
   if (parts[0] === 'layout' && parts[1]) return { name: 'layout', shoot: decodeURIComponent(parts[1]) };
@@ -60,6 +63,9 @@ async function route() {
       rendered = await renderLibrary(view, scope);
     } else if (r.name === 'server') {
       rendered = await renderServer(view, scope);
+    } else if (r.name === 'guide') {
+      setCrumbs([{ text: t('Как это работает') }]);
+      renderGuide(view, { onKeys: showHelp });
     } else if (r.name === 'atlas') {
       rendered = await renderAtlas(view, location.hash, scope);
     } else if (r.name === 'import' || r.name === 'layout') {

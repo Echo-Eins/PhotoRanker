@@ -6,6 +6,7 @@ import { assessmentNote, formatDate, plural } from './core.js';
 import { attachFolderPicker, cleanPath, examplePath, isFullPath } from './folders.js';
 import { locale, num, pluralWord, t } from './i18n.js';
 import { escapeHtml, jobs, openDialog, prefs, reportError, routes, setCrumbs, toast } from './shell.js';
+import { maybeWelcome } from './guide.js';
 
 export async function renderLibrary(view, scope = new ViewLifetime()) {
   setCrumbs([{ text: t('Библиотека') }]);
@@ -128,9 +129,10 @@ function renderShoots(list, shoots, env) {
         ${icon('image')}
         <h2>${t('Съёмок пока нет')}</h2>
         ${env.capabilities.path_import ? `<p>${t('Импортируйте папку с фотографиями: оригиналы только читаются, ничего не переносится и не меняется. Затем запустите анализ — и отбирайте.')}</p>
-        <p><button type="button" class="btn primary" id="empty-import">${t('Импортировать папку')}</button></p>`
-        : `<p>${t('Загрузите фотографии через приложение PhotoRanker на ПК. Съёмки появятся в этой библиотеке.')}</p>`}
+        <p><button type="button" class="btn primary" id="empty-import">${t('Импортировать папку')}</button> <a class="btn" href="#/guide">${t('Как это работает')}</a></p>`
+        : `<p>${t('Загрузите фотографии через приложение PhotoRanker на ПК. Съёмки появятся в этой библиотеке.')}</p><p><a class="btn" href="#/guide">${t('Как это работает')}</a></p>`}
       </div>`;
+    maybeWelcome(true); // первый запуск: знакомство окном
     const emptyImport = list.querySelector('#empty-import');
     if (emptyImport) emptyImport.onclick = () => importDialog();
     return;

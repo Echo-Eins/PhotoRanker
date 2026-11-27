@@ -62,7 +62,7 @@ const ART = {
     ${portrait(28, 22, 150, 156, 'b')}
     <rect x="66" y="50" width="74" height="74" rx="6" class="g-box"/>
     <text x="66" y="44" class="g-tag">${t('лицо')}</text>
-    <line x1="28" x2="178" y1="40" y2="40" class="g-scan"/>
+    <line x1="28" x2="178" y1="24" y2="24" class="g-scan"/>
     <g transform="translate(196 34)">
       <text y="10" class="g-label">${t('резкость')}</text><rect y="18" width="100" height="8" rx="4" class="g-meter"/><rect y="18" width="82" height="8" rx="4" class="g-meter-on"/>
       <text y="52" class="g-label">${t('глаза')}</text><path d="m2 66 6 6 12-12" class="g-ok"/><text x="28" y="72" class="g-value">${t('открыты')}</text>
@@ -73,8 +73,8 @@ const ART = {
     ${[0, 1, 2, 3].map((k) => portrait(14 + k * 76, 52, 66, 80, 'b', k !== 0)).join('')}
     <rect x="166" y="52" width="66" height="80" rx="6" class="g-best-ring"/>
     <rect x="171" y="138" width="56" height="18" rx="9" class="g-chip-best"/><text x="199" y="151" class="g-chip-text" text-anchor="middle">${t('лучший')}</text>
-    <path d="m38 70 18 18m0-18-18 18" class="g-reject"/>
-    <rect x="12" y="138" width="70" height="18" rx="9" class="g-chip-warn"/><text x="47" y="151" class="g-chip-text" text-anchor="middle">${t('глаза закрыты')}</text>
+    <rect x="14" y="52" width="66" height="80" rx="6" class="g-reject-ring"/>
+    <rect x="2" y="138" width="90" height="18" rx="9" class="g-chip-warn"/><text x="47" y="151" class="g-chip-text" text-anchor="middle">${t('глаза закрыты')}</text>
     <path d="M14 36h294" class="g-bracket"/><text x="160" y="28" class="g-label" text-anchor="middle">${t('серия: один момент')}</text>`,
   t('Серия похожих кадров, лучший отмечен')),
   atlas: () => svg(`
@@ -218,6 +218,7 @@ export function showWelcome() {
     prefs.set(SEEN, true);
     box.remove();
     document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('hashchange', close);
     restore?.focus?.();
   };
   const go = (to) => { k = Math.max(0, Math.min(all.length - 1, to)); draw(); };
@@ -235,6 +236,7 @@ export function showWelcome() {
   bindLang(box);
   const restore = document.activeElement;
   document.addEventListener('keydown', onKey, true);
+  window.addEventListener('hashchange', close); // ушли на другой экран — окно не висит над ним
   document.body.append(box);
   draw();
   box.querySelector('[data-next]').focus();
@@ -242,7 +244,8 @@ export function showWelcome() {
 
 /** Первый запуск: библиотека пуста и знакомство не смотрели — показать окно. */
 export function maybeWelcome(libraryEmpty) {
-  if (libraryEmpty && !welcomeSeen()) showWelcome();
+  // библиотека перерисовывается и с открытым окном — второе не открывать
+  if (libraryEmpty && !welcomeSeen() && !document.querySelector('.welcome')) showWelcome();
 }
 
 // ---- справка: страница #/guide ----

@@ -423,6 +423,7 @@ export function showHelp() {
   const click = t('щелчок');
   const form = openDialog(`
     <h2>${t('Клавиши')}</h2>
+    <p class="help-guide"><a href="#/guide">${t('Как это работает — шаги с картинками')} →</a></p>
     <label class="check dev-toggle"><input type="checkbox" name="dev" ${devMode.on() ? 'checked' : ''}>
       <span><b>${t('Режим разработчика')}</b> — ${t('журнал решений: кто из моделей что увидел, что решил судья, где он засомневался и кого спросил; вживую во время анализа ({j} — панель, {shiftJ} — режим)', { j: k('J'), shiftJ: `${k('Shift')}+${k('J')}` })}</span></label>
     <div class="help-grid">

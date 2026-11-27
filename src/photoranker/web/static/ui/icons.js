@@ -34,6 +34,7 @@ const paths = {
   scale: '<path d="M12 4v16M6 20h12M4 9l4-4 4 4M12 9l4-4 4 4M4 9a4 3 0 0 0 8 0M12 9a4 3 0 0 0 8 0"/>',
   person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>',
   chat: '<path d="M4 5h16v11H9l-5 4Z"/>',
+  book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5Zm0 15A2.5 2.5 0 0 0 6.5 23H20v-5M8 7h8M8 11h6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.4 2.5 3.6 5.5 3.6 9s-1.2 6.5-3.6 9c-2.4-2.5-3.6-5.5-3.6-9S9.6 5.5 12 3Z"/>',
 };
 export function icon(name, cls = '') {

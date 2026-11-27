@@ -61,6 +61,7 @@ def test_series_edits_from_the_grid(tmp_path: Path) -> None:
     chrome = subprocess.Popen(
         [
             CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+            "--lang=ru-RU", "--accept-lang=ru-RU,ru",
             f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
             "--no-default-browser-check", "--disable-gpu", "about:blank",
         ],

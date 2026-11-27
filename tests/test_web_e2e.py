@@ -79,6 +79,8 @@ def test_labeling_page_end_to_end(tmp_path: Path, photo_factory: Callable[..., P
         [
             CHROME,
             "--headless=new",
+            "--lang=ru-RU",
+            "--accept-lang=ru-RU,ru",
             f"--remote-debugging-port={debug_port}",
             f"--user-data-dir={tmp_path / 'chrome-profile'}",
             "--no-first-run",

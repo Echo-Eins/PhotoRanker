@@ -149,6 +149,7 @@ def served(tmp_path: Path) -> Iterator[Served]:
         chrome = subprocess.Popen(
             [
                 CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+                "--lang=ru-RU", "--accept-lang=ru-RU,ru",
                 f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
                 "--no-default-browser-check", "--use-angle=swiftshader",
                 "--enable-unsafe-swiftshader", "about:blank",

@@ -49,6 +49,7 @@ def test_decision_journal_in_the_browser(tmp_path: Path, photo_factory: Any) -> 
     chrome = subprocess.Popen(
         [
             CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+            "--lang=ru-RU", "--accept-lang=ru-RU,ru",
             f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
             "--no-default-browser-check", "--disable-gpu", "about:blank",
         ],

@@ -46,6 +46,8 @@ def test_ui_races_and_network_failures(tmp_path: Path) -> None:
         [
             CHROME,
             "--headless=new",
+            "--lang=ru-RU",
+            "--accept-lang=ru-RU,ru",
             f"--remote-debugging-port={debug_port}",
             f"--user-data-dir={tmp_path / 'chrome'}",
             "--no-first-run",

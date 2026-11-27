@@ -108,6 +108,7 @@ def test_interface_end_to_end(tmp_path: Path) -> None:
     chrome = subprocess.Popen(
         [
             CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+            "--lang=ru-RU", "--accept-lang=ru-RU,ru",
             f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
             "--no-default-browser-check", "--disable-gpu", "about:blank",
         ],
@@ -223,6 +224,7 @@ def test_server_page_end_to_end(tmp_path: Path) -> None:
     chrome = subprocess.Popen(
         [
             CHROME, "--headless=new", f"--remote-debugging-port={debug_port}",
+            "--lang=ru-RU", "--accept-lang=ru-RU,ru",
             f"--user-data-dir={tmp_path / 'chrome-profile'}", "--no-first-run",
             "--no-default-browser-check", "--disable-gpu", "about:blank",
         ],

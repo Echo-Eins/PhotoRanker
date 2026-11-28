@@ -4,7 +4,7 @@ import { ViewLifetime } from './lifetime.js';
 // моста нет, и этих экранов нет.
 import { api } from './api.js';
 import { formatNumber } from './core.js';
-import { t } from './i18n.js';
+import { lang, t } from './i18n.js';
 import { events, escapeHtml, go, reportError, setCrumbs, toast } from './shell.js';
 import { icon } from './icons.js';
 
@@ -28,6 +28,9 @@ const MODES = [
 /** Кнопки приложения в шапке и фоновые события: вставили карту, загрузка закончилась. */
 export function installDesktop() {
   if (!inApp) return;
+  // язык страницы — приложению: значок, уведомления, ошибки команд, стартовая страница
+  // (смена языка перезагружает страницу, хватает запуска; старое приложение «lang» не знает)
+  invoke('set_setting', { key: 'lang', value: lang }).catch(() => {});
   const bar = document.querySelector('.rail-main');
   const link = Object.assign(document.createElement('a'), { className: 'rail-link', href: '#/import', title: t('Импорт с карты или папки') });
   link.dataset.screen = 'import';

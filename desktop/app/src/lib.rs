@@ -6,6 +6,7 @@
 //! ссылки `photoranker://pair`, обновление через свой сервер.
 
 mod embedded_host;
+mod lang;
 mod proxy;
 
 use std::collections::{BTreeSet, HashMap};
@@ -14,15 +15,16 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use lang::{Lang, tr, trf};
 use photoranker_desktop::client::{self, Client};
 use photoranker_desktop::layout::{self, LabelSet, Mode, Options, Plan, View};
 use photoranker_desktop::pair::{self, PairLink};
-use photoranker_desktop::secrets::Secrets;
+use photoranker_desktop::secrets::{SecretError, Secrets};
 use photoranker_desktop::state::{self, Server, State};
 use photoranker_desktop::upload::{self, Control, ImportSpec, Progress};
 use photoranker_desktop::{cards, discovery, manifest, scan};
 use serde::{Deserialize, Serialize};
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{IsMenuItem, Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -38,6 +40,9 @@ fn local_url() -> String {
     std::env::var("PHOTORANKER_DESKTOP_LOCAL_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| LOCAL_URL.into())
 }
 const TRAY_ID: &str = "main";
+/// Пункты меню значка: id и текст (по-русски — ключ перевода).
+const TRAY_ITEMS: [(&str, &str); 4] =
+    [("open", "Открыть"), ("pause", "Пауза / продолжить загрузку"), ("components", "Компоненты…"), ("quit", "Выход")];
 
 /// Адрес стартовой страницы приложения (свой origin Tauri).
 fn start_url() -> String {
@@ -54,13 +59,16 @@ struct Import {
 pub struct App {
     state: Arc<State>,
     secrets: Arc<Secrets>,
-    secrets_warning: Option<String>,
+    /// Хранилища секретов нет: показывается на языке, какой будет у окна.
+    secrets_warning: Option<SecretError>,
     proxy: Mutex<Option<Arc<proxy::Proxy>>>,
     server: Mutex<Option<Server>>,
     import: Mutex<Option<Import>>,
     plans: Mutex<HashMap<String, Plan>>,
     /// Встроенный сервер самостоятельной сборки (Windows); нет среды сервера — не задан.
     embedded: OnceLock<Arc<embedded_host::Host>>,
+    /// Пункты меню значка (в порядке TRAY_ITEMS): смена языка меняет их текст.
+    tray: OnceLock<Vec<MenuItem<tauri::Wry>>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -72,7 +80,7 @@ fn err(e: impl std::fmt::Display) -> String {
 impl App {
     fn connected(&self) -> Res<(Server, Client)> {
         let server =
-            self.server.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("нет подключения к серверу")?;
+            self.server.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(tr("нет подключения к серверу"))?;
         let client = pair::client_for(&server, &self.secrets).map_err(err)?;
         Ok((server, client))
     }
@@ -88,6 +96,8 @@ struct AppInfo {
     secrets_warning: Option<String>,
     importing: bool,
     os: String,
+    /// Язык окна: стартовой странице (команда `settings` ей не разрешена).
+    lang: &'static str,
 }
 
 #[tauri::command]
@@ -96,9 +106,10 @@ fn app_info(app: tauri::State<'_, App>) -> AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         server: app.server.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         secrets_persistent: app.secrets.persistent(),
-        secrets_warning: app.secrets_warning.clone(),
+        secrets_warning: app.secrets_warning.as_ref().map(ToString::to_string),
         importing: app.import.lock().unwrap_or_else(|e| e.into_inner()).is_some(),
         os: std::env::consts::OS.into(),
+        lang: lang::current().code(),
     }
 }
 
@@ -136,15 +147,15 @@ async fn probe(url: String) -> Res<Probe> {
 fn normalize_url(input: &str) -> Res<String> {
     let s = input.trim().trim_end_matches('/');
     if s.is_empty() {
-        return Err("нужен адрес сервера".into());
+        return Err(tr("нужен адрес сервера").into());
     }
     let with_scheme = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
-    let url = tauri::Url::parse(&with_scheme).map_err(|_| "адрес не разобрать".to_string())?;
-    let host = url.host_str().ok_or("в адресе нет имени сервера")?;
+    let url = tauri::Url::parse(&with_scheme).map_err(|_| tr("адрес не разобрать").to_string())?;
+    let host = url.host_str().ok_or(tr("в адресе нет имени сервера"))?;
     let port = url.port().unwrap_or(if url.scheme() == "https" { 8767 } else { 8766 });
     match url.scheme() {
         "https" | "http" => Ok(format!("{}://{host}:{port}", url.scheme())),
-        _ => Err("адрес — https://… (или http://127.0.0.1 для этого компьютера)".into()),
+        _ => Err(tr("адрес — https://… (или http://127.0.0.1 для этого компьютера)").into()),
     }
 }
 
@@ -186,13 +197,13 @@ fn embedded_status(app: tauri::State<'_, App>) -> Option<embedded_host::Status> 
 
 #[tauri::command]
 async fn embedded_restart(handle: AppHandle, app: tauri::State<'_, App>) -> Res<String> {
-    let host = app.embedded.get().cloned().ok_or("в этой сборке нет своего сервера")?;
+    let host = app.embedded.get().cloned().ok_or(tr("в этой сборке нет своего сервера"))?;
     host.restart(&handle).await
 }
 
 #[tauri::command]
 fn component_install(handle: AppHandle, app: tauri::State<'_, App>, id: String, pack: Option<PathBuf>) -> Res<()> {
-    let host = app.embedded.get().cloned().ok_or("в этой сборке нет своего сервера")?;
+    let host = app.embedded.get().cloned().ok_or(tr("в этой сборке нет своего сервера"))?;
     embedded_host::install(host, handle, id, pack)
 }
 
@@ -205,7 +216,7 @@ fn component_cancel(app: tauri::State<'_, App>) {
 
 #[tauri::command]
 async fn component_remove(handle: AppHandle, app: tauri::State<'_, App>, id: String) -> Res<()> {
-    let host = app.embedded.get().cloned().ok_or("в этой сборке нет своего сервера")?;
+    let host = app.embedded.get().cloned().ok_or(tr("в этой сборке нет своего сервера"))?;
     embedded_host::remove(&host, &handle, &id).await
 }
 
@@ -215,8 +226,8 @@ async fn pick_component_pack(handle: AppHandle) -> Option<PathBuf> {
     handle
         .dialog()
         .file()
-        .set_title("Пакет компонента PhotoRanker")
-        .add_filter("Пакет компонента", &["zip"])
+        .set_title(tr("Пакет компонента PhotoRanker"))
+        .add_filter(tr("Пакет компонента"), &["zip"])
         .pick_file(move |f| {
             let _ = tx.send(f.and_then(|p| p.into_path().ok()));
         });
@@ -226,15 +237,15 @@ async fn pick_component_pack(handle: AppHandle) -> Option<PathBuf> {
 /// Подключиться: посредник начинает пересылать этому серверу, окно открывает интерфейс.
 #[tauri::command]
 async fn connect(handle: AppHandle, app: tauri::State<'_, App>, server_id: String) -> Res<String> {
-    let server = app.state.server(&server_id).map_err(err)?.ok_or("нет такого сервера")?;
+    let server = app.state.server(&server_id).map_err(err)?.ok_or(tr("нет такого сервера"))?;
     let client = pair::client_for(&server, &app.secrets).map_err(err)?;
     // жив ли он по сохранённому адресу; нет — поискать в сети по id и отпечатку
     let server = match client.get::<serde_json::Value>("/api/v1/server").await {
         Ok(_) => server,
         Err(client::ApiError::Unauthorized) => return Err(unauthorized(&app, &server)),
-        Err(client::ApiError::Network(e)) => {
-            relocate(&app, &server).await.ok_or(format!("сервер «{}» не отвечает: {e}", server.name))?
-        }
+        Err(client::ApiError::Network(e)) => relocate(&app, &server)
+            .await
+            .ok_or_else(|| trf("сервер «{name}» не отвечает: {error}", &[("name", &server.name), ("error", &e)]))?,
         Err(e) => return Err(err(e)),
     };
     let client = pair::client_for(&server, &app.secrets).map_err(err)?;
@@ -250,7 +261,7 @@ async fn connect(handle: AppHandle, app: tauri::State<'_, App>, server_id: Strin
 
 fn unauthorized(app: &App, server: &Server) -> String {
     let _ = app.secrets.delete(&server.id);
-    format!("сервер «{}» отозвал это устройство — нужно сопряжение заново", server.name)
+    trf("сервер «{name}» отозвал это устройство — нужно сопряжение заново", &[("name", &server.name)])
 }
 
 async fn relocate(app: &App, server: &Server) -> Option<Server> {
@@ -296,7 +307,7 @@ async fn ensure_proxy(handle: &AppHandle, app: &App) -> Res<Arc<proxy::Proxy>> {
 
 #[tauri::command]
 async fn forget_server(app: tauri::State<'_, App>, server_id: String) -> Res<()> {
-    let server = app.state.server(&server_id).map_err(err)?.ok_or("нет такого сервера")?;
+    let server = app.state.server(&server_id).map_err(err)?.ok_or(tr("нет такого сервера"))?;
     pair::forget(&app.state, &app.secrets, &server).await.map_err(err)
 }
 
@@ -318,7 +329,7 @@ fn device_name() -> String {
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_string()))
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Приложение PhotoRanker".into())
+        .unwrap_or_else(|| tr("Приложение PhotoRanker").into())
 }
 
 // --- мост к диску (страница сервера через посредника) -------------------------------------
@@ -413,7 +424,7 @@ struct ImportArgs {
 async fn import_start(handle: AppHandle, app: tauri::State<'_, App>, args: ImportArgs) -> Res<()> {
     let (server, client) = app.connected()?;
     if app.import.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-        return Err("импорт уже идёт".into());
+        return Err(tr("импорт уже идёт").into());
     }
     let source = scan::canonical(&args.path).map_err(|e| format!("{}: {e}", args.path.display()))?;
     let (volume, root_name) = cards::source_identity(&source);
@@ -451,14 +462,15 @@ async fn import_start(handle: AppHandle, app: tauri::State<'_, App>, args: Impor
         tray_status(&h, None);
         match result {
             Ok(r) => {
-                notify(&h, "Загрузка закончена", &format!("«{name}»: {} кадров на сервере — анализ идёт", r.frames));
+                let body = trf("«{name}»: {n} кадров на сервере — анализ идёт", &[("name", &name), ("n", &r.frames)]);
+                notify(&h, tr("Загрузка закончена"), &body);
                 let _ = h.emit("import-done", serde_json::json!({"report": r}));
             }
             Err(upload::ImportError::Cancelled) => {
                 let _ = h.emit("import-done", serde_json::json!({"cancelled": true}));
             }
             Err(e) => {
-                notify(&h, "Загрузка остановилась", &e.to_string());
+                notify(&h, tr("Загрузка остановилась"), &e.to_string());
                 let _ = h.emit("import-done", serde_json::json!({"error": e.to_string()}));
             }
         }
@@ -484,12 +496,12 @@ fn remember_folder(app: &App, folder: &std::path::Path) {
 #[tauri::command]
 fn import_control(app: tauri::State<'_, App>, action: String) -> Res<()> {
     let guard = app.import.lock().unwrap_or_else(|e| e.into_inner());
-    let i = guard.as_ref().ok_or("импорт не идёт")?;
+    let i = guard.as_ref().ok_or(tr("импорт не идёт"))?;
     match action.as_str() {
         "pause" => i.control.pause(),
         "resume" => i.control.resume(),
         "cancel" => i.control.cancel(),
-        _ => return Err("pause, resume или cancel".into()),
+        _ => return Err(tr("pause, resume или cancel").into()),
     }
     Ok(())
 }
@@ -515,18 +527,29 @@ struct PlanArgs {
 #[tauri::command]
 async fn layout_plan(app: tauri::State<'_, App>, args: PlanArgs) -> Res<serde_json::Value> {
     let (_, client) = app.connected()?;
-    let m = manifest::fetch(&client, &args.shoot, None).await.map_err(err)?;
-    let csv =
-        client.get_bytes_retrying(&format!("/api/v1/shoots/{}/manifest?format=csv", args.shoot)).await.map_err(err)?;
+    let csv_path = format!("/api/v1/shoots/{}/manifest?format=csv", args.shoot);
+    let mut m = manifest::fetch(&client, &args.shoot, None).await.map_err(err)?;
+    let mut csv = client.get_bytes_retrying(&csv_path).await.map_err(err)?;
     let source = scan::canonical(&args.source).map_err(|e| format!("{}: {e}", args.source.display()))?;
     let (_, root_name) = cards::source_identity(&source);
     let mut options = Options {
         mode: args.mode,
-        labels: LabelSet::parse(&args.labels).ok_or("набор меток — en или ru")?,
+        labels: LabelSet::parse(&args.labels).ok_or(tr("набор меток — en или ru"))?,
         embed_xmp: args.embed_xmp.unwrap_or(false),
+        lang: lang::current(),
         client_root: root_name,
         ..Options::default()
     };
+    // прежняя раскладка этой съёмки там на другом языке — её имена, группы и отчёт остаются
+    // на нём: манифест — на её языке
+    if let Some(was) = layout::existing_lang(&m, &args.target, &options)
+        && was != options.lang
+    {
+        let client = client.with_lang(was);
+        m = manifest::fetch(&client, &args.shoot, None).await.map_err(err)?;
+        csv = client.get_bytes_retrying(&csv_path).await.map_err(err)?;
+        options.lang = was;
+    }
     if let Some(v) = args.views {
         options.views = v;
     }
@@ -552,7 +575,7 @@ async fn layout_apply(handle: AppHandle, app: tauri::State<'_, App>, plan_id: St
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&plan_id)
-        .ok_or("план устарел — постройте заново")?;
+        .ok_or(tr("план устарел — постройте заново"))?;
     let state = app.state.clone();
     let h = handle.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
@@ -563,7 +586,7 @@ async fn layout_apply(handle: AppHandle, app: tauri::State<'_, App>, plan_id: St
     .await
     .map_err(err)?
     .map_err(err)?;
-    notify(&handle, "Раскладка готова", &report.root.to_string_lossy());
+    notify(&handle, tr("Раскладка готова"), &report.root.to_string_lossy());
     Ok(report)
 }
 
@@ -589,7 +612,7 @@ async fn pick_folder(handle: AppHandle) -> Option<PathBuf> {
 
 #[tauri::command]
 fn reveal(path: PathBuf) -> Res<()> {
-    let dir = if path.is_dir() { path } else { path.parent().map(PathBuf::from).ok_or("нет папки")? };
+    let dir = if path.is_dir() { path } else { path.parent().map(PathBuf::from).ok_or(tr("нет папки"))? };
     #[cfg(windows)]
     let program = "explorer";
     #[cfg(not(windows))]
@@ -620,22 +643,48 @@ fn settings(app: tauri::State<'_, App>) -> serde_json::Value {
         "labels": get("labels").unwrap_or_else(|| "en".into()),
         "layout_target": get("layout_target"),
         "layout_mode": get("layout_mode").unwrap_or_else(|| "library".into()),
+        "lang": lang::current().code(),
     })
 }
 
+/// `lang` сообщает страница сервера при каждом запуске (язык выбирают на ней): значок,
+/// уведомления, ошибки и стартовая страница переходят на него сразу.
 #[tauri::command]
-fn set_setting(app: tauri::State<'_, App>, key: String, value: String) -> Res<()> {
-    if !["labels", "layout_target", "layout_mode"].contains(&key.as_str()) {
-        return Err("нет такой настройки".into());
+fn set_setting(handle: AppHandle, app: tauri::State<'_, App>, key: String, value: String) -> Res<()> {
+    if !["labels", "layout_target", "layout_mode", "lang"].contains(&key.as_str()) {
+        return Err(tr("нет такой настройки").into());
     }
-    app.state.set_setting(&key, &value).map_err(err)
+    let new_lang = if key == "lang" { Some(Lang::parse(&value).ok_or(tr("язык — ru или en"))?) } else { None };
+    app.state.set_setting(&key, &value).map_err(err)?;
+    if let Some(l) = new_lang
+        && l != lang::current()
+    {
+        lang::set(l);
+        retranslate(&handle);
+    }
+    Ok(())
+}
+
+/// Язык при запуске: что сообщила страница, а до неё — язык ОС.
+fn start_lang(state: &State) -> Lang {
+    state.setting("lang").ok().flatten().and_then(|c| Lang::parse(&c)).unwrap_or_else(lang::system)
+}
+
+/// Значок на текущем языке: пункты меню и подсказка.
+fn retranslate(handle: &AppHandle) {
+    let app = handle.state::<App>();
+    for (item, (_, text)) in app.tray.get().into_iter().flatten().zip(TRAY_ITEMS) {
+        let _ = item.set_text(tr(text));
+    }
+    let progress = app.import.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|i| i.progress.clone());
+    tray_status(handle, progress.as_ref());
 }
 
 // --- обновление через свой сервер ---------------------------------------------------------
 
 #[tauri::command]
 async fn check_update(handle: AppHandle, app: tauri::State<'_, App>, install: bool) -> Res<Option<String>> {
-    let proxy = app.proxy.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or("нет подключения к серверу")?;
+    let proxy = app.proxy.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or(tr("нет подключения к серверу"))?;
     let endpoint = format!("{}/api/v1/app/update/{{{{target}}}}/{{{{arch}}}}/{{{{current_version}}}}", proxy.origin());
     let updater = handle
         .updater_builder()
@@ -666,11 +715,13 @@ fn tray_status(handle: &AppHandle, p: Option<&Progress>) {
         None => "PhotoRanker".to_string(),
         Some(p) => match &p.waiting {
             Some(w) => format!("PhotoRanker — {w}"),
-            None => format!(
-                "PhotoRanker — загрузка {}/{} · {:.1} МБ/с",
-                p.objects_done,
-                p.objects_total.max(p.frames),
-                p.speed_bps / 1e6
+            None => trf(
+                "PhotoRanker — загрузка {done}/{total} · {speed} МБ/с",
+                &[
+                    ("done", &p.objects_done),
+                    ("total", &p.objects_total.max(p.frames)),
+                    ("speed", &format!("{:.1}", p.speed_bps / 1e6)),
+                ],
             ),
         },
     };
@@ -698,7 +749,7 @@ fn watch_events(handle: AppHandle, server: Server) {
                         && job["kind"] == "analyze"
                         && job["state"] == "done"
                     {
-                        notify(&handle, "Анализ готов", "Серии и лучшие кадры можно смотреть");
+                        notify(&handle, tr("Анализ готов"), tr("Серии и лучшие кадры можно смотреть"));
                     }
                     if e.kind == "device" {
                         break;
@@ -734,13 +785,13 @@ fn watch_cards(handle: AppHandle) {
                         .as_ref()
                         .map(|s| s.name.clone());
                     let body = match server {
-                        Some(name) => format!(
-                            "Новых {} кадров (из {} на карте {} уже импортированы) — обработать на сервере «{name}»?",
-                            src.new, src.files, src.imported
+                        Some(name) => trf(
+                            "Новых {new} кадров (из {files} на карте {imported} уже импортированы) — обработать на сервере «{name}»?",
+                            &[("new", &src.new), ("files", &src.files), ("imported", &src.imported), ("name", &name)],
                         ),
-                        None => format!("{} файлов — подключитесь к серверу, чтобы импортировать", src.files),
+                        None => trf("{n} файлов — подключитесь к серверу, чтобы импортировать", &[("n", &src.files)]),
                     };
-                    notify(&handle, &format!("Карта «{}»", src.label), &body);
+                    notify(&handle, &trf("Карта «{label}»", &[("label", &src.label)]), &body);
                     let _ = handle.emit("card", &src);
                 }
             }
@@ -791,6 +842,7 @@ pub fn run() {
     client::install_crypto();
     let (secrets, warning) = Secrets::system();
     let state = State::open(&state::default_dir()).expect("состояние приложения");
+    lang::set(start_lang(&state));
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_main(app);
@@ -805,12 +857,13 @@ pub fn run() {
         .manage(App {
             state: Arc::new(state),
             secrets: Arc::new(secrets),
-            secrets_warning: warning.map(|w| w.to_string()),
+            secrets_warning: warning,
             proxy: Mutex::new(None),
             server: Mutex::new(None),
             import: Mutex::new(None),
             plans: Mutex::new(HashMap::new()),
             embedded: OnceLock::new(),
+            tray: OnceLock::new(),
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -859,20 +912,25 @@ pub fn run() {
                     allowed_navigation(url, port)
                 })
                 .build()?;
-            // значок: открыть, пауза/продолжить загрузку, выход
-            let open = MenuItem::with_id(app, "open", "Открыть", true, None::<&str>)?;
-            let pause = MenuItem::with_id(app, "pause", "Пауза / продолжить загрузку", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
             // своя среда сервера (самостоятельная сборка) — поднять сервер сразу
             let host = embedded_host::Host::discover(&handle);
-            let components = MenuItem::with_id(app, "components", "Компоненты…", host.is_some(), None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &pause, &components, &quit])?;
+            // значок: открыть, пауза/продолжить загрузку, компоненты, выход
+            let items = TRAY_ITEMS
+                .iter()
+                .map(|(id, text)| {
+                    MenuItem::with_id(&handle, *id, tr(text), *id != "components" || host.is_some(), None::<&str>)
+                })
+                .collect::<tauri::Result<Vec<_>>>()?;
+            let refs: Vec<&dyn IsMenuItem<tauri::Wry>> =
+                items.iter().map(|i| i as &dyn IsMenuItem<tauri::Wry>).collect();
+            let menu = Menu::with_items(app, &refs)?;
+            let _ = app.state::<App>().tray.set(items);
             if let Some(host) = host {
                 let _ = app.state::<App>().embedded.set(host.clone());
                 let h = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = host.start(&h).await {
-                        notify(&h, "Сервер не запустился", e.lines().next().unwrap_or_default());
+                        notify(&h, tr("Сервер не запустился"), e.lines().next().unwrap_or_default());
                     }
                 });
             }
@@ -931,11 +989,11 @@ pub fn run() {
                     api.prevent_close();
                     let _ = window.hide();
                     let what = if importing {
-                        "Загрузка продолжается"
+                        tr("Загрузка продолжается")
                     } else {
-                        "Анализ продолжается"
+                        tr("Анализ продолжается")
                     };
-                    notify(window.app_handle(), what, "PhotoRanker работает в значке области уведомлений");
+                    notify(window.app_handle(), what, tr("PhotoRanker работает в значке области уведомлений"));
                 }
             }
         })

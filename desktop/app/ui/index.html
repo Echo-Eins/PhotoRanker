@@ -9,6 +9,7 @@
   <script type="module" src="start.js"></script>
 </head>
 <body>
+  <!-- data-t и placeholder переводит start.js (язык — из настроек приложения) -->
   <main class="start">
     <header>
       <h1>PhotoRanker</h1>
@@ -16,45 +17,45 @@
     </header>
     <div id="notice" class="notice" hidden></div>
     <section id="this-pc" hidden>
-      <h2>Этот компьютер</h2>
+      <h2 data-t>Этот компьютер</h2>
       <div class="embedded" aria-live="polite">
-        <div class="row"><div class="grow"><div class="name" id="emb-state">Сервер запускается…</div>
+        <div class="row"><div class="grow"><div class="name" id="emb-state" data-t>Сервер запускается…</div>
           <div class="meta" id="emb-meta"></div></div>
-          <button id="emb-open" hidden>Открыть</button>
-          <button id="emb-restart" class="secondary" hidden>Перезапустить</button></div>
+          <button id="emb-open" hidden data-t>Открыть</button>
+          <button id="emb-restart" class="secondary" hidden data-t>Перезапустить</button></div>
         <pre id="emb-detail" class="detail" hidden></pre>
       </div>
     </section>
     <section id="components" hidden>
-      <h2>Компоненты</h2>
-      <p class="mute">Необязательные части, которые не входят в установщик: ставятся отсюда и удаляются без следа.</p>
+      <h2 data-t>Компоненты</h2>
+      <p class="mute" data-t>Необязательные части, которые не входят в установщик: ставятся отсюда и удаляются без следа.</p>
       <ul id="component-list" class="servers components"></ul>
     </section>
     <section>
-      <h2>Серверы</h2>
-      <ul id="servers" class="servers" aria-live="polite"><li class="mute">Ищем серверы…</li></ul>
+      <h2 data-t>Серверы</h2>
+      <ul id="servers" class="servers" aria-live="polite"><li class="mute" data-t>Ищем серверы…</li></ul>
     </section>
     <section>
-      <h2>Добавить сервер</h2>
+      <h2 data-t>Добавить сервер</h2>
       <form id="pair-form" class="pair" autocomplete="off">
-        <label>Адрес сервера
+        <label><span data-t>Адрес сервера</span>
           <input name="url" placeholder="192.168.1.20 или https://дом-пк:8767" required>
         </label>
-        <button type="button" id="probe" class="secondary">Проверить</button>
+        <button type="button" id="probe" class="secondary" data-t>Проверить</button>
         <div id="fingerprint" class="fingerprint" hidden>
-          <p>Сервер «<b id="fp-name"></b>». Сверьте отпечаток с экраном сервера (⚙ → Сопряжение):</p>
+          <p id="fp-intro"></p>
           <code id="fp-text"></code>
-          <label class="check"><input type="checkbox" name="fp_ok"> Совпадает</label>
+          <label class="check"><input type="checkbox" name="fp_ok"> <span data-t>Совпадает</span></label>
         </div>
-        <label>Код сопряжения <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 цифр" required></label>
-        <label>Имя этого устройства <input name="name" placeholder="Ноутбук"></label>
-        <button type="submit">Сопрячь</button>
+        <label><span data-t>Код сопряжения</span> <input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="6 цифр" required></label>
+        <label><span data-t>Имя этого устройства</span> <input name="name" placeholder="Ноутбук"></label>
+        <button type="submit" data-t>Сопрячь</button>
       </form>
       <details>
-        <summary>Есть ссылка сопряжения (QR, кнопка на странице сервера)</summary>
+        <summary data-t>Есть ссылка сопряжения (QR, кнопка на странице сервера)</summary>
         <form id="link-form" class="pair">
-          <label>Ссылка <input name="link" placeholder="photoranker://pair?code=…"></label>
-          <button type="submit">Сопрячь по ссылке</button>
+          <label><span data-t>Ссылка</span> <input name="link" placeholder="photoranker://pair?code=…"></label>
+          <button type="submit" data-t>Сопрячь по ссылке</button>
         </form>
       </details>
     </section>

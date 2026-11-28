@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::trf;
+
 pub const SCHEMA: &str = "photoranker.manifest/1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,11 +159,11 @@ pub struct Place {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
-    #[error("манифест не разобрать: {0}")]
+    #[error("{}", trf("манифест не разобрать: {e}", &[("e", .0)]))]
     Decode(#[from] serde_json::Error),
-    #[error("манифест другой версии: {0} (приложение понимает {SCHEMA})")]
+    #[error("{}", trf("манифест другой версии: {schema} (приложение понимает {have})", &[("schema", .0), ("have", &SCHEMA)]))]
     Schema(String),
-    #[error("разница с ревизии {base} не подходит к манифесту ревизии {have}")]
+    #[error("{}", trf("разница с ревизии {base} не подходит к манифесту ревизии {have}", &[("base", .base), ("have", .have)]))]
     Base { base: i64, have: i64 },
 }
 

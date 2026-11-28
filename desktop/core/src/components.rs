@@ -27,19 +27,21 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::lang::{tr, trf};
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("сеть: {0}")]
+    #[error("{}", trf("сеть: {e}", &[("e", .0)]))]
     Network(String),
-    #[error("{0}: sha256 не совпал с закреплённым — файл испорчен или подменён")]
+    #[error("{}", trf("{name}: sha256 не совпал с закреплённым — файл испорчен или подменён", &[("name", .0)]))]
     Digest(String),
-    #[error("пакет компонента: {0}")]
+    #[error("{}", trf("пакет компонента: {e}", &[("e", .0)]))]
     Pack(String),
-    #[error("мало места на диске: нужно {need} МБ, свободно {free} МБ")]
+    #[error("{}", trf("мало места на диске: нужно {need} МБ, свободно {free} МБ", &[("need", .need), ("free", .free)]))]
     Space { need: u64, free: u64 },
-    #[error("отменено")]
+    #[error("{}", tr("отменено"))]
     Cancelled,
     #[error("{0}")]
     Other(String),
@@ -313,7 +315,7 @@ fn file_name(url: &str) -> Result<String> {
     let last = url.rsplit('/').next().unwrap_or_default();
     let decoded = percent_decode(last.split('?').next().unwrap_or_default());
     if decoded.is_empty() || decoded.contains(['/', '\\']) || decoded.starts_with('.') {
-        return Err(Error::Other(format!("непонятное имя файла в адресе {url}")));
+        return Err(Error::Other(trf("непонятное имя файла в адресе {url}", &[("url", &url)])));
     }
     Ok(decoded)
 }
@@ -373,7 +375,7 @@ pub fn unpack_wheel(wheel: &Path, site: &Path) -> Result<u64> {
             continue;
         }
         let Some(rel) = safe_relative(entry.name()) else {
-            return Err(Error::Pack(format!("опасный путь в колесе: {}", entry.name())));
+            return Err(Error::Pack(trf("опасный путь в колесе: {name}", &[("name", &entry.name())])));
         };
         let rel = match data_target(&rel) {
             DataTarget::Root(p) => p,
@@ -447,7 +449,7 @@ fn stdlib_zip(python: &Path) -> Result<String> {
             return Ok(name);
         }
     }
-    Err(Error::Other(format!("в {} нет стандартной библиотеки python3*.zip", python.display())))
+    Err(Error::Other(trf("в {path} нет стандартной библиотеки python3*.zip", &[("path", &python.display())])))
 }
 
 /// Скачать и поставить CUDA. on_progress — ход (скачивание по байтам, распаковка по колёсам).
@@ -459,7 +461,7 @@ pub async fn install_cuda(
     let catalog = layout.catalog()?;
     let wheels = catalog.cuda.wheels;
     if wheels.is_empty() {
-        return Err(Error::Other("в этой сборке нет компонента CUDA".into()));
+        return Err(Error::Other(tr("в этой сборке нет компонента CUDA").into()));
     }
     let total: u64 = wheels.iter().map(|w| w.size).sum();
     // скачанное + распакованное (библиотеки CUDA почти не сжимаются — вдвое)
@@ -474,7 +476,7 @@ pub async fn install_cuda(
         let path = download(&http, w, &layout.downloads(), &cancel, |have| {
             r(Progress {
                 id: CUDA.into(),
-                stage: format!("скачивание {}", w.name),
+                stage: trf("скачивание {name}", &[("name", &w.name)]),
                 done: start + have.min(w.size),
                 total,
             })
@@ -494,7 +496,7 @@ pub async fn install_cuda(
             return Err(Error::Cancelled);
         }
         report(Progress {
-            id: CUDA.into(), stage: "распаковка".into(), done: k as u64, total: files.len() as u64
+            id: CUDA.into(), stage: tr("распаковка").into(), done: k as u64, total: files.len() as u64
         });
         bytes += unpack_wheel(path, &site)?;
     }
@@ -543,7 +545,7 @@ fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
 
 /// Записать итог проверки компонента.
 pub fn record_check(layout: &Layout, id: &str, ok: bool, detail: Option<String>) -> Result<Installed> {
-    let mut c = layout.installed(id).ok_or_else(|| Error::Other(format!("компонент {id} не стоит")))?;
+    let mut c = layout.installed(id).ok_or_else(|| Error::Other(trf("компонент {id} не стоит", &[("id", &id)])))?;
     c.verified = Some(ok);
     c.detail = detail;
     write_json(&layout.dir(id).join("component.json"), &c)?;
@@ -601,7 +603,7 @@ pub fn run_check(python: &Path, script: &str, args: &[&Path], timeout: Duration)
         return Err(Error::Other(tail));
     }
     let last = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).unwrap_or_default();
-    serde_json::from_str(last).map_err(|e| Error::Other(format!("проверка: {e}: {stdout}")))
+    serde_json::from_str(last).map_err(|e| Error::Other(trf("проверка: {e}: {out}", &[("e", &e), ("out", &stdout)])))
 }
 
 fn wait_with_timeout(mut child: std::process::Child, timeout: Duration) -> Result<std::process::Output> {
@@ -613,7 +615,7 @@ fn wait_with_timeout(mut child: std::process::Child, timeout: Duration) -> Resul
         if started.elapsed() > timeout {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(Error::Other(format!("проверка не уложилась в {} с", timeout.as_secs())));
+            return Err(Error::Other(trf("проверка не уложилась в {s} с", &[("s", &timeout.as_secs())])));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -640,12 +642,13 @@ pub fn check_cuda(layout: &Layout) -> Result<Installed> {
             let providers = v["providers"].as_array().cloned().unwrap_or_default();
             let first = providers.first().and_then(|p| p.as_str()).unwrap_or_default().to_string();
             if first == "CUDAExecutionProvider" {
-                (true, Some(format!("ONNX Runtime {} на CUDA", v["version"].as_str().unwrap_or("?"))))
+                let version = v["version"].as_str().unwrap_or("?");
+                (true, Some(trf("ONNX Runtime {version} на CUDA", &[("version", &version)])))
             } else {
-                (false, Some("CUDA не поднялась: нужна видеокарта NVIDIA и драйвер 580 или новее".into()))
+                (false, Some(tr("CUDA не поднялась: нужна видеокарта NVIDIA и драйвер 580 или новее").into()))
             }
         }
-        Err(e) => (false, Some(format!("CUDA не поднялась: {e}"))),
+        Err(e) => (false, Some(trf("CUDA не поднялась: {e}", &[("e", &e)]))),
     };
     record_check(layout, CUDA, ok, detail)
 }
@@ -677,16 +680,19 @@ pub fn install_osediff(
     let file = File::open(pack)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::Pack(e.to_string()))?;
     let manifest: PackManifest = {
-        let mut entry = zip.by_name("component.json").map_err(|_| Error::Pack("нет component.json".into()))?;
+        let mut entry = zip.by_name("component.json").map_err(|_| Error::Pack(tr("нет component.json").into()))?;
         let mut text = String::new();
         entry.read_to_string(&mut text)?;
         serde_json::from_str(&text).map_err(|e| Error::Pack(format!("component.json: {e}")))?
     };
     if manifest.id != OSEDIFF {
-        return Err(Error::Pack(format!("это пакет «{}», а не «{OSEDIFF}»", manifest.id)));
+        return Err(Error::Pack(trf("это пакет «{got}», а не «{want}»", &[("got", &manifest.id), ("want", &OSEDIFF)])));
     }
     if manifest.format != PACK_FORMAT {
-        return Err(Error::Pack(format!("формат пакета {} — приложение понимает {PACK_FORMAT}", manifest.format)));
+        return Err(Error::Pack(trf(
+            "формат пакета {got} — приложение понимает {want}",
+            &[("got", &manifest.format), ("want", &PACK_FORMAT)],
+        )));
     }
     ensure_space(&layout.root, manifest.bytes)?;
     let stage = layout.partial(OSEDIFF);
@@ -732,10 +738,10 @@ fn unpack_pack(
         }
         let name = entry.name().to_string();
         let Some(rel) = safe_relative(&name) else {
-            return Err(Error::Pack(format!("опасный путь: {name}")));
+            return Err(Error::Pack(trf("опасный путь: {name}", &[("name", &name)])));
         };
         let Some(expected) = manifest.files.get(&name) else {
-            return Err(Error::Pack(format!("файл не из описи: {name}")));
+            return Err(Error::Pack(trf("файл не из описи: {name}", &[("name", &name)])));
         };
         let out = stage.join(&rel);
         if let Some(parent) = out.parent() {
@@ -754,7 +760,10 @@ fn unpack_pack(
             done += n as u64;
             if done % (64 << 20) < n as u64 {
                 on_progress(Progress {
-                    id: OSEDIFF.into(), stage: "распаковка".into(), done, total: manifest.bytes
+                    id: OSEDIFF.into(),
+                    stage: tr("распаковка").into(),
+                    done,
+                    total: manifest.bytes,
                 });
             }
         }
@@ -764,11 +773,11 @@ fn unpack_pack(
         seen.insert(name, ());
     }
     if let Some(missing) = manifest.files.keys().find(|k| !seen.contains_key(*k)) {
-        return Err(Error::Pack(format!("в пакете нет файла {missing}")));
+        return Err(Error::Pack(trf("в пакете нет файла {name}", &[("name", &missing)])));
     }
     on_progress(Progress {
         id: OSEDIFF.into(),
-        stage: "распаковка".into(),
+        stage: tr("распаковка").into(),
         done: manifest.bytes,
         total: manifest.bytes,
     });
@@ -780,7 +789,7 @@ fn unpack_pack(
 pub fn check_osediff(layout: &Layout) -> Result<Installed> {
     let (ok, detail) = match run_check(&layout.python(OSEDIFF), OSEDIFF_CHECK, &[], Duration::from_secs(180)) {
         Ok(v) => osediff_verdict(&v),
-        Err(e) => (false, format!("torch не поднялся: {e}")),
+        Err(e) => (false, trf("torch не поднялся: {e}", &[("e", &e)])),
     };
     record_check(layout, OSEDIFF, ok, Some(detail))
 }
@@ -792,22 +801,24 @@ pub fn osediff_verdict(v: &serde_json::Value) -> (bool, String) {
     let torch = v["torch"].as_str().unwrap_or("?");
     let device = v["device"].as_str();
     match (v["cuda"].as_bool() == Some(true), device) {
-        (true, Some(name)) => (true, format!("torch {torch} на {name}")),
+        (true, Some(name)) => (true, trf("torch {torch} на {name}", &[("torch", &torch), ("name", &name)])),
         (_, Some(name)) => {
             let arch = v["arch"].as_str().unwrap_or("?");
             let built: Vec<&str> = v["built"].as_array().into_iter().flatten().filter_map(|a| a.as_str()).collect();
-            let error = v["error"].as_str().unwrap_or("операция на видеокарте не выполнилась");
-            (
-                false,
-                format!(
-                    "torch {torch} не считает на {name} ({arch}; сборка — для {}): {error}. Нужен пакет \
-                     компонента с torch новее",
-                    if built.is_empty() { "?".to_string() } else { built.join(", ") }
-                ),
-            )
+            let error = v["error"].as_str().unwrap_or(tr("операция на видеокарте не выполнилась"));
+            let built = if built.is_empty() { "?".to_string() } else { built.join(", ") };
+            let text = trf(
+                "torch {torch} не считает на {name} ({arch}; сборка — для {built}): {error}. Нужен пакет компонента с torch новее",
+                &[("torch", &torch), ("name", &name), ("arch", &arch), ("built", &built), ("error", &error)],
+            );
+            (false, text)
         }
         (_, None) => {
-            (true, format!("torch {torch} без видеокарты NVIDIA — будет считаться на процессоре, минуты на область"))
+            let text = trf(
+                "torch {torch} без видеокарты NVIDIA — будет считаться на процессоре, минуты на область",
+                &[("torch", &torch)],
+            );
+            (true, text)
         }
     }
 }

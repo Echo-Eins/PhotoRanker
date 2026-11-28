@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 use quick_xml::escape::{escape, unescape};
 use quick_xml::events::Event;
 
+use crate::lang::{tr, trf};
+
 pub const NS_RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
 pub const NS_X: &str = "adobe:ns:meta/";
 pub const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
@@ -60,7 +62,7 @@ pub struct Fields {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("XMP не разобрать: {0}")]
+#[error("{}", trf("XMP не разобрать: {e}", &[("e", .0)]))]
 pub struct XmpError(String);
 
 // --- дерево с исходным текстом ---------------------------------------------------------
@@ -256,7 +258,7 @@ fn parse(text: &str) -> Result<Vec<Node>, XmpError> {
                 push(Node::Element(el), &mut stack, &mut top);
             }
             Event::End(_) => {
-                let (mut el, start) = stack.pop().ok_or_else(|| XmpError("лишний закрывающий тег".into()))?;
+                let (mut el, start) = stack.pop().ok_or_else(|| XmpError(tr("лишний закрывающий тег").into()))?;
                 el.raw_end = Some(slice.to_string());
                 el.raw = Some(text[start..end].to_string());
                 push(Node::Element(el), &mut stack, &mut top);
@@ -266,7 +268,7 @@ fn parse(text: &str) -> Result<Vec<Node>, XmpError> {
         pos = end;
     }
     if !stack.is_empty() {
-        return Err(XmpError("не закрыт элемент".into()));
+        return Err(XmpError(tr("не закрыт элемент").into()));
     }
     Ok(top)
 }
@@ -467,7 +469,7 @@ pub fn merge(text: &str, fields: &Fields) -> Result<String, XmpError> {
     let mut found = vec![];
     find_descriptions(&nodes, &Scope::default(), &mut vec![], &mut found);
     if found.is_empty() {
-        return Err(XmpError("нет rdf:Description".into()));
+        return Err(XmpError(tr("нет rdf:Description").into()));
     }
     let write_regions = !fields.faces.is_empty() && !existing.foreign_regions;
     // убрать наши свойства из всех Description
@@ -643,7 +645,7 @@ const XMP_APP1: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 /// и EXIF. Только для копий (оригиналы не меняются никогда).
 pub fn embed_in_jpeg(jpeg: &[u8], fields: &Fields) -> Result<Vec<u8>, XmpError> {
     if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
-        return Err(XmpError("не JPEG".into()));
+        return Err(XmpError(tr("не JPEG").into()));
     }
     let mut pos = 2;
     let mut insert_at = 2;
@@ -659,7 +661,7 @@ pub fn embed_in_jpeg(jpeg: &[u8], fields: &Fields) -> Result<Vec<u8>, XmpError> 
         let len = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
         let end = pos + 2 + len;
         if end > jpeg.len() {
-            return Err(XmpError("JPEG обрезан".into()));
+            return Err(XmpError(tr("JPEG обрезан").into()));
         }
         let body = &jpeg[pos + 4..end];
         if marker == 0xE1 && body.starts_with(XMP_APP1) {
@@ -686,7 +688,7 @@ pub fn embed_in_jpeg(jpeg: &[u8], fields: &Fields) -> Result<Vec<u8>, XmpError> 
     let mut payload = XMP_APP1.to_vec();
     payload.extend_from_slice(packet.as_bytes());
     if payload.len() + 2 > 0xFFFF {
-        return Err(XmpError("XMP больше 64 КБ — в JPEG не помещается".into()));
+        return Err(XmpError(tr("XMP больше 64 КБ — в JPEG не помещается").into()));
     }
     let mut out = Vec::with_capacity(jpeg.len() + payload.len() + 4);
     out.extend_from_slice(&jpeg[..start]);

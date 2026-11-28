@@ -19,6 +19,7 @@ use tokio::sync::{Mutex, Semaphore, watch};
 
 use crate::client::{ApiError, Client};
 use crate::hash;
+use crate::lang::{tr, trf};
 use crate::scan::{self, Declared, Hashed, Role, SourceFile};
 use crate::state::{self, State};
 
@@ -159,11 +160,11 @@ impl Control {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
-    #[error("отменено")]
+    #[error("{}", tr("отменено"))]
     Cancelled,
     #[error(transparent)]
     Api(#[from] ApiError),
-    #[error("источник: {0}")]
+    #[error("{}", trf("источник: {e}", &[("e", .0)]))]
     Io(#[from] std::io::Error),
     #[error(transparent)]
     State(#[from] state::StateError),
@@ -288,7 +289,7 @@ impl Shared {
     }
 
     /// Повторять запрос при сетевых ошибках, пока не отменят.
-    async fn retry<T, F, Fut>(&self, what: &str, mut call: F) -> Result<T, ImportError>
+    async fn retry<T, F, Fut>(&self, what: &'static str, mut call: F) -> Result<T, ImportError>
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<T, ApiError>>,
@@ -307,7 +308,10 @@ impl Shared {
                     return Ok(v);
                 }
                 Err(e) if e.transient() => {
-                    let text = format!("{what}: {e} — повтор через {} с", delay.as_secs());
+                    let text = trf(
+                        "{what}: {error} — повтор через {s} с",
+                        &[("what", &tr(what)), ("error", &e), ("s", &delay.as_secs())],
+                    );
                     self.update(|p| {
                         p.waiting = Some(text);
                         p.phase = Phase::Waiting;
@@ -563,9 +567,9 @@ async fn hash_files(shared: &Arc<Shared>, files: &[SourceFile]) -> Result<Vec<Ha
                 None => {
                     let (h, n) = hash::hash_file(&scan::absolute(&spec.source, &f.rel))?;
                     if n != f.size {
-                        return Err(ImportError::Io(std::io::Error::other(format!(
-                            "{} изменился во время чтения",
-                            f.rel
+                        return Err(ImportError::Io(std::io::Error::other(trf(
+                            "{path} изменился во время чтения",
+                            &[("path", &f.rel)],
                         ))));
                     }
                     shared.state.store_hash(&spec.volume, &key, f.size, f.mtime_ns, &h)?;
@@ -644,7 +648,7 @@ async fn upload_portion(
         }
     };
     for f in &committed.failed {
-        shared.error(&f.client_path, format!("сервер не смог прочитать файл: {}", f.error));
+        shared.error(&f.client_path, trf("сервер не смог прочитать файл: {error}", &[("error", &f.error)]));
     }
     let failed = failed_paths.lock().await;
     let rows: Vec<(String, u64, i64, String)> = files
@@ -714,14 +718,17 @@ async fn upload_object(shared: &Arc<Shared>, decl: &Declared, mut offset: u64, s
             Err(ApiError::Status { status: 507, message, .. }) => {
                 // нет места на сервере: встать с причиной, «продолжить» — после очистки
                 shared.update(|p| {
-                    p.waiting = Some(format!("на сервере нет места: {message}"));
+                    p.waiting = Some(trf("на сервере нет места: {message}", &[("message", &message)]));
                     p.phase = Phase::Paused;
                 });
                 shared.control.pause();
             }
             Err(e) if e.transient() => {
                 update_chunk(&shared.chunk, |c| (c / 4).max(MIN_CHUNK));
-                let text = format!("загрузка: {e} — повтор через {:.1} с", delay.as_secs_f64());
+                let text = trf(
+                    "загрузка: {error} — повтор через {s} с",
+                    &[("error", &e), ("s", &format!("{:.1}", delay.as_secs_f64()))],
+                );
                 shared.update(|p| {
                     p.waiting = Some(text);
                     p.phase = Phase::Waiting;

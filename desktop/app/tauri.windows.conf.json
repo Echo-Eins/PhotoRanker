@@ -11,8 +11,8 @@
       },
       "nsis": {
         "languages": [
-          "Russian",
-          "English"
+          "English",
+          "Russian"
         ],
         "installMode": "currentUser",
         "installerHooks": "windows/hooks.nsh",

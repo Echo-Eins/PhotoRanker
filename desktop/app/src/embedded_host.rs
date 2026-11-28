@@ -17,8 +17,13 @@ use photoranker_desktop::embedded::{self, Server, Spec};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::lang::{tr, trf};
+
 /// Сколько ждать готовности: первый запуск переносит каталог и греет модули (numba и т. п.).
 const READY_TIMEOUT: Duration = Duration::from_secs(240);
+/// Совет, когда Python сервера не загрузил DLL.
+const NO_VCREDIST: &str = "Нет распространяемого пакета Visual C++ 2015–2022 (x64): переустановите PhotoRanker \
+                           (установщик поставит его) или поставьте пакет с сайта Microsoft.";
 /// Сколько ждать плавной остановки (сервер дописывает текущий кадр анализа).
 pub const STOP_GRACE: Duration = Duration::from_secs(25);
 
@@ -138,13 +143,9 @@ impl Host {
                 Ok(url)
             }
             Err(e) => {
-                let mut detail = format!("{e}\nЖурнал: {}", self.spec.log().display());
+                let mut detail = trf("{error}\nЖурнал: {path}", &[("error", &e), ("path", &self.spec.log().display())]);
                 if detail.contains("DLL load failed") {
-                    detail.insert_str(
-                        0,
-                        "Нет распространяемого пакета Visual C++ 2015–2022 (x64): переустановите PhotoRanker \
-                         (установщик поставит его) или поставьте пакет с сайта Microsoft.\n\n",
-                    );
+                    detail.insert_str(0, &format!("{}\n\n", tr(NO_VCREDIST)));
                 }
                 let _ = tauri::async_runtime::spawn_blocking(move || server.stop(Duration::from_secs(5))).await;
                 self.set_phase(handle, Phase::Failed { detail: detail.clone() });
@@ -194,12 +195,13 @@ impl Host {
                     let tail = me.server.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|s| s.log_tail(15));
                     me.server.lock().unwrap_or_else(|e| e.into_inner()).take();
                     me.busy.store(false, Ordering::Relaxed);
-                    let detail = format!("сервер завершился ({code})\n{}", tail.unwrap_or_default());
+                    let tail = tail.unwrap_or_default();
+                    let detail = trf("сервер завершился ({code})\n{tail}", &[("code", &code), ("tail", &tail)]);
                     me.set_phase(&handle, Phase::Failed { detail });
                     crate::notify(
                         &handle,
-                        "Сервер остановился",
-                        "Откройте PhotoRanker — там причина и «Перезапустить»",
+                        tr("Сервер остановился"),
+                        tr("Откройте PhotoRanker — там причина и «Перезапустить»"),
                     );
                     return;
                 }
@@ -251,9 +253,9 @@ pub fn status(host: &Host) -> Status {
         components: vec![
             ComponentView {
                 id: CUDA,
-                title: "Ускорение NVIDIA (CUDA)",
-                description: "Анализ и исправление резкости на CUDA вместо DirectML — на видеокартах NVIDIA \
-                              заметно быстрее. Нужен драйвер NVIDIA 580 или новее. Скачивается с PyPI.",
+                title: tr("Ускорение NVIDIA (CUDA)"),
+                description: tr("Анализ и исправление резкости на CUDA вместо DirectML — на видеокартах NVIDIA \
+                                 заметно быстрее. Нужен драйвер NVIDIA 580 или новее. Скачивается с PyPI."),
                 source: "download",
                 size: cuda_size,
                 recommended: comp::nvidia_present(),
@@ -261,10 +263,10 @@ pub fn status(host: &Host) -> Status {
             },
             ComponentView {
                 id: OSEDIFF,
-                title: "Улучшить детали (ИИ)",
-                description: "OSEDiff: резкость мягким областям и увеличение до ×4 (детали дорисовывает \
-                              нейросеть). Ставится из файла пакета PhotoRanker-osediff-*.zip, около 7 ГБ; \
-                              нужна видеокарта NVIDIA.",
+                title: tr("Улучшить детали (ИИ)"),
+                description: tr("OSEDiff: резкость мягким областям и увеличение до ×4 (детали дорисовывает \
+                                 нейросеть). Ставится из файла пакета PhotoRanker-osediff-*.zip, около 7 ГБ; \
+                                 нужна видеокарта NVIDIA."),
                 source: "file",
                 size: 0,
                 recommended: comp::nvidia_present(),
@@ -279,7 +281,7 @@ pub fn install(host: Arc<Host>, handle: AppHandle, id: String, pack: Option<Path
     let cancel = {
         let mut slot = host.install.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_some() {
-            return Err("уже ставится другой компонент".into());
+            return Err(tr("уже ставится другой компонент").into());
         }
         let c = Arc::new(AtomicBool::new(false));
         *slot = Some(c.clone());
@@ -317,19 +319,21 @@ async fn run_install(
     let installed = match id {
         CUDA => comp::install_cuda(&layout, cancel, report).await.map_err(|e| e.to_string()),
         OSEDIFF => {
-            let pack = pack.ok_or("не выбран файл пакета")?;
+            let pack = pack.ok_or(tr("не выбран файл пакета"))?;
             let l = layout.clone();
             tauri::async_runtime::spawn_blocking(move || comp::install_osediff(&l, &pack, &cancel, report))
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string())
         }
-        other => Err(format!("нет компонента {other}")),
+        other => Err(trf("нет компонента {id}", &[("id", &other)])),
     };
     let checked = match installed {
         Ok(_) => {
-            let _ = handle
-                .emit("component-progress", Progress { id: id.into(), stage: "проверка".into(), done: 0, total: 0 });
+            let _ = handle.emit(
+                "component-progress",
+                Progress { id: id.into(), stage: tr("проверка").into(), done: 0, total: 0 },
+            );
             let l = layout.clone();
             let which = id.to_string();
             tauri::async_runtime::spawn_blocking(move || match which.as_str() {
@@ -355,7 +359,7 @@ pub fn cancel(host: &Host) {
 
 pub async fn remove(host: &Arc<Host>, handle: &AppHandle, id: &str) -> Result<(), String> {
     if host.install.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
-        return Err("идёт установка компонента".into());
+        return Err(tr("идёт установка компонента").into());
     }
     host.stop(handle).await;
     let removed = host.spec.layout().remove(id).map_err(|e| e.to_string());

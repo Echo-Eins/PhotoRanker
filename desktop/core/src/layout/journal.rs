@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::fsops::{self, FileId};
 use super::{Action, How, LayoutError, Mode, Plan};
 use crate::hash;
+use crate::lang::{Lang, trf};
 use crate::names::numbered;
 use crate::state::{self, State};
 use crate::xmp;
@@ -92,10 +93,11 @@ impl Done {
     }
 }
 
+/// Строка журнала. `lang` в начале — язык имён на диске; в журналах до него его нет — русский.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "line", rename_all = "snake_case")]
 enum Line {
-    Begin { v: u32, shoot_id: String, revision: i64, mode: Mode, root: PathBuf, at: String },
+    Begin { v: u32, shoot_id: String, revision: i64, mode: Mode, root: PathBuf, at: String, lang: Option<Lang> },
     Intent { seq: usize, done: Done },
     Done { seq: usize },
     End { at: String, ok: bool },
@@ -260,6 +262,7 @@ pub fn apply(plan: &Plan, state: Option<&State>, progress: &dyn Fn(usize, usize)
         mode: plan.mode,
         root: root.clone(),
         at: state::now(),
+        lang: Some(plan.lang),
     })?;
     for d in pre_dirs {
         let seq = w.seq;
@@ -536,7 +539,8 @@ impl Ctx<'_> {
                     Some(b) => match fs::read_to_string(b).ok().and_then(|t| xmp::merge(&t, f).ok()) {
                         Some(t) => t,
                         None => {
-                            self.report.warnings.push(format!("XMP {} не разобрать — записан новый", b.display()));
+                            let text = trf("XMP {path} не разобрать — записан новый", &[("path", &b.display())]);
+                            self.report.warnings.push(text);
                             xmp::new_sidecar(f)
                         }
                     },
@@ -556,14 +560,18 @@ impl Ctx<'_> {
                 fsops::write_new(&backup, &old)?;
                 let Some(new) = self.content_for(a, &old) else {
                     // чужой нечитаемый XMP не трогается
-                    self.report.warnings.push(format!("{}: XMP не разобрать — оставлен как есть", path.display()));
+                    let text = trf("{path}: XMP не разобрать — оставлен как есть", &[("path", &path.display())]);
+                    self.report.warnings.push(text);
                     fs::remove_file(&backup)?;
                     return Ok(Done::Edit { path, before: before.clone(), backup, mtime_ns, after: before });
                 };
                 fsops::replace_contents(&path, &new, None)?;
                 Done::Edit { path, before, backup, mtime_ns, after: hash::hash_bytes(&new) }
             }
-            (a, d) => return Err(LayoutError::Invalid(format!("внутренняя ошибка: {a:?} → {d:?}"))),
+            (a, d) => {
+                let text = trf("внутренняя ошибка: {a} → {d}", &[("a", &format!("{a:?}")), ("d", &format!("{d:?}"))]);
+                return Err(LayoutError::Invalid(text));
+            }
         })
     }
 }
@@ -636,7 +644,7 @@ pub fn undo(journal_or_root: &Path, state: Option<&State>) -> Result<UndoReport,
     let chain = chain(&root)?;
     let mut r = UndoReport { root: root.clone(), journals: chain.len(), ..Default::default() };
     if chain.is_empty() {
-        return Err(LayoutError::Invalid(format!("в {} нет журналов раскладки", root.display())));
+        return Err(LayoutError::Invalid(trf("в {path} нет журналов раскладки", &[("path", &root.display())])));
     }
     // история — в состоянии приложения: журналы уйдут вместе с папкой
     let history = state.and_then(State::dir).map(|d| d.join("layouts"));
@@ -702,7 +710,26 @@ fn find_root(p: &Path) -> Result<PathBuf, LayoutError> {
         }
         cur = c.parent();
     }
-    Err(LayoutError::Invalid(format!("{} — не раскладка PhotoRanker", p.display())))
+    Err(LayoutError::Invalid(trf("{path} — не раскладка PhotoRanker", &[("path", &p.display())])))
+}
+
+/// Язык имён прежней раскладки в папке съёмки (по первому журналу); None — журналов нет.
+pub fn layout_lang(root: &Path) -> Option<Lang> {
+    let dir = root.join(JOURNAL_DIR);
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+        .collect();
+    files.sort();
+    let first = files.into_iter().next()?;
+    let line = BufReader::new(File::open(first).ok()?).lines().next()?.ok()?;
+    match serde_json::from_str::<Line>(&line) {
+        Ok(Line::Begin { lang, .. }) => Some(lang.unwrap_or_default()),
+        // начало не прочесть — раскладка всё равно есть, а журналы без языка — русские
+        _ => Some(Lang::Ru),
+    }
 }
 
 /// Раскладки папки (папки съёмки или папки, где лежат папки съёмок).

@@ -407,6 +407,89 @@ fn names_and_template() {
     assert!(names(&r2.root.join("Отбор")).contains(&"2026-10-07_12-00-00_001-1.JPG".to_string()));
 }
 
+/// У всего, что раскладка пишет на диск, есть английское имя (и в таблице нет лишнего).
+#[test]
+fn on_disk_texts_are_translated() {
+    let mut used: Vec<String> = View::ALL.iter().map(|v| v.folder_ru().to_string()).collect();
+    used.extend(["best", "keep", "review", "reject", "duplicate", "?"].map(|v| decision_word(v).to_string()));
+    // on_disk(lang, "…") — и в одну строку, и разбитый rustfmt; word("…") — то же в XMP
+    for src in [include_str!("mod.rs"), include_str!("report.rs")] {
+        for open in ["lang,", "word("] {
+            used.extend(crate::lang::source_keys(src, open));
+        }
+    }
+    for key in &used {
+        assert!(ON_DISK_EN.iter().any(|(k, _)| k == key), "нет перевода: {key}");
+    }
+    for (ru, _) in ON_DISK_EN {
+        assert!(used.iter().any(|u| u == ru), "не используется: {ru}");
+    }
+}
+
+/// Новая раскладка — с именами на языке интерфейса; прежняя в той же папке остаётся на своём
+/// языке: повтор не кладёт второе дерево рядом.
+#[test]
+fn names_follow_layout_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, m) = sample(dir.path());
+    let en = |mode| Options { lang: Lang::En, ..opts(mode) };
+    // новая раскладка по-английски
+    let target = dir.path().join("Photos");
+    fs::create_dir(&target).unwrap();
+    let p = plan(&m, &source, &target, &en(Mode::Library), Some(b"csv".to_vec())).unwrap();
+    assert_eq!((p.lang, p.root.clone()), (Lang::En, target.join("2026-10-07 Свадьба Ани")));
+    let r = apply(&p, None, &|_, _| {}).unwrap();
+    assert_eq!(
+        names(&r.root),
+        ["Best", "Events", "Originals", "People", "Rejected", "Selected", "Series", "_PhotoRanker"]
+    );
+    assert!(r.root.join("_PhotoRanker/culling.csv").is_file());
+    let x = crate::xmp::read(&fs::read_to_string(r.root.join("Best/IMG_0001.JPG.xmp")).unwrap()).unwrap();
+    assert!(x.subject.contains(&"Best".to_string()) && x.hierarchical.contains(&"PhotoRanker|Series|001".to_string()));
+    assert!(
+        x.hierarchical.contains(&"People|Анна".to_string())
+            && x.hierarchical.contains(&"PhotoRanker|Decision|Best".to_string())
+    );
+    let html = fs::read_to_string(r.root.join("_PhotoRanker/index.html")).unwrap();
+    assert!(html.contains("<html lang=\"en\">") && html.contains("Series 001") && html.contains("4 photos"), "{html}");
+    assert_eq!(layout_lang(&r.root), Some(Lang::En));
+    // русская раскладка, повтор при английском интерфейсе — те же имена, ничего нового
+    let ru_target = dir.path().join("Фото");
+    fs::create_dir(&ru_target).unwrap();
+    let first = apply(&plan(&m, &source, &ru_target, &opts(Mode::Library), None).unwrap(), None, &|_, _| {}).unwrap();
+    let tree = snapshot(&ru_target);
+    assert_eq!(existing_lang(&m, &ru_target, &en(Mode::Library)), Some(Lang::Ru));
+    let again = plan(&m, &source, &ru_target, &en(Mode::Library), None).unwrap();
+    assert_eq!((again.lang, &again.root), (Lang::Ru, &first.root));
+    let second = apply(&again, None, &|_, _| {}).unwrap();
+    assert_eq!((second.created, second.removed), (0, 0), "{second:?}");
+    let without_journals = |t: BTreeMap<PathBuf, Entry>| -> BTreeMap<PathBuf, Entry> {
+        t.into_iter().filter(|(k, _)| !k.to_string_lossy().contains("journal")).collect()
+    };
+    assert_eq!(without_journals(snapshot(&ru_target)), without_journals(tree), "дерево то же");
+    // журнал до языка (старое приложение) — русский
+    let journal = &first.journal;
+    let text = fs::read_to_string(journal).unwrap().replacen(",\"lang\":\"ru\"", "", 1);
+    fs::write(journal, text).unwrap();
+    assert_eq!(layout_lang(&first.root), Some(Lang::Ru));
+    // без даты съёмки имя папки различается языком: прежняя находится и по русскому имени
+    let mut raw = m.raw.clone();
+    for p in raw["photos"].as_array_mut().unwrap() {
+        p["capture"]["time"] = serde_json::Value::Null;
+    }
+    let undated = Manifest::from_value(raw).unwrap();
+    let t3 = dir.path().join("t3");
+    fs::create_dir(&t3).unwrap();
+    let ru = apply(&plan(&undated, &source, &t3, &opts(Mode::Library), None).unwrap(), None, &|_, _| {}).unwrap();
+    assert_eq!(ru.root, t3.join("без даты Свадьба Ани"));
+    let p3 = plan(&undated, &source, &t3, &en(Mode::Library), None).unwrap();
+    assert_eq!((p3.lang, &p3.root), (Lang::Ru, &ru.root));
+    // отменили — следующая раскладка снова на языке интерфейса
+    undo(&ru.root, None).unwrap();
+    let p4 = plan(&undated, &source, &t3, &en(Mode::Library), None).unwrap();
+    assert_eq!((p4.lang, p4.root), (Lang::En, t3.join("no date Свадьба Ани")));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 24, .. ProptestConfig::default() })]
     #[test]

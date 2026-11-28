@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::tr;
+
 /// Тот же файл на диске: том и номер файла.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileId {
@@ -118,7 +120,7 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
         // раскладки — проверка и переименование, окно гонки — только с самим собой
         Some(libc::EINVAL) | Some(libc::ENOSYS) => {
             if fs::symlink_metadata(to).is_ok() {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "имя занято"));
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, tr("имя занято")));
             }
             fs::rename(from, to)
         }
@@ -129,7 +131,7 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(all(unix, not(target_os = "linux")))]
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     if fs::symlink_metadata(to).is_ok() {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, "имя занято"));
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, tr("имя занято")));
     }
     fs::rename(from, to)
 }
@@ -165,7 +167,7 @@ fn temp_name(dir: &Path) -> PathBuf {
 /// и записанного (и с ожидаемым хэшем, если он известен), время изменения — как у
 /// исходного, переименование без замены. Возвращает хэш.
 pub fn copy_verified(src: &Path, dst: &Path, expected: Option<&str>) -> io::Result<String> {
-    let dir = dst.parent().ok_or_else(|| io::Error::other("у пути нет папки"))?;
+    let dir = dst.parent().ok_or_else(|| io::Error::other(tr("у пути нет папки")))?;
     let tmp = temp_name(dir);
     let result = (|| {
         let mut input = File::open(src)?;
@@ -191,12 +193,12 @@ pub fn copy_verified(src: &Path, dst: &Path, expected: Option<&str>) -> io::Resu
         drop(out);
         let (written, _) = crate::hash::hash_file(&tmp)?;
         if written != read_hash {
-            return Err(io::Error::other("копия не совпала с прочитанным (диск?)"));
+            return Err(io::Error::other(tr("копия не совпала с прочитанным (диск?)")));
         }
         if let Some(exp) = expected
             && exp != read_hash
         {
-            return Err(io::Error::other("исходный файл изменился с загрузки на сервер"));
+            return Err(io::Error::other(tr("исходный файл изменился с загрузки на сервер")));
         }
         rename_noreplace(&tmp, dst)?;
         sync_dir(dir);
@@ -210,7 +212,7 @@ pub fn copy_verified(src: &Path, dst: &Path, expected: Option<&str>) -> io::Resu
 
 /// Записать новый файл (XMP, отчёт) — через временное имя, без замены.
 pub fn write_new(dst: &Path, data: &[u8]) -> io::Result<()> {
-    let dir = dst.parent().ok_or_else(|| io::Error::other("у пути нет папки"))?;
+    let dir = dst.parent().ok_or_else(|| io::Error::other(tr("у пути нет папки")))?;
     let tmp = temp_name(dir);
     let result = (|| {
         let mut out = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
@@ -228,7 +230,7 @@ pub fn write_new(dst: &Path, data: &[u8]) -> io::Result<()> {
 /// Заменить содержимое существующего файла (свой или чужой XMP) атомарно, сохранив права
 /// и, если задано, время изменения.
 pub fn replace_contents(path: &Path, data: &[u8], mtime: Option<SystemTime>) -> io::Result<()> {
-    let dir = path.parent().ok_or_else(|| io::Error::other("у пути нет папки"))?;
+    let dir = path.parent().ok_or_else(|| io::Error::other(tr("у пути нет папки")))?;
     let perms = fs::metadata(path)?.permissions();
     let tmp = temp_name(dir);
     let result = (|| {

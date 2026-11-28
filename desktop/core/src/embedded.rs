@@ -16,14 +16,15 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::components::{self, CUDA, Layout, OSEDIFF};
+use crate::lang::trf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Io(#[from] std::io::Error),
-    #[error("сервер не запустился: {0}")]
+    #[error("{}", trf("сервер не запустился: {e}", &[("e", .0)]))]
     Exited(String),
-    #[error("сервер не ответил за {0} с")]
+    #[error("{}", trf("сервер не ответил за {s} с", &[("s", .0)]))]
     Timeout(u64),
 }
 
@@ -80,10 +81,9 @@ impl Spec {
         }
         match need.iter().find(|p| !p.exists()) {
             None => Ok(()),
-            Some(missing) => Err(format!(
-                "установка неполная: нет {}. Переустановите PhotoRanker и проверьте, хватает ли места на \
-                 диске (программе нужно около 3 ГБ)",
-                missing.display()
+            Some(missing) => Err(trf(
+                "установка неполная: нет {path}. Переустановите PhotoRanker и проверьте, хватает ли места на диске (программе нужно около 3 ГБ)",
+                &[("path", &missing.display())],
             )),
         }
     }

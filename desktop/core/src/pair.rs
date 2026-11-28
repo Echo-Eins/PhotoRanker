@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::client::{ApiError, Client, Endpoint};
+use crate::lang::tr;
 use crate::secrets::{SecretError, Secrets};
 use crate::state::{self, Server, State, StateError};
 
@@ -30,7 +31,7 @@ pub struct PairLink {
 
 impl PairLink {
     pub fn parse(link: &str) -> Result<PairLink, PairError> {
-        let bad = || PairError::Invalid("это не ссылка сопряжения PhotoRanker".into());
+        let bad = || PairError::Invalid(tr("это не ссылка сопряжения PhotoRanker").into());
         let url = url::Url::parse(link.trim()).map_err(|_| bad())?;
         if url.scheme() != "photoranker" || url.host_str() != Some("pair") {
             return Err(bad());
@@ -48,10 +49,10 @@ impl PairLink {
             }
         }
         if !valid_code(&out.code) {
-            return Err(PairError::Invalid("в ссылке нет кода сопряжения".into()));
+            return Err(PairError::Invalid(tr("в ссылке нет кода сопряжения").into()));
         }
         if out.fingerprint.as_deref().is_some_and(|f| f.len() != 64 || !f.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err(PairError::Invalid("отпечаток в ссылке испорчен".into()));
+            return Err(PairError::Invalid(tr("отпечаток в ссылке испорчен").into()));
         }
         Ok(out)
     }
@@ -103,7 +104,7 @@ pub async fn pair(
     device_name: &str,
 ) -> Result<Server, PairError> {
     if !valid_code(code) {
-        return Err(PairError::Invalid("код сопряжения — 6 цифр с экрана сервера".into()));
+        return Err(PairError::Invalid(tr("код сопряжения — 6 цифр с экрана сервера").into()));
     }
     let endpoint =
         Endpoint { url: url.trim_end_matches('/').to_string(), fingerprint: Some(fingerprint.to_ascii_lowercase()) };
@@ -131,11 +132,11 @@ pub async fn pair(
 pub async fn connect_local(state: &State, url: &str) -> Result<Server, PairError> {
     let endpoint = Endpoint { url: url.trim_end_matches('/').to_string(), fingerprint: None };
     if !crate::client::is_loopback_url(&endpoint.url) {
-        return Err(PairError::Invalid("без сопряжения — только сервер этого компьютера".into()));
+        return Err(PairError::Invalid(tr("без сопряжения — только сервер этого компьютера").into()));
     }
     let info: ServerInfo = Client::new(&endpoint, None)?.get("/api/v1/server").await?;
     if !info.local {
-        return Err(PairError::Invalid("сервер не признал этот компьютер своим".into()));
+        return Err(PairError::Invalid(tr("сервер не признал этот компьютер своим").into()));
     }
     let server = Server {
         id: info.server_id,

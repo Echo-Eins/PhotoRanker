@@ -50,8 +50,8 @@
       },
       "nsis": {
         "languages": [
-          "Russian",
-          "English"
+          "English",
+          "Russian"
         ],
         "installMode": "currentUser"
       }

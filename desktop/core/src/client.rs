@@ -18,20 +18,24 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::lang::{self, Lang, tr, trf};
+
 /// Заголовок против CSRF: без него сервер не примет изменяющий запрос (docs/SERVER.md, 10).
 pub const CSRF_HEADER: &str = "X-PhotoRanker";
+/// Язык ответов сервера (docs/I18N.md): ошибки, имена групп, причины решений в манифесте.
+pub const LANG_HEADER: &str = "x-photoranker-lang";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
-    #[error("сервер не отвечает: {0}")]
+    #[error("{}", trf("сервер не отвечает: {e}", &[("e", .0)]))]
     Network(String),
-    #[error("сертификат сервера не тот, что при сопряжении: подмена или сервер переустановлен")]
+    #[error("{}", tr("сертификат сервера не тот, что при сопряжении: подмена или сервер переустановлен"))]
     Pinning,
-    #[error("нужно сопряжение заново: сервер не принял токен устройства")]
+    #[error("{}", tr("нужно сопряжение заново: сервер не принял токен устройства"))]
     Unauthorized,
     #[error("{message}")]
     Status { status: u16, message: String, retry_after: Option<u64>, upload_offset: Option<u64> },
-    #[error("ответ сервера не разобрать: {0}")]
+    #[error("{}", trf("ответ сервера не разобрать: {e}", &[("e", .0)]))]
     Decode(String),
 }
 
@@ -159,6 +163,8 @@ pub struct Client {
     http: reqwest::Client,
     base: String,
     token: Option<String>,
+    /// Язык ответов; None — текущий язык приложения.
+    lang: Option<Lang>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -181,7 +187,7 @@ impl Client {
     /// уходят никуда.
     pub fn new(endpoint: &Endpoint, token: Option<String>) -> Result<Client> {
         let (http, _) = build(endpoint, endpoint.fingerprint.clone(), false)?;
-        Ok(Client { http, base: endpoint.url.trim_end_matches('/').to_string(), token })
+        Ok(Client { http, base: endpoint.url.trim_end_matches('/').to_string(), token, lang: None })
     }
 
     pub fn base(&self) -> &str {
@@ -196,6 +202,11 @@ impl Client {
         Client { token, ..self.clone() }
     }
 
+    /// Ответы на заданном языке, а не на текущем (манифест прежней раскладки).
+    pub fn with_lang(&self, lang: Lang) -> Client {
+        Client { lang: Some(lang), ..self.clone() }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
     }
@@ -208,7 +219,7 @@ impl Client {
         if method != Method::GET && method != Method::HEAD {
             rb = rb.header(CSRF_HEADER, "1");
         }
-        rb
+        rb.header(LANG_HEADER, self.lang.unwrap_or_else(lang::current).code())
     }
 
     async fn send(&self, rb: reqwest::RequestBuilder) -> Result<reqwest::Response> {
@@ -335,7 +346,7 @@ fn build(endpoint: &Endpoint, expected: Option<String>, probe: bool) -> Result<(
         pinned = Some(verifier);
     } else if !is_loopback_url(&endpoint.url) {
         // токен по открытому HTTP в сети не отправляется никогда
-        return Err(ApiError::Network("по сети — только HTTPS".into()));
+        return Err(ApiError::Network(tr("по сети — только HTTPS").into()));
     }
     let http = builder.build().map_err(|e| ApiError::Network(describe(&e)))?;
     Ok((http, pinned))
@@ -365,7 +376,7 @@ pub async fn probe(url: &str) -> Result<(String, Health)> {
     let health: Health = json(check(resp).await?).await?;
     let seen = pinned
         .and_then(|p| p.seen.lock().unwrap_or_else(|e| e.into_inner()).clone())
-        .ok_or_else(|| ApiError::Network("сертификат не получен".into()))?;
+        .ok_or_else(|| ApiError::Network(tr("сертификат не получен").into()))?;
     Ok((seen, health))
 }
 
@@ -406,7 +417,9 @@ async fn check(resp: reqwest::Response) -> Result<reqwest::Response> {
             })
         })
         .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| if text.is_empty() { format!("ошибка {}", status.as_u16()) } else { text.clone() });
+        .unwrap_or_else(|| {
+            if text.is_empty() { trf("ошибка {status}", &[("status", &status.as_u16())]) } else { text.clone() }
+        });
     Err(ApiError::Status { status: status.as_u16(), message, retry_after, upload_offset })
 }
 

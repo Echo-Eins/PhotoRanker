@@ -9,6 +9,8 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::lang::trf;
+
 const MIGRATIONS: &[&str] = &[
     // 1
     r#"
@@ -88,11 +90,17 @@ pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
 
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
-    #[error("состояние приложения: {0}")]
+    #[error("{}", trf("состояние приложения: {e}", &[("e", .0)]))]
     Sql(#[from] rusqlite::Error),
-    #[error("состояние приложения: {0}")]
+    #[error("{}", trf("состояние приложения: {e}", &[("e", .0)]))]
     Io(#[from] std::io::Error),
-    #[error("состояние приложения новее этой версии ({found} > {SCHEMA_VERSION}): обновите приложение")]
+    #[error(
+        "{}",
+        trf("состояние приложения новее этой версии ({found} > {have}): обновите приложение", &[
+            ("found", .found),
+            ("have", &SCHEMA_VERSION)
+        ])
+    )]
     TooNew { found: usize },
 }
 

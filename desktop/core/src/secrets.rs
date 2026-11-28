@@ -9,13 +9,18 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use crate::lang::trf;
+
 const SERVICE: &str = "photoranker-desktop";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("хранилище секретов ОС недоступно ({0}): сопряжение будет действовать до выхода из приложения")]
+    #[error(
+        "{}",
+        trf("хранилище секретов ОС недоступно ({e}): сопряжение будет действовать до выхода из приложения", &[("e", .0)])
+    )]
     Unavailable(String),
-    #[error("хранилище секретов: {0}")]
+    #[error("{}", trf("хранилище секретов: {e}", &[("e", .0)]))]
     Other(String),
 }
 
@@ -162,7 +167,7 @@ fn os_delete(key: &str) -> Result<(), SecretError> {
 
 #[cfg(not(any(target_os = "linux", windows)))]
 fn os_probe() -> Result<(), SecretError> {
-    Err(SecretError::Unavailable("эта система пока не поддерживается".into()))
+    Err(SecretError::Unavailable(crate::lang::tr("эта система пока не поддерживается").into()))
 }
 #[cfg(not(any(target_os = "linux", windows)))]
 fn os_get(_: &str) -> Result<Option<String>, SecretError> {

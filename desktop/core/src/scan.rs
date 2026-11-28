@@ -67,7 +67,7 @@ pub fn mtime_ns(meta: &fs::Metadata) -> i64 {
 pub fn scan(root: &Path) -> io::Result<Vec<SourceFile>> {
     let meta = fs::metadata(root)?;
     if !meta.is_dir() {
-        return Err(io::Error::new(io::ErrorKind::NotADirectory, "источник — не папка"));
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, crate::lang::tr("источник — не папка")));
     }
     let mut out = Vec::new();
     let walker = walkdir::WalkDir::new(root).follow_links(false).sort_by_file_name().into_iter().filter_entry(|e| {
@@ -101,7 +101,7 @@ pub fn scan(root: &Path) -> io::Result<Vec<SourceFile>> {
 }
 
 pub fn relative(root: &Path, path: &Path) -> io::Result<String> {
-    let rel = path.strip_prefix(root).map_err(|_| io::Error::other("файл вне источника"))?;
+    let rel = path.strip_prefix(root).map_err(|_| io::Error::other(crate::lang::tr("файл вне источника")))?;
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     Ok(parts.join("/"))
 }

@@ -13,11 +13,60 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::lang::{self, Lang, tr, trf};
 use crate::manifest::{Manifest, Photo};
 use crate::names::{clean_name, numbered};
 use crate::xmp;
 
-pub use journal::{ApplyReport, LayoutEntry, UndoReport, apply, list, undo};
+pub use journal::{ApplyReport, LayoutEntry, UndoReport, apply, layout_lang, list, undo};
+
+/// Что раскладка пишет на диск, по-английски: имена папок, запасные имена, слова XMP, отчёт.
+/// Имена папок и запасные имена не менять: по ним повтор узнаёт своё прежнее (иначе рядом
+/// легло бы второе дерево), и язык у раскладки — свой, записанный в её журнал.
+const ON_DISK_EN: &[(&str, &str)] = &[
+    // папки
+    ("Оригиналы", "Originals"),
+    ("Лучшие", "Best"),
+    ("Отбор", "Selected"),
+    ("На проверку", "Review"),
+    ("Брак", "Rejected"),
+    ("Серии", "Series"),
+    ("События", "Events"),
+    ("Люди", "People"),
+    ("Места", "Places"),
+    ("Животные", "Animals"),
+    ("Альбомы", "Albums"),
+    ("Коллекции", "Collections"),
+    ("отбор.csv", "culling.csv"),
+    // запасные имена
+    ("без даты", "no date"),
+    ("Съёмка", "Shoot"),
+    ("Кадр", "Photo"),
+    ("Без имени", "Untitled"),
+    // слова XMP: решение и разделы ключевых слов
+    ("Лучший", "Best"),
+    ("Оставить", "Keep"),
+    ("Дубликат", "Duplicate"),
+    ("Решение", "Decision"),
+    ("Серия", "Series"),
+    ("Находки", "Issues"),
+    // отчёт
+    (
+        "кадров {n} · лучших {best} · оставить {keep} · на проверку {review} · брак {reject} · дубликатов {duplicate} · ревизия {revision}",
+        "{n} photos · {best} best · {keep} keep · {review} to review · {reject} rejected · {duplicate} duplicates · revision {revision}",
+    ),
+    ("Одиночные кадры", "Single photos"),
+    ("Серия {no} · {name}", "Series {no} · {name}"),
+    (
+        "Отчёт PhotoRanker. Решения хранятся на сервере; эта страница — снимок на момент раскладки.",
+        "PhotoRanker report. Decisions are kept on the server; this page is a snapshot taken at layout time.",
+    ),
+];
+
+/// Текст на диске на языке раскладки.
+pub fn on_disk(lang: Lang, ru: &'static str) -> &'static str {
+    lang::lookup(lang, ON_DISK_EN, ru)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
@@ -107,7 +156,12 @@ impl View {
         View::Collections,
     ];
 
-    pub fn folder(self) -> &'static str {
+    /// Папка вида на языке раскладки.
+    pub fn folder(self, lang: Lang) -> &'static str {
+        on_disk(lang, self.folder_ru())
+    }
+
+    fn folder_ru(self) -> &'static str {
         match self {
             View::Best => "Лучшие",
             View::Selected => "Отбор",
@@ -130,6 +184,9 @@ pub struct Options {
     pub views: BTreeSet<View>,
     pub labels: LabelSet,
     pub embed_xmp: bool,
+    /// Язык имён на диске для новой раскладки (язык интерфейса); у прежней раскладки в той же
+    /// папке остаётся её язык.
+    pub lang: Lang,
     /// Начало путей клиента в манифесте (имя карты или папки): отрезается, остаток — путь
     /// внутри источника.
     pub client_root: String,
@@ -147,6 +204,7 @@ impl Default for Options {
             views: View::ALL.into_iter().collect(),
             labels: LabelSet::parse("en").expect("набор"),
             embed_xmp: false,
+            lang: Lang::Ru,
             client_root: String::new(),
             folder_template: "{дата} {съёмка}".into(),
             file_template: String::new(),
@@ -211,6 +269,9 @@ pub struct Plan {
     pub shoot_id: String,
     pub revision: i64,
     pub mode: Mode,
+    /// Язык имён на диске (пишется в журнал).
+    #[serde(default)]
+    pub lang: Lang,
     pub root: PathBuf,
     pub actions: Vec<Action>,
     #[serde(skip)]
@@ -295,8 +356,10 @@ impl Plan {
                 let rel = d.strip_prefix(base).unwrap_or(&d);
                 let depth = rel.components().count().saturating_sub(1);
                 let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let extra = if side > 0 { format!(", XMP и отчёт: {side}") } else { String::new() };
-                format!("{}{name}/ — {files} файлов{extra}", "  ".repeat(depth))
+                let extra = if side > 0 { trf(", XMP и отчёт: {n}", &[("n", &side)]) } else { String::new() };
+                let line =
+                    trf("{name}/ — файлов: {files}{extra}", &[("name", &name), ("files", &files), ("extra", &extra)]);
+                format!("{}{line}", "  ".repeat(depth))
             })
             .collect()
     }
@@ -313,11 +376,16 @@ pub enum LayoutError {
 }
 
 /// Поля шаблона для кадра.
-fn fields_for(m: &Manifest, p: &Photo, series_no: &HashMap<String, usize>) -> BTreeMap<&'static str, String> {
+fn fields_for(
+    m: &Manifest,
+    p: &Photo,
+    series_no: &HashMap<String, usize>,
+    lang: Lang,
+) -> BTreeMap<&'static str, String> {
     let mut f = BTreeMap::new();
     let time = p.capture.time.as_deref().unwrap_or("");
     let (date, clock) = time.split_once('T').unwrap_or((time, ""));
-    f.insert("дата", if date.is_empty() { "без даты".into() } else { date.to_string() });
+    f.insert("дата", if date.is_empty() { on_disk(lang, "без даты").into() } else { date.to_string() });
     f.insert("время", clock.get(..8).unwrap_or("").replace(':', "-"));
     f.insert("съёмка", m.shoot.name.clone());
     f.insert(
@@ -358,8 +426,27 @@ struct Frame<'a> {
     files: Vec<(PathBuf, String, Option<String>, u64, bool)>,
 }
 
+/// Имя папки съёмки на языке `lang` (запасные «без даты», «Съёмка»).
+fn root_name(m: &Manifest, o: &Options, lang: Lang) -> String {
+    let first = m.photos.iter().filter_map(|p| p.capture.time.as_deref()).min().unwrap_or("");
+    let mut fields = BTreeMap::new();
+    let date = first.split('T').next().filter(|d| !d.is_empty()).unwrap_or(on_disk(lang, "без даты"));
+    fields.insert("дата", date.to_string());
+    fields.insert("съёмка", m.shoot.name.clone());
+    clean_name(&expand(&o.folder_template, &fields), on_disk(lang, "Съёмка"))
+}
+
+/// Язык прежней раскладки этой съёмки в `target` (по её журналу); None — раскладки там нет.
+/// Сначала — папка съёмки на языке `o.lang`, потом на остальных: имя папки различается
+/// только запасным «без даты».
+pub fn existing_lang(m: &Manifest, target: &Path, o: &Options) -> Option<Lang> {
+    let order = std::iter::once(o.lang).chain(Lang::ALL.into_iter().filter(|l| *l != o.lang));
+    order.into_iter().find_map(|lang| layout_lang(&target.join(root_name(m, o, lang))))
+}
+
 /// Построить план. `source` — где лежат файлы съёмки на этом компьютере; `target` — папка,
-/// в которой появится папка съёмки; `csv` — CSV манифеста для отчёта.
+/// в которой появится папка съёмки; `csv` — CSV манифеста для отчёта. Имена на диске — на
+/// языке прежней раскладки этой съёмки в `target`, если она там есть, иначе на `o.lang`.
 pub fn plan(
     m: &Manifest,
     source: &Path,
@@ -368,7 +455,7 @@ pub fn plan(
     csv: Option<Vec<u8>>,
 ) -> Result<Plan, LayoutError> {
     if !target.is_dir() {
-        return Err(LayoutError::Invalid(format!("нет папки {}", target.display())));
+        return Err(LayoutError::Invalid(trf("нет папки {path}", &[("path", &target.display())])));
     }
     // серии по времени — номера 001, 002…
     let mut series: Vec<(&str, &str)> = m
@@ -381,11 +468,8 @@ pub fn plan(
     let series_no: HashMap<String, usize> =
         series.iter().enumerate().map(|(i, (id, _))| (id.to_string(), i + 1)).collect();
 
-    let first = m.photos.iter().filter_map(|p| p.capture.time.as_deref()).min().unwrap_or("");
-    let mut root_fields = BTreeMap::new();
-    root_fields.insert("дата", first.split('T').next().filter(|d| !d.is_empty()).unwrap_or("без даты").to_string());
-    root_fields.insert("съёмка", m.shoot.name.clone());
-    let root = target.join(clean_name(&expand(&o.folder_template, &root_fields), "Съёмка"));
+    let lang = existing_lang(m, target, o).unwrap_or(o.lang);
+    let root = target.join(root_name(m, o, lang));
 
     let mut warnings = Vec::new();
     let mut missing = Vec::new();
@@ -414,9 +498,9 @@ pub fn plan(
         let stem_raw = if o.file_template.is_empty() {
             orig_stem.to_string()
         } else {
-            expand(&o.file_template, &fields_for(m, p, &series_no))
+            expand(&o.file_template, &fields_for(m, p, &series_no, lang))
         };
-        let stem = clean_name(&stem_raw, "Кадр");
+        let stem = clean_name(&stem_raw, on_disk(lang, "Кадр"));
         // одно основание имени на кадр — у JPEG и его RAW (Lightroom видит пару)
         let key = stem.to_lowercase();
         let n = taken.entry(key).and_modify(|n| *n += 1).or_insert(1);
@@ -436,7 +520,10 @@ pub fn plan(
     if !missing.is_empty() {
         warnings.push(Warning {
             code: "missing".into(),
-            text: format!("{} файлов нет в источнике {} — они не разложатся", missing.len(), source.display()),
+            text: trf(
+                "в источнике {source} нет файлов: {n} — они не разложатся",
+                &[("source", &source.display()), ("n", &missing.len())],
+            ),
         });
     }
 
@@ -454,7 +541,7 @@ pub fn plan(
     let mut fields_index: HashMap<&str, usize> = HashMap::new();
     for f in &frames {
         fields_index.insert(&f.photo.photo_id, b.xmp.len());
-        b.xmp.push(xmp_fields(m, f.photo, &groups, &series_no, &o.labels));
+        b.xmp.push(xmp_fields(m, f.photo, &groups, &series_no, &o.labels, lang));
     }
     let any_src = frames.first().map(|f| f.files[0].0.clone());
 
@@ -473,7 +560,7 @@ pub fn plan(
             if views == How::Copy {
                 warnings.push(Warning {
                     code: "no_links".into(),
-                    text: "на этом диске нет жёстких ссылок (exFAT, FAT32) — виды будут копиями".into(),
+                    text: tr("на этом диске нет жёстких ссылок (exFAT, FAT32) — виды будут копиями").into(),
                 });
             }
             (Some(orig), views)
@@ -481,12 +568,12 @@ pub fn plan(
         Mode::Move => {
             if !links_from_source || on_card {
                 return Err(LayoutError::Invalid(
-                    "перемещение — только в пределах одного диска и не с карты памяти".into(),
+                    tr("перемещение — только в пределах одного диска и не с карты памяти").into(),
                 ));
             }
             if !probe_same_dir_links(target)? {
                 return Err(LayoutError::Invalid(
-                    "на этом диске нет жёстких ссылок — перемещение с видами невозможно".into(),
+                    tr("на этом диске нет жёстких ссылок — перемещение с видами невозможно").into(),
                 ));
             }
             (Some(How::Move), How::Link)
@@ -494,13 +581,13 @@ pub fn plan(
         Mode::Symlinks => {
             if !fsops::probe_symlink(target)? {
                 return Err(LayoutError::Invalid(
-                    "символьные ссылки здесь создать нельзя (Windows без режима разработчика, FAT)".into(),
+                    tr("символьные ссылки здесь создать нельзя (Windows без режима разработчика, FAT)").into(),
                 ));
             }
             if on_card {
                 warnings.push(Warning {
                     code: "symlinks_to_card".into(),
-                    text: "ссылки ведут на карту памяти: когда её вынут, они перестанут открываться".into(),
+                    text: tr("ссылки ведут на карту памяти: когда её вынут, они перестанут открываться").into(),
                 });
             }
             (None, How::Symlink)
@@ -512,7 +599,7 @@ pub fn plan(
     // где лежит каждый файл кадра после «Оригиналов»: (путь, исходный файл, хэш, размер)
     let mut placed: HashMap<&str, Vec<Placed>> = HashMap::new();
     if let Some(how) = orig_how {
-        let dir = root.join("Оригиналы");
+        let dir = root.join(on_disk(lang, "Оригиналы"));
         b.mkdir_all(&dir);
         for f in &frames {
             let idx = fields_index[f.photo.photo_id.as_str()];
@@ -538,7 +625,7 @@ pub fn plan(
 
     // виды
     if o.mode != Mode::XmpOnly {
-        for (folder, members) in view_members(m, &frames, &series_no, o) {
+        for (folder, members) in view_members(m, &frames, &series_no, o, lang) {
             let dir = root.join(&folder);
             b.mkdir_all(&dir);
             for pid in &members {
@@ -599,7 +686,7 @@ pub fn plan(
     let manifest_json = serde_json::to_vec_pretty(&m.raw).unwrap_or_default();
     b.write(&report_dir.join("manifest.json"), manifest_json);
     if let Some(csv) = csv {
-        b.write(&report_dir.join("отбор.csv"), csv);
+        b.write(&report_dir.join(on_disk(lang, "отбор.csv")), csv);
     }
     // ссылки отчёта: файл в «Оригиналах», иначе в первом виде, иначе исходный (file://)
     let mut first_place: HashMap<String, PathBuf> = HashMap::new();
@@ -628,7 +715,7 @@ pub fn plan(
             (f.photo, link, name.clone())
         })
         .collect();
-    let index = report::index_html(m, &entries, &series_no);
+    let index = report::index_html(m, &entries, &series_no, lang);
     b.write(&report_dir.join("index.html"), index.into_bytes());
 
     // место: копии плюс запас (журнал, XMP, сама файловая система) — меньшее из 64 МБ и 5 %
@@ -637,16 +724,16 @@ pub fn plan(
         && let Some(free) = free_space(target)
         && b.copy_bytes + (64u64 << 20).min(free / 20) > free
     {
-        return Err(LayoutError::Invalid(format!(
-            "не хватает места: нужно {:.1} ГБ, свободно {:.1} ГБ",
-            b.copy_bytes as f64 / 1e9,
-            free as f64 / 1e9
+        return Err(LayoutError::Invalid(trf(
+            "не хватает места: нужно {need} ГБ, свободно {free} ГБ",
+            &[("need", &format!("{:.1}", b.copy_bytes as f64 / 1e9)), ("free", &format!("{:.1}", free as f64 / 1e9))],
         )));
     }
     Ok(Plan {
         shoot_id: m.shoot.id.clone(),
         revision: m.revision,
         mode: o.mode,
+        lang,
         root,
         actions: b.actions,
         xmp_fields: b.xmp,
@@ -745,6 +832,7 @@ fn view_members(
     frames: &[Frame],
     series_no: &HashMap<String, usize>,
     o: &Options,
+    lang: Lang,
 ) -> Vec<(PathBuf, Vec<String>)> {
     let ids: Vec<&Photo> = frames.iter().map(|f| f.photo).collect();
     let mut out: Vec<(PathBuf, Vec<String>)> = Vec::new();
@@ -755,18 +843,18 @@ fn view_members(
     for view in &o.views {
         match view {
             View::Best => out.push((
-                View::Best.folder().into(),
+                View::Best.folder(lang).into(),
                 pick(&|p| {
                     let single = p.series.as_ref().is_none_or(|s| s.size <= 1);
                     p.decision.value == "best" || (single && p.decision.value == "keep")
                 }),
             )),
             View::Selected => out.push((
-                View::Selected.folder().into(),
+                View::Selected.folder(lang).into(),
                 pick(&|p| matches!(p.decision.value.as_str(), "best" | "keep")),
             )),
-            View::Review => out.push((View::Review.folder().into(), pick(&|p| p.decision.value == "review"))),
-            View::Rejected => out.push((View::Rejected.folder().into(), pick(&|p| p.decision.value == "reject"))),
+            View::Review => out.push((View::Review.folder(lang).into(), pick(&|p| p.decision.value == "review"))),
+            View::Rejected => out.push((View::Rejected.folder(lang).into(), pick(&|p| p.decision.value == "reject"))),
             _ => {
                 let kind = match view {
                     View::Series => "series",
@@ -797,9 +885,9 @@ fn view_members(
                     } else {
                         g.name.clone()
                     };
-                    let name = clean_name(&raw, "Без имени");
+                    let name = clean_name(&raw, on_disk(lang, "Без имени"));
                     let n = names.entry(name.to_lowercase()).and_modify(|n| *n += 1).or_insert(1);
-                    out.push((PathBuf::from(view.folder()).join(numbered(&name, *n)), members));
+                    out.push((PathBuf::from(view.folder(lang)).join(numbered(&name, *n)), members));
                 }
             }
         }
@@ -808,13 +896,16 @@ fn view_members(
     out
 }
 
-const DECISION_WORDS: &[(&str, &str)] = &[
-    ("best", "Лучший"),
-    ("keep", "Оставить"),
-    ("review", "На проверку"),
-    ("reject", "Брак"),
-    ("duplicate", "Дубликат"),
-];
+/// Решение словом (по-русски — ключ `on_disk`): слова XMP и значки отчёта.
+pub fn decision_word(value: &str) -> &'static str {
+    match value {
+        "best" => "Лучший",
+        "review" => "На проверку",
+        "reject" => "Брак",
+        "duplicate" => "Дубликат",
+        _ => "Оставить",
+    }
+}
 
 fn xmp_fields(
     m: &Manifest,
@@ -822,31 +913,33 @@ fn xmp_fields(
     groups: &BTreeMap<&str, &crate::manifest::Group>,
     series_no: &HashMap<String, usize>,
     labels: &LabelSet,
+    lang: Lang,
 ) -> xmp::Fields {
-    let decision = DECISION_WORDS.iter().find(|(k, _)| *k == p.decision.value).map(|(_, v)| *v).unwrap_or("Оставить");
+    let word = |ru| on_disk(lang, ru);
+    let decision = word(decision_word(&p.decision.value));
     let mut keywords = vec!["PhotoRanker".to_string(), decision.to_string()];
-    let mut hier = vec![format!("PhotoRanker|Решение|{decision}")];
+    let mut hier = vec![format!("PhotoRanker|{}|{decision}", word("Решение"))];
     let series = p.series.as_ref().and_then(|s| series_no.get(&s.id)).map(|n| format!("{n:03}"));
     if let Some(s) = &series {
-        hier.push(format!("PhotoRanker|Серия|{s}"));
+        hier.push(format!("PhotoRanker|{}|{s}", word("Серия")));
     }
     let mut people: HashMap<&str, &str> = HashMap::new();
     for gid in &p.groups {
         let Some(g) = groups.get(gid.as_str()) else { continue };
-        let (top, word) = match g.kind.as_str() {
-            "finding" => ("PhotoRanker|Находки", true),
+        let (top, as_keyword) = match g.kind.as_str() {
+            "finding" => (format!("PhotoRanker|{}", word("Находки")), true),
             "person" => {
                 people.insert(&g.id, &g.name);
-                ("Люди", true)
+                (word("Люди").to_string(), true)
             }
-            "animal" => ("Животные", true),
-            "place" => ("Места", true),
-            "event" => ("События", false),
-            "album" => ("Альбомы", false),
-            "manual" => ("Коллекции", false),
+            "animal" => (word("Животные").to_string(), true),
+            "place" => (word("Места").to_string(), true),
+            "event" => (word("События").to_string(), false),
+            "album" => (word("Альбомы").to_string(), false),
+            "manual" => (word("Коллекции").to_string(), false),
             _ => continue,
         };
-        if word && !keywords.contains(&g.name) {
+        if as_keyword && !keywords.contains(&g.name) {
             keywords.push(g.name.clone());
         }
         let h = format!("{top}|{}", g.name.replace('|', "/"));

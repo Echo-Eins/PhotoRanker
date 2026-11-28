@@ -14,9 +14,13 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::TryStreamExt;
-use photoranker_desktop::client::Client;
+use photoranker_desktop::client::{Client, LANG_HEADER};
+
+use crate::lang::{self, Lang, tr};
 
 pub const COOKIE: &str = "pr_session";
+/// Cookie языка страницы (src/photoranker/web/static/ui/i18n.js).
+const LANG_COOKIE: &str = "photoranker_lang";
 /// Секрет запуска в заголовке — для запросов не из страницы (обновление приложения).
 pub const KEY_HEADER: &str = "x-pr-key";
 
@@ -67,11 +71,21 @@ pub async fn start(
     Ok(proxy)
 }
 
-fn cookie_secret(headers: &HeaderMap) -> Option<String> {
+fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
         let (k, v) = kv.trim().split_once('=')?;
-        (k == COOKIE).then(|| v.to_string())
+        (k == name).then(|| v.to_string())
     })
+}
+
+fn cookie_secret(headers: &HeaderMap) -> Option<String> {
+    cookie(headers, COOKIE)
+}
+
+/// Язык страницы для сервера: cookie страницы посредник не пересылает — язык идёт
+/// заголовком; без cookie — язык приложения.
+fn page_lang(headers: &HeaderMap) -> Lang {
+    cookie(headers, LANG_COOKIE).and_then(|c| Lang::parse(&c)).unwrap_or_else(lang::current)
 }
 
 fn constant_eq(a: &str, b: &str) -> bool {
@@ -101,13 +115,13 @@ async fn handle(State(p): State<Arc<Proxy>>, req: Request) -> Response {
     let host_ok =
         req.headers().get(header::HOST).and_then(|h| h.to_str().ok()) == Some(&format!("127.0.0.1:{}", p.port));
     if !host_ok {
-        return text(StatusCode::FORBIDDEN, "чужой адрес");
+        return text(StatusCode::FORBIDDEN, tr("чужой адрес"));
     }
     let path = req.uri().path().to_string();
     if path == "/__pr/enter" {
         let k = req.uri().query().unwrap_or("").split('&').find_map(|kv| kv.strip_prefix("k=")).unwrap_or("");
         if !constant_eq(k, &p.secret) {
-            return text(StatusCode::FORBIDDEN, "нет входа");
+            return text(StatusCode::FORBIDDEN, tr("нет входа"));
         }
         // cookie SameSite=Strict не уходит в переходе, начатом на другом сайте (стартовая
         // страница — свой origin Tauri), даже после переадресации: на «/» переходит уже
@@ -120,12 +134,12 @@ async fn handle(State(p): State<Arc<Proxy>>, req: Request) -> Response {
             .header(header::CACHE_CONTROL, "no-store")
             .header(header::SET_COOKIE, cookie)
             .body(Body::from(page))
-            .unwrap_or_else(|_| text(StatusCode::INTERNAL_SERVER_ERROR, "ответ"));
+            .unwrap_or_else(|_| text(StatusCode::INTERNAL_SERVER_ERROR, tr("ответ")));
     }
     let authed = cookie_secret(req.headers()).is_some_and(|c| constant_eq(&c, &p.secret))
         || req.headers().get(KEY_HEADER).and_then(|v| v.to_str().ok()).is_some_and(|k| constant_eq(k, &p.secret));
     if !authed {
-        return text(StatusCode::FORBIDDEN, "нет входа: страницу открывает приложение PhotoRanker");
+        return text(StatusCode::FORBIDDEN, tr("нет входа: страницу открывает приложение PhotoRanker"));
     }
     // страница сопряжения браузера — не для приложения: обратно на стартовую
     if path == "/pair" {
@@ -133,10 +147,10 @@ async fn handle(State(p): State<Arc<Proxy>>, req: Request) -> Response {
             .status(StatusCode::SEE_OTHER)
             .header(header::LOCATION, format!("{}?reason=pair", p.start_url))
             .body(Body::empty())
-            .unwrap_or_else(|_| text(StatusCode::INTERNAL_SERVER_ERROR, "ответ"));
+            .unwrap_or_else(|_| text(StatusCode::INTERNAL_SERVER_ERROR, tr("ответ")));
     }
     let Some(target) = p.target.read().unwrap_or_else(|e| e.into_inner()).clone() else {
-        return text(StatusCode::SERVICE_UNAVAILABLE, "приложение не подключено к серверу");
+        return text(StatusCode::SERVICE_UNAVAILABLE, tr("приложение не подключено к серверу"));
     };
     let pq = req.uri().path_and_query().map(|x| x.as_str().to_string()).unwrap_or_else(|| "/".into());
     let url = format!("{}{}", target.client.base(), pq);
@@ -159,6 +173,12 @@ async fn handle(State(p): State<Arc<Proxy>>, req: Request) -> Response {
         ) {
             headers.append(n, v);
         }
+    }
+    // язык страницы — серверу (страница может прислать и свой заголовок)
+    if !headers.contains_key(LANG_HEADER)
+        && let Ok(v) = reqwest::header::HeaderValue::from_str(page_lang(req.headers()).code())
+    {
+        headers.insert(LANG_HEADER, v);
     }
     // свой origin — серверу: адрес файла обновления в ответе он строит через посредника
     if let Ok(v) = reqwest::header::HeaderValue::from_str(&p.origin()) {
@@ -188,9 +208,9 @@ async fn handle(State(p): State<Arc<Proxy>>, req: Request) -> Response {
             return text(
                 StatusCode::BAD_GATEWAY,
                 if pinned {
-                    "сертификат сервера не тот, что при сопряжении"
+                    tr("сертификат сервера не тот, что при сопряжении")
                 } else {
-                    "сервер не отвечает"
+                    tr("сервер не отвечает")
                 },
             );
         }
@@ -209,7 +229,7 @@ async fn handle(State(p): State<Arc<Proxy>>, req: Request) -> Response {
         }
     }
     let stream = resp.bytes_stream().map_err(std::io::Error::other);
-    out.body(Body::from_stream(stream)).unwrap_or_else(|_| text(StatusCode::BAD_GATEWAY, "ответ сервера"))
+    out.body(Body::from_stream(stream)).unwrap_or_else(|_| text(StatusCode::BAD_GATEWAY, tr("ответ сервера")))
 }
 
 #[cfg(test)]
@@ -219,8 +239,9 @@ mod tests {
     #[test]
     fn cookie_parsing() {
         let mut h = HeaderMap::new();
-        h.insert(header::COOKIE, HeaderValue::from_static("a=1; pr_session=abc; b=2"));
+        h.insert(header::COOKIE, HeaderValue::from_static("a=1; pr_session=abc; photoranker_lang=en"));
         assert_eq!(cookie_secret(&h).as_deref(), Some("abc"));
+        assert_eq!(page_lang(&h), Lang::En);
         assert!(constant_eq("abc", "abc") && !constant_eq("abc", "abd") && !constant_eq("ab", "abc"));
     }
 }

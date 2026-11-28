@@ -33,4 +33,6 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# язык ОС при первом запуске, пока страница не сообщила свой
+sys-locale = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }

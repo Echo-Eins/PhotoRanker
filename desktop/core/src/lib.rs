@@ -7,6 +7,7 @@ pub mod components;
 pub mod discovery;
 pub mod embedded;
 pub mod hash;
+pub mod lang;
 pub mod layout;
 pub mod manifest;
 pub mod names;

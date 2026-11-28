@@ -12,11 +12,16 @@ await new Promise((r) => ws.addEventListener('open', r));
 let seq = 0;
 const pending = new Map();
 const errors = [];
+const inflight = new Map(); // незавершённые запросы страницы (Network)
 ws.addEventListener('message', ({ data }) => {
   const m = JSON.parse(data);
   if (m.id) {
     const p = pending.get(m.id); pending.delete(m.id);
     if (m.error) p.reject(new Error(JSON.stringify(m.error))); else p.resolve(m.result);
+  } else if (m.method === 'Network.requestWillBeSent') {
+    inflight.set(m.params.requestId, `${m.params.request.method} ${m.params.request.url.replace(/^https?:\/\/[^/]+/, '').slice(0, 70)} (${m.params.type ?? ''})`);
+  } else if (m.method === 'Network.loadingFinished' || m.method === 'Network.loadingFailed') {
+    inflight.delete(m.params.requestId);
   } else if (m.method === 'Runtime.exceptionThrown') {
     errors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   }
@@ -28,6 +33,7 @@ const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
 const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
 const page = (m, p) => send(m, p, sessionId);
 await page('Runtime.enable');
+await page('Network.enable');
 const ev = async (expression) => {
   const r = await page('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails).slice(0, 600));
@@ -117,7 +123,7 @@ const SIZES = [[1440, 900], [1100, 800], [760, 900], [390, 844]];
 const SCREENS = [
   { name: 'library', go: '#/', ready: "document.querySelector('#view a[href*=\"#/s/\"]')" },
   { name: 'shoot', go: `#/s/${shoot}`, ready: "document.querySelector('#view .grid, #view [data-photo], #view .tile')" },
-  { name: 'export', go: `#/s/${shoot}`, ready: "document.querySelector('#view .grid, #view [data-photo], #view .tile')",
+  { name: 'export', go: `#/s/${shoot}`, ready: "[...document.querySelectorAll('#toolbar button, #view button')].some((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))",
     then: "[...document.querySelectorAll('#toolbar button, #view button')].find((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))?.click()",
     after: "document.querySelector('dialog[open]')" },
   { name: 'photo', go: `#/s/${shoot}`, ready: "document.querySelector('#view a[href*=\"/p/\"], #view [data-path]')",
@@ -134,6 +140,9 @@ const SCREENS = [
     then: "document.querySelector('#help-button').click()", after: "document.querySelector('dialog[open]')" },
 ];
 
+// для разбора одного случая: PHOTORANKER_LAYOUT_ONLY="export@760,atlas" — экраны и ширины
+const only = (process.env.PHOTORANKER_LAYOUT_ONLY ?? '').split(',').filter(Boolean).map((x) => x.split('@'));
+const wanted = (screen, w) => !only.length || only.some(([s, ww]) => s === screen && (!ww || Number(ww) === w));
 const report = { issues: [], skipped: [], errors };
 for (const lang of ['ru', 'en']) {
   await page('Page.navigate', { url: `${base}/#/` });
@@ -147,6 +156,7 @@ for (const lang of ['ru', 'en']) {
   for (const [w, h] of SIZES) {
     await page('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 500 });
     for (const s of SCREENS) {
+      if (!wanted(s.name, w)) continue;
       const tag = `${s.name}-${lang}-${w}`;
       try {
         // новая загрузка страницы: прежнее окно помечено, ждём окно без пометки
@@ -164,8 +174,17 @@ for (const lang of ['ru', 'en']) {
           await fs.writeFile(`${shots}/${tag}.png`, Buffer.from(r.data, 'base64'));
         }
       } catch (e) {
+        const hanging = [...inflight.values()].join('; ');
+        const toasts = await ev("[...document.querySelectorAll('.toast')].map((x) => x.textContent).join(' | ')").catch(() => '');
+        // запросы к серверу на этой странице: долгий ответ виден по времени
+        const api = await ev(`(async () => {
+          const done = performance.getEntriesByType('resource').filter((r) => /env|folders|jobs|manifest/.test(r.name)).map((r) => r.name.replace(location.origin, '').slice(0, 40) + ' ' + Math.round(r.duration) + 'мс').join(', ');
+          const t0 = performance.now();
+          const now = await Promise.race([fetch('/api/v1/env').then((r) => r.status), new Promise((r) => setTimeout(() => r('нет ответа'), 8000))]);
+          return 'завершённые: ' + done + ' · env сейчас: ' + now + ' за ' + Math.round(performance.now() - t0) + 'мс';
+        })()`).catch((x) => String(x));
         if (s.optional) report.skipped.push({ tag, why: String(e.message).slice(0, 200) });
-        else report.issues.push({ screen: s.name, lang, width: w, kind: 'failed', what: String(e.message).slice(0, 300) });
+        else report.issues.push({ screen: s.name, lang, width: w, kind: 'failed', what: `${String(e.message).slice(0, 300)}${toasts ? ` · сообщения: ${toasts.slice(0, 300)}` : ''}${api ? ` · запросы: ${api.slice(0, 600)}` : ''}${hanging ? ` · не завершены: ${hanging.slice(0, 900)}` : ''}` });
       }
     }
   }

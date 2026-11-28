@@ -43,3 +43,22 @@ def test_no_overlaps_on_any_screen(tmp_path: Path) -> None:
     ]
     assert not issues, f"{len(issues)} наложений:\n" + "\n".join(lines[:80])
     assert report["errors"] == [], report["errors"]
+
+
+CONNECTIONS = Path(__file__).parent / "web" / "e2e_connections.mjs"
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_connections_do_not_leak_across_page_loads(tmp_path: Path) -> None:
+    """12 полных переходов — и сервер по-прежнему отвечает странице за 3 с: поток событий
+    страницы, ушедшей в кэш «назад», отпускает соединение (у адреса их не больше 6)."""
+    with served(tmp_path) as env:
+        assert NODE is not None
+        run = subprocess.run(
+            [NODE, str(CONNECTIONS), str(env.debug_port), f"http://127.0.0.1:{env.port}",
+             str(env.shoot.id)],
+            capture_output=True, encoding="utf-8", timeout=300, check=False,
+        )  # fmt: skip
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    out = json.loads(run.stdout.strip().splitlines()[-1])
+    assert out == {"loads": 12, "slow": []}, out

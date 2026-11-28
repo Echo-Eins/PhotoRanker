@@ -316,26 +316,51 @@ export const jobs = (() => {
 // Задания, ревизии съёмок, отзыв устройства — сразу, без опроса. Поток рвётся (сервер
 // перезапустили, ноутбук уснул) — EventSource переподключается сам, с Last-Event-ID; опрос
 // заданий остаётся страховкой.
+//
+// Поток держит соединение, а браузер даёт адресу не больше 6 соединений (HTTP/1.1): шесть
+// вкладок, или страницы, ушедшие в кэш «назад» с открытым потоком, — и следующая страница не
+// дождётся ни одного ответа. Поэтому поток закрывается, когда страница уходит (pagehide) или
+// вкладка скрыта дольше HIDDEN_CLOSE_MS, и открывается снова, когда её показывают; открытие —
+// событие reset, по нему экраны досчитывают пропущенное.
+const HIDDEN_CLOSE_MS = 30000;
 export const events = (() => {
   const listeners = new Map();
   let source = null;
+  let started = false;
+  let hiddenTimer = null;
   function emit(type, data) {
     for (const fn of listeners.get(type) ?? []) {
       try { fn(data); } catch (e) { console.warn(e); }
     }
   }
+  function open() {
+    if (source) return;
+    source = new EventSource('/api/v1/events');
+    source.addEventListener('open', () => emit('reset', {}));
+    for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset', 'atlas', 'restore']) {
+      source.addEventListener(type, (e) => {
+        let data = null;
+        try { data = JSON.parse(e.data); } catch { data = null; }
+        emit(type, data);
+      });
+    }
+  }
+  function close() {
+    source?.close();
+    source = null;
+  }
   return {
     start() {
-      if (source || typeof EventSource === 'undefined') return;
-      source = new EventSource('/api/v1/events');
-      source.addEventListener('open', () => emit('reset', {}));
-      for (const type of ['job', 'revision', 'batch', 'object', 'device', 'reset', 'atlas', 'restore']) {
-        source.addEventListener(type, (e) => {
-          let data = null;
-          try { data = JSON.parse(e.data); } catch { data = null; }
-          emit(type, data);
-        });
-      }
+      if (started || typeof EventSource === 'undefined') return;
+      started = true;
+      open();
+      document.addEventListener('visibilitychange', () => {
+        clearTimeout(hiddenTimer);
+        if (document.hidden) hiddenTimer = setTimeout(close, HIDDEN_CLOSE_MS);
+        else open();
+      });
+      window.addEventListener('pagehide', close);
+      window.addEventListener('pageshow', (e) => { if (e.persisted && !document.hidden) open(); });
     },
     on(type, fn) {
       if (!listeners.has(type)) listeners.set(type, new Set());

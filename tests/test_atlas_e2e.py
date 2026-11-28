@@ -415,3 +415,45 @@ def test_graph_view_in_browser(tmp_path: Path) -> None:
     assert r["tour"]["w"] >= min(300, r["tour"]["natural"]) - 1 and "из" in r["tour"]["text"], r[
         "tour"
     ]
+
+
+EXPORT = Path(__file__).parent / "web" / "e2e_atlas_export.mjs"
+
+
+@pytest.mark.skipif(CHROME is None or NODE is None, reason="нужны Chrome и Node.js")
+def test_export_from_atlas_in_browser(tmp_path: Path) -> None:
+    """Экспорт из Атласа: «Экспорт» съёмки — её карта в режиме отбора; щелчок — в выборку и
+    обратно (отметка доходит до шейдера), двойной щелчок открывает кадр и выборку не меняет,
+    рамка добавляет и убирает, «Без брака» — разом; выборка переживает перезагрузку; без режима
+    щелчок — выбор; копия выборки «в одну папку» — файлы на диске."""
+    dest = tmp_path / "export"
+    with served(tmp_path) as it:
+        assert NODE is not None
+        run = subprocess.run(
+            [NODE, str(EXPORT), str(it.debug_port), f"http://127.0.0.1:{it.port}", str(it.shoot.id),
+             str(dest)],
+            capture_output=True, encoding="utf-8", timeout=300, check=False,
+        )  # fmt: skip
+        assert run.returncode == 0, run.stdout + run.stderr
+        r = json.loads(run.stdout.strip().splitlines()[-1])
+        (tmp_path / "export-report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2))
+        it.idle()
+    assert "failure" not in r, f"{r.get('failure')}\n{json.dumps(r, ensure_ascii=False)[:3000]}"
+    assert r["errors"] == [], r["errors"]
+    assert r["entry"] == {
+        "scope": True, "pressed": "true", "collecting": True, "hint": True, "count": 0,
+    }, r["entry"]  # fmt: skip
+    group = r["groupSize"]
+    assert r["clickOne"] == {"count": 1, "shader": 2, "selected": 0, "thumbs": 1, "button": "1"}
+    assert r["clickTwice"] == {"count": 0, "shader": 0, "thumbs": 0}, r["clickTwice"]
+    assert r["dblclick"] == 0 and r["back"] == {"collecting": True, "count": 0}, r
+    assert r["rect"] == group and r["rectRemove"] == 0, r
+    good = int(r["quickLabel"].lstrip("+"))
+    assert 0 < good <= group and r["quick"] == {"count": good, "after": True}, r
+    assert r["reload"] == {"count": good, "before": good, "button": str(good)}, r["reload"]
+    assert r["plainClick"] == {"count": good, "selected": 1, "panel": False, "url": False}, r
+    assert r["dialog"]["total"] == str(good) and r["dialog"]["names"] == good, r["dialog"]
+    assert r["dialog"]["wide"] <= 0, r["dialog"]
+    assert f"скопировано {good}" in r["toast"], r["toast"]
+    copied = sorted(p.name for p in dest.iterdir())
+    assert len(copied) == good and all(p.is_file() for p in dest.iterdir()), copied

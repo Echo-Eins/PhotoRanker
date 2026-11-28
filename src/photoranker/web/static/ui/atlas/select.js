@@ -1,7 +1,9 @@
 // Выделение рамкой (Shift + перетаскивание) и лассо (Shift + Alt) — по экранным
 // координатам кадров на процессоре (F0, а: 0,1 мс на 20 000), в 3D и 2D одинаково.
 
-export function bindSelection(stage, overlay, model, getRenderer) {
+/** onRegion(inside, { add }) — забрать рамку себе (отбор в выборку): вернула true — выделение
+ * не меняется. */
+export function bindSelection(stage, overlay, model, getRenderer, onRegion = null) {
   let drag = null;
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.classList.add('atlas-select');
@@ -53,7 +55,7 @@ export function bindSelection(stage, overlay, model, getRenderer) {
         if (x >= x0 && x <= x1 && y >= y0 && y <= y1) inside.push(i);
       }
     }
-    model.select(inside, drag.add ? 'add' : 'replace');
+    if (!onRegion?.(inside, { add: drag.add })) model.select(inside, drag.add ? 'add' : 'replace');
     path.setAttribute('d', '');
     drag = null;
   };

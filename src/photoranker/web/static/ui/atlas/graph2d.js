@@ -19,6 +19,10 @@ const HUB_COLORS = {
 const RING_DECISION = 1.25; // px: в режиме «снимок» рамка решения — тонкая (снимок важнее)
 const RING_COLOR = 3; // px: в режиме признака рамка — заметная (иначе цвет «ничего не меняет»)
 
+// кадр в выборке для экспорта (exportset.js): голубая рамка и значок с галочкой, на общем
+// плане — голубая точка крупнее остальных. aState.z = выделен + 2 × в выборке.
+const EXPORT_GLSL = 'vec3(0.33, 0.64, 1.0)';
+
 const COMMON = /* glsl */ `
   uniform vec3 uView; uniform vec2 uViewport; uniform float uMorph;
   vec4 toClip(vec2 w) {
@@ -49,12 +53,19 @@ const PHOTO_FRAGMENT = /* glsl */ `
   uniform float uCellTexels; uniform float uFlip; uniform float uHasMap;
   varying vec2 vLocal; varying vec4 vUv; varying vec2 vFit; varying vec3 vColor; varying vec3 vRing;
   varying float vAlpha; varying float vSel; varying float vHi; varying float vCellPx; varying float vDim;
+  float seg(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a, ba = b - a;
+    return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0));
+  }
   void main() {
     float px = max(vCellPx, 1e-3);
     float aa = 0.75 / px; // сглаживание края — полтора экранных пикселя на всю ширину
-    // точка: круг цвета признака (снимка — средний цвет миниатюры)
-    float dDot = length(vLocal) - 0.4;
-    vec4 dotCol = vec4(vColor, 1.0 - smoothstep(-aa, aa, dDot));
+    float sel = mod(vSel, 2.0) > 0.5 ? 1.0 : 0.0;
+    float inExp = vSel > 1.5 ? 1.0 : 0.0;
+    vec3 expCol = ${EXPORT_GLSL};
+    // точка: круг цвета признака (снимка — средний цвет миниатюры); в выборке — голубая и крупнее
+    float dDot = length(vLocal) - (inExp > 0.5 ? 0.5 : 0.4);
+    vec4 dotCol = vec4(inExp > 0.5 ? expCol : vColor, 1.0 - smoothstep(-aa, aa, dDot));
     // На общем плане текстуры и геометрия рамок не нужны: сразу рисуем точку.
     if (px <= uDot) {
       if (dotCol.a < 0.01) discard;
@@ -68,7 +79,7 @@ const PHOTO_FRAGMENT = /* glsl */ `
     float rad = min(hs.x, hs.y) * 0.08;
     vec2 q = abs(vLocal) - (hs - rad);
     float dRect = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
-    float ring = (vSel > 0.5 ? max(uRingPx, 3.5) : uRingPx) / px;
+    float ring = (sel > 0.5 ? max(uRingPx, 3.5) : inExp > 0.5 ? max(uRingPx, 3.0) : uRingPx) / px;
     vec2 qq = (vLocal + hs) / (2.0 * hs); // 0…1 внутри снимка, начало — левый верх
     // полтекселя (на уровне мип-карты) от края клетки: соседняя клетка страницы не подмешивается
     vec2 texels = uCellTexels * vFit;
@@ -77,10 +88,22 @@ const PHOTO_FRAGMENT = /* glsl */ `
     vec2 uv = vec2(mix(vUv.x, vUv.z, qq.x), mix(vUv.y, vUv.w, qq.y));
     if (uFlip > 0.5) uv.y = 1.0 - uv.y;
     vec3 img = uHasMap > 0.5 ? texture2D(uMap, uv).rgb : vColor;
-    vec3 ringCol = vSel > 0.5 ? vec3(1.0) : vRing;
+    vec3 ringCol = sel > 0.5 ? vec3(1.0) : inExp > 0.5 ? expCol : vRing;
     float inside = 1.0 - smoothstep(-aa, aa, dRect);
     float inRing = 1.0 - smoothstep(-aa, aa, dRect - ring);
     vec4 imgCol = vec4(mix(ringCol, img, inside), inRing);
+    if (inExp > 0.5 && px * min(hs.x, hs.y) > 14.0) {
+      // значок в правом верхнем углу: голубой круг с белой галочкой и тенью
+      float br = clamp(px * min(hs.x, hs.y) * 0.24, 6.0, 12.0) / px;
+      vec2 bc = vec2(hs.x - br - 4.0 / px, -hs.y + br + 4.0 / px);
+      float dB = length(vLocal - bc) - br;
+      float dC = min(seg(vLocal, bc + vec2(-0.42, 0.02) * br, bc + vec2(-0.1, 0.32) * br),
+                     seg(vLocal, bc + vec2(-0.1, 0.32) * br, bc + vec2(0.42, -0.3) * br)) - 0.13 * br;
+      float inB = 1.0 - smoothstep(-aa, aa, dB);
+      float shade = (1.0 - smoothstep(-aa, aa, dB - 1.5 / px)) * (1.0 - inB);
+      imgCol.rgb = mix(imgCol.rgb, vec3(0.04, 0.06, 0.1), shade * 0.7);
+      imgCol.rgb = mix(imgCol.rgb, mix(expCol, vec3(1.0), 1.0 - smoothstep(-aa, aa, dC)), inB);
+    }
     vec4 o = mix(dotCol, imgCol, smoothstep(uDot, uDot * 1.7, px));
     if (o.a < 0.01) discard;
     float dim = (uHasHi > 0.5 ? mix(0.16, 1.0, vHi) : 1.0) * vDim;
@@ -93,7 +116,7 @@ const DOT_VERTEX = /* glsl */ `
   ${COMMON}
   uniform float uDpr; uniform float uHasHi;
   attribute vec2 aFrom; attribute vec2 aTo; attribute vec3 aColor; attribute vec4 aState; attribute float aDim;
-  varying vec3 vColor; varying float vAlpha; varying float vPx;
+  varying vec3 vColor; varying float vAlpha; varying float vPx; varying float vExp;
   void main() {
     float t = uMorph * uMorph * (3.0 - 2.0 * uMorph);
     gl_Position = toClip(mix(aFrom, aTo, t));
@@ -101,17 +124,18 @@ const DOT_VERTEX = /* glsl */ `
     // Минимальный gl_PointSize равен одному физическому пикселю; координаты фрагмента
     // ниже переводятся обратно в размер клетки, поэтому мелкие точки не раздуваются.
     gl_PointSize = max(vPx * uDpr, 1.0);
-    vColor = aColor * aDim * (uHasHi > 0.5 ? mix(0.16, 1.0, aState.y) : 1.0);
+    vExp = aState.z > 1.5 ? 1.0 : 0.0;
+    vColor = (vExp > 0.5 ? ${EXPORT_GLSL} : aColor) * aDim * (uHasHi > 0.5 ? mix(0.16, 1.0, aState.y) : 1.0);
     vAlpha = aState.x;
     if (vAlpha < 0.01) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   }`;
 const DOT_FRAGMENT = /* glsl */ `
   uniform float uDpr;
-  varying vec3 vColor; varying float vAlpha; varying float vPx;
+  varying vec3 vColor; varying float vAlpha; varying float vPx; varying float vExp;
   void main() {
     vec2 local = (gl_PointCoord - 0.5) * max(1.0, 1.0 / (vPx * uDpr));
     float aa = 0.75 / vPx;
-    float alpha = 1.0 - smoothstep(-aa, aa, length(local) - 0.4);
+    float alpha = 1.0 - smoothstep(-aa, aa, length(local) - (vExp > 0.5 ? 0.5 : 0.4));
     if (alpha < 0.01) discard;
     gl_FragColor = vec4(vColor, alpha * vAlpha);
     #include <colorspace_fragment>
@@ -640,7 +664,7 @@ export class Graph2D {
       members.forEach((i, j) => {
         st[j * 4] = m.visible[i] && !Number.isNaN(this.layout.pos[i * 2]) ? 1 : 0;
         st[j * 4 + 1] = m.highlight ? m.highlight[i] : 1;
-        st[j * 4 + 2] = m.selected[i];
+        st[j * 4 + 2] = m.selected[i] + (m.exported?.[i] ? 2 : 0);
         st[j * 4 + 3] = size[i];
         dm[j] = dim ? dim[i] : 1;
       });

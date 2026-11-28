@@ -20,7 +20,10 @@ import { bindSelection } from './select.js';
 import { Timeline } from './timeline.js';
 import { Tour } from './tour.js';
 import { icon } from '../icons.js';
-import { locale, num, t } from '../i18n.js';
+import { locale, num, pluralWord, t } from '../i18n.js';
+import { exportSet } from '../exportset.js';
+import { exportSelectionDialog, formatBytes } from '../exporting.js';
+import { api } from '../api.js';
 import { motionReduced } from '../workbench.js';
 import { loadShoot } from '../shoot.js';
 import { applyOffsets, bindHubDrag, hubKey } from './manual-layout.js';
@@ -57,6 +60,7 @@ export function parseAtlasParams(hash) {
     sel: q.get('sel') ?? '',
     order: q.get('order') in ORDERS ? q.get('order') : 'defects',
     tower: q.get('tower') === '1',
+    export: q.get('export') === '1', // отбор в выборку для экспорта (кнопка «Экспорт», C)
   };
 }
 
@@ -124,7 +128,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
           <span class="map-control-divider"></span><button class="icon-btn" type="button" data-map="fit" title="${t('Показать все кадры')}" aria-label="${t('Показать все кадры')}">${icon('focus')}</button>
           <button class="icon-btn" type="button" data-map="up" title="${t('На уровень выше')}" aria-label="${t('На уровень выше')}">${icon('left')}</button>
         </div>
-        <div class="map-hint">${t('Колесо — масштаб')} <span>·</span> ${t('Shift + движение — выделение')}<b class="hint-tower" hidden> <span>·</span> ${t('B — башня')}</b></div>
+        <div class="map-hint"><span class="hint-default">${t('Колесо — масштаб')} <span>·</span> ${t('Shift + движение — выделение')}</span><span class="hint-export">${t('Щелчок — в выборку или из неё')} <span>·</span> ${t('Shift + рамка — сразу много')}</span><b class="hint-tower" hidden> <span>·</span> ${t('B — башня')}</b></div>
       </div>
       <aside class="atlas-right"><div class="atlas-selection"><p class="muted">${t('Щелчок — выбрать кадр, двойной — открыть; Shift + перетаскивание — рамка, Shift + Alt — лассо.')}</p></div></aside>
       <footer class="atlas-bottom">
@@ -157,8 +161,19 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   // что показывать — кнопка на виду (навигатор на узком окне свёрнут)
   const scopeBtn = scopeButton(params.scope, (s) => changeScope(s, params.scope));
   const openScope = () => toggleScope(scopeBtn, params.scope, (s) => changeScope(s, params.scope));
-  toolbar.append(scopeBtn, navigator, search, results);
-  scope.own(() => { scopeBtn.remove(); navigator.remove(); search.remove(); results.remove(); });
+  // отбор в выборку для экспорта: щелчок по кадру — в выборку и обратно (docs/ATLAS.md, раздел 7)
+  let collecting = params.export;
+  const exportBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn atlas-export-btn', title: t('Собрать кадры для экспорта: щелчок по кадру — в выборку (C)') });
+  const drawExportButton = () => {
+    const n = exportSet.size;
+    exportBtn.innerHTML = `${icon('download')}<span class="label">${t('Экспорт')}</span>${n ? `<b class="count">${num(n)}</b>` : ''}`;
+    exportBtn.setAttribute('aria-pressed', String(collecting));
+    exportBtn.classList.toggle('on', collecting);
+  };
+  drawExportButton();
+  exportBtn.onclick = () => setCollecting(!collecting);
+  toolbar.append(scopeBtn, navigator, search, exportBtn, results);
+  scope.own(() => { scopeBtn.remove(); navigator.remove(); search.remove(); exportBtn.remove(); results.remove(); });
   $('[data-color]').value = params.color;
   $('[data-size]').value = params.size;
   $('[data-reduce]').checked = reduceMotion;
@@ -167,6 +182,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   $('[data-hover]').value = ['zoom', 'always', 'off'].includes(saved.hover) ? saved.hover : 'zoom';
 
   const model = new AtlasModel(params.scope);
+  model.exportHas = exportSet.has; // отметки выборки — при каждой загрузке данных
+  $('.atlas').classList.toggle('collecting', collecting);
   model.focusOrder = params.order; // порядок кадров внутри группы (вид группы, башня)
   $('[data-order]').value = params.order;
   model.colorBy = params.color;
@@ -182,6 +199,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       ? `<div class="empty"><h2>${t('В Атласе пока пусто')}</h2><p>${t('Импортируйте и разберите съёмку — кадры появятся здесь сами.')}</p></div>`
       : `<div class="empty"><h2>${t('В выбранной области нет кадров')}</h2><p>${t('Альбом пуст или съёмка ещё не разобрана.')}</p><p><button type="button" class="btn" data-rescope>${t('Выбрать другие съёмки')}</button></p></div>`;
     stage.querySelector('[data-rescope]')?.addEventListener('click', openScope);
+    exportBtn.disabled = true; // отбирать не из чего (и панель выборки не строится)
     // первые кадры — экран целиком заново (пространство строится с ними)
     const off = events.on('atlas', (d) => {
       if (d?.scope === model.scope) window.dispatchEvent(new HashChangeEvent('hashchange'));
@@ -536,9 +554,10 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     const box = $('.atlas-selection');
     const sel = model.selectedIndices();
     const focus = model.focusGroup;
-    $('.atlas').classList.toggle('has-selection', sel.length > 0 || Boolean(focus));
+    $('.atlas').classList.toggle('has-selection', collecting || sel.length > 0 || Boolean(focus));
     $('.map-context').textContent = focus ? focus.name : `${plural(model.n, 'кадр', 'кадра', 'кадров').replace(/^\d+/, num(model.n))} · ${plural(model.groups.filter((g) => !g.gone && g.kind !== 'series' && g.members.length).length, 'группа', 'группы', 'групп')}`;
     $('[data-map=up]').disabled = !focus;
+    if (collecting) { renderExportPanel(box); return; }
     if (sel.length === 1) {
       const i = sel[0];
       const d = model.decisionNames[model.decision[i]];
@@ -573,6 +592,160 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     box.querySelector('[data-up]')?.addEventListener('click', () => { model.up(); relayoutAndFrame(); });
     box.querySelector('[data-act-tour]')?.addEventListener('click', () => startTour());
     box.querySelector('[data-open-tower]')?.addEventListener('click', () => towerAnywhere().catch(reportError));
+  }
+
+  // ---- выборка для экспорта ----
+  function setCollecting(on) {
+    collecting = on;
+    $('.atlas').classList.toggle('collecting', on);
+    drawExportButton();
+    clearHover();
+    renderSelection();
+    syncUrlSoon();
+  }
+
+  /** Щелчок по кадру в режиме отбора: в выборку или из неё. Двойной щелчок (открыть кадр)
+   * возвращает то, что сделал его первый щелчок. */
+  let lastToggle = null;
+  function toggleExport(i) {
+    exportSet.toggle([model.entry(i)]);
+    lastToggle = { i, time: performance.now() };
+    clearHover();
+  }
+  function undoToggle(i) {
+    if (collecting && lastToggle?.i === i && performance.now() - lastToggle.time < 700) exportSet.toggle([model.entry(i)]);
+    lastToggle = null;
+  }
+
+  /** Кадры, из которых добавлять разом: показанные в группе, куда вошли, или на всей карте. */
+  function exportBase() {
+    const out = [];
+    if (model.focusGroup) { for (const i of model.focusGroup.members) if (model.visible[i]) out.push(i); }
+    else for (let i = 0; i < model.n; i++) if (model.visible[i]) out.push(i);
+    return out;
+  }
+
+  const QUICK = {
+    picks: (i) => model.pick[i] === 1,
+    best: (i) => model.decisionNames[model.decision[i]] === 'best',
+    good: (i) => !['reject', 'duplicate'].includes(model.decisionNames[model.decision[i]]),
+    rated: (i) => model.rating[i] >= (prefs().exportStars ?? 3),
+    all: () => true,
+  };
+  function quickList(kind) {
+    if (kind === 'selected') return model.selectedIndices();
+    return exportBase().filter(QUICK[kind]);
+  }
+
+  const thumbs = new Map(); // ключ кадра → элемент миниатюры (картинки не перезагружаются)
+  let sizeTimer = null;
+  let sizeKey = '';
+  function renderExportPanel(box) {
+    let panel = box.querySelector('.export-panel');
+    if (!panel) {
+      box.innerHTML = `<div class="export-panel">
+        <div class="export-panel-head"><span class="eyebrow">${t('ВЫБОРКА ДЛЯ ЭКСПОРТА')}</span><button type="button" class="icon-btn" data-export-close title="${t('Закончить отбор (C)')}" aria-label="${t('Закончить отбор')}">${icon('close')}</button></div>
+        <p class="export-panel-count"><strong data-n></strong> <span data-word></span> <span class="muted" data-size></span></p>
+        <p class="muted export-panel-hint" data-hint></p>
+        <div class="export-quick" data-quick></div>
+        <div class="export-grid" data-grid></div>
+        <p class="muted export-away" data-away hidden></p>
+        <div class="export-panel-actions"><button type="button" class="btn" data-export-clear>${t('Очистить')}</button><button type="button" class="btn primary" data-export-go>${icon('download')}<span>${t('Экспортировать…')}</span></button></div>
+      </div>`;
+      panel = box.querySelector('.export-panel');
+      panel.querySelector('[data-export-close]').addEventListener('click', () => setCollecting(false));
+      panel.querySelector('[data-export-go]').addEventListener('click', () => exportSelectionDialog().catch(reportError));
+      panel.querySelector('[data-export-clear]').addEventListener('click', () => {
+        const before = exportSet.clear();
+        toast(t('Выборка очищена: {photos}', { photos: plural(before.length, 'кадр', 'кадра', 'кадров') }), 'info', 8000, { actions: [{ label: t('Вернуть'), run: () => exportSet.add(before) }] });
+      });
+      panel.querySelector('[data-quick]').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-add]');
+        if (!b || b.disabled) return;
+        const n = exportSet.add(quickList(b.dataset.add).map((i) => model.entry(i)));
+        toast(t('В выборку добавлено: {photos}', { photos: plural(n, 'кадр', 'кадра', 'кадров') }), 'ok', 2500);
+      });
+      panel.querySelector('[data-quick]').addEventListener('change', (e) => {
+        if (e.target.matches('[data-stars]')) { savePrefs({ exportStars: Number(e.target.value) }); renderExportPanel(box); }
+      });
+      panel.querySelector('[data-grid]').addEventListener('click', (e) => {
+        const fig = e.target.closest('[data-key]');
+        if (!fig) return;
+        const [shoot, id] = fig.dataset.key.split('\t');
+        if (e.target.closest('[data-remove]')) { exportSet.remove([{ shoot, id }]); return; }
+        const i = model.index.get(id);
+        if (i != null && model.shoots[model.shoot[i]].id === shoot) { model.select([i]); frameSelection(); }
+      });
+    }
+    const n = exportSet.size;
+    panel.querySelector('[data-n]').textContent = num(n);
+    panel.querySelector('[data-word]').textContent = pluralWord(n, 'кадр', 'кадра', 'кадров');
+    panel.querySelector('[data-hint]').textContent = n
+      ? t('Щелчок по кадру на карте — добавить или убрать; двойной — открыть.')
+      : t('Щёлкайте по кадрам на карте — они попадут в выборку. Shift + рамка — сразу много, Ctrl + Shift + рамка — убрать.');
+    // добавить разом: сколько новых даст каждая кнопка
+    const fresh = (kind) => quickList(kind).filter((i) => !model.exported[i]).length;
+    const stars = prefs().exportStars ?? 3;
+    const quick = [
+      ['picks', t('Оставленные (P)')], ['best', t('Лучшие')], ['good', t('Без брака')], ['rated', null], ['all', t('Все')],
+      ...(model.selectedCount ? [['selected', t('Выделенные')]] : []),
+    ].map(([kind, label]) => {
+      const k = fresh(kind);
+      const title = kind === 'rated'
+        ? `<select data-stars aria-label="${t('Звёзд не меньше')}">${[1, 2, 3, 4, 5].map((x) => `<option value="${x}" ${x === stars ? 'selected' : ''}>${t('от {stars}', { stars: '★'.repeat(x) })}</option>`).join('')}</select>`
+        : `<span>${label}</span>`;
+      return `<div class="export-quick-item">${title}<button type="button" data-add="${kind}" ${k ? '' : 'disabled'} title="${t('Добавить в выборку')}">+${num(k)}</button></div>`;
+    }).join('');
+    const where = model.focusGroup ? t('Добавить из группы «{name}»', { name: escapeHtml(model.focusGroup.name) }) : t('Добавить с карты');
+    panel.querySelector('[data-quick]').innerHTML = `<span class="export-quick-title">${where}</span>${quick}`;
+    // миниатюры: последние добавленные — первыми; не на карте (другие съёмки) — бледнее
+    const entries = exportSet.entries().reverse();
+    const shown = entries.slice(0, 120);
+    const keep = new Set();
+    const els = shown.map(({ shoot, id }) => {
+      const key = `${shoot}\t${id}`;
+      keep.add(key);
+      let el = thumbs.get(key);
+      if (!el) {
+        el = document.createElement('figure');
+        el.className = 'export-thumb';
+        el.dataset.key = key;
+        el.innerHTML = `<img alt="" loading="lazy" src="${previewUrl(id, 256)}"><button type="button" class="x" data-remove aria-label="${t('Убрать из выборки')}" title="${t('Убрать из выборки')}">×</button>`;
+        thumbs.set(key, el);
+      }
+      const i = model.index.get(id);
+      const here = i != null && model.shoots[model.shoot[i]].id === shoot;
+      el.classList.toggle('away', !here);
+      el.title = here ? t('Показать на карте') : t('Не на карте — другая съёмка');
+      return el;
+    });
+    for (const k of [...thumbs.keys()]) if (!keep.has(k)) thumbs.delete(k);
+    panel.querySelector('[data-grid]').replaceChildren(...els);
+    const away = n - model.exportedCount;
+    const awayEl = panel.querySelector('[data-away]');
+    awayEl.hidden = !away && entries.length <= shown.length;
+    awayEl.textContent = [
+      away ? t('{photos} — из съёмок, которых нет на карте', { photos: plural(away, 'кадр', 'кадра', 'кадров') }) : '',
+      entries.length > shown.length ? t('Показаны последние {n}', { n: shown.length }) : '',
+    ].filter(Boolean).join(' · ');
+    panel.querySelector('[data-export-clear]').disabled = !n;
+    panel.querySelector('[data-export-go]').disabled = !n;
+    // объём — планом сервера, после паузы в отборе
+    const key = JSON.stringify(exportSet.byShoot());
+    if (key !== sizeKey) {
+      sizeKey = key;
+      panel.querySelector('[data-size]').textContent = '';
+      clearTimeout(sizeTimer);
+      if (n) {
+        sizeTimer = setTimeout(() => {
+          api.exportPlan(exportSet.byShoot()).then((plan) => {
+            if (scope.closed || sizeKey !== key) return;
+            const el = $('.export-panel [data-size]');
+            if (el) el.textContent = plan.bytes ? `· ≈ ${formatBytes(plan.bytes)}` : '';
+          }).catch(() => {});
+        }, 600);
+      }
+    }
   }
 
   /** Башня — у группы всегда на виду (левый навигатор бывает свёрнут). */
@@ -638,7 +811,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       onSpeed: (speed) => savePrefs({ towerSpeed: speed }),
       onSettle: () => selectionSettled(),
       onSelect: (i) => model.select([i]),
-      onOpen: (i) => openPhoto(i),
+      onPick: (i) => { if (!collecting) return false; toggleExport(i); return true; },
+      onOpen: (i) => { undoToggle(i); openPhoto(i); },
       onClose: () => closeTower(),
     });
     renderer.override = tower;
@@ -850,6 +1024,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     if (model.focusOrder !== 'defects') q.set('order', model.focusOrder);
     if (tower) q.set('tower', '1');
     if (mode === '2d') q.set('mode', mode);
+    if (collecting) q.set('export', '1');
     return q.toString();
   }
   let urlTimer = null;
@@ -947,7 +1122,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       clearTimeout(hoverPrefetch);
       hoverPrefetch = setTimeout(() => {
         if (hovered !== i || !hoverAllowed(i) || scope.closed) return;
-        hover.innerHTML = `<img alt="" src="${previewUrl(model.ids[i], 320)}"><div><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b>${model.findings[i][0] ? ` · <span class="warn">${escapeHtml(t(findingText(model.findings[i][0])))}</span>` : ''}</div>`;
+        const pick = collecting ? `<div class="hover-export">${model.exported[i] ? t('щелчок — убрать из выборки') : t('щелчок — в выборку')}</div>` : '';
+        hover.innerHTML = `<img alt="" src="${previewUrl(model.ids[i], 320)}"><div><b class="dec ${d}">${DECISION_NAMES[d] ?? d}</b>${model.findings[i][0] ? ` · <span class="warn">${escapeHtml(t(findingText(model.findings[i][0])))}</span>` : ''}</div>${pick}`;
         hover.hidden = false;
       }, 240);
     });
@@ -962,6 +1138,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     const r = stage.getBoundingClientRect();
     const i = renderer.pick(e.clientX - r.left, e.clientY - r.top);
     lastClick = { i, x: e.clientX, y: e.clientY, time: performance.now() };
+    if (i >= 0 && collecting) { toggleExport(i); return; }
     if (i >= 0) {
       const shoot = model.shoots[model.shoot[i]].id;
       loadShoot(shoot).catch(() => {}); // первый щелчок и загрузка сводки идут параллельно
@@ -976,7 +1153,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     // Панель выбора после первого щелчка меняет размер карты. Открываем тот же кадр.
     const same = lastClick && performance.now() - lastClick.time < 700 && Math.hypot(e.clientX - lastClick.x, e.clientY - lastClick.y) < 6;
     const i = same ? lastClick.i : renderer.pick(e.clientX - r.left, e.clientY - r.top);
-    if (i >= 0) openPhoto(i);
+    if (i >= 0) { undoToggle(i); openPhoto(i); }
   });
 
   // ---- события модели ----
@@ -990,6 +1167,13 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
   }));
   offs.push(model.on('visibility', () => { if (!renderer) return; renderer.refreshState(); renderer.refreshEdges(); minimap.rebuild(); syncUrlSoon(); relayoutSoon(); }));
   offs.push(model.on('edges', () => renderer?.refreshEdges()));
+  offs.push(exportSet.on(() => model.markExported()));
+  offs.push(model.on('exported', () => {
+    if (!tower) renderer?.refreshState();
+    tower?.refreshState();
+    drawExportButton();
+    if (collecting) renderSelection();
+  }));
   offs.push(model.on('colors', () => { renderLegend(); if (!renderer) return; renderer.refreshColors(); tower?.refreshColors(); minimap.rebuild(); }));
   offs.push(model.on('highlight', () => { renderLegend(); tower?.refreshState(); }));
   offs.push(model.on('focus', () => {
@@ -1000,7 +1184,15 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     if (!model.focusGroup) closeTower();
   }));
   $('.atlas-tower-btn').addEventListener('click', () => towerAnywhere().catch(reportError));
-  offs.push(bindSelection(stage, $('.atlas-overlay'), model, () => (tower ? null : renderer)));
+  offs.push(bindSelection(stage, $('.atlas-overlay'), model, () => (tower ? null : renderer), (inside, { add }) => {
+    if (!collecting) return false;
+    const list = inside.filter((i) => model.visible[i]).map((i) => model.entry(i));
+    // Shift + рамка — добавить, Ctrl + Shift + рамка — убрать
+    const n = add ? exportSet.remove(list) : exportSet.add(list);
+    const photos = plural(n, 'кадр', 'кадра', 'кадров');
+    toast(add ? t('Убрано из выборки: {photos}', { photos }) : t('В выборку добавлено: {photos}', { photos }), 'ok', 2500);
+    return true;
+  }));
   $('[data-color]').addEventListener('change', (e) => { model.setColorBy(e.target.value); syncUrlSoon(); });
   $('[data-size]').addEventListener('change', (e) => { model.setSizeBy(e.target.value); syncUrlSoon(); });
   $('[data-order]').addEventListener('change', (e) => {
@@ -1062,6 +1254,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
       clearTimeout(hoverPrefetch);
       clearTimeout(searchTimer);
       clearTimeout(settleTimer);
+      clearTimeout(sizeTimer);
       clearTimeout(relayoutTimer);
       ++relayoutRun;
       relayoutResolve?.();
@@ -1121,6 +1314,8 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
     openTower: (at) => openTower(at),
     closeTower: () => closeTower(),
     step: (d) => stepSelection(d),
+    collecting: () => collecting,
+    setCollecting: (on) => setCollecting(on),
   };
   const exposed = window.__atlas;
   scope.own(() => { if (window.__atlas === exposed) delete window.__atlas; });
@@ -1249,6 +1444,7 @@ export async function renderAtlas(view, hash, scope = new ViewLifetime()) {
         case 'KeyG': toggleGraph(); return;
         case 'KeyM': $('.atlas-minimap').hidden = !$('.atlas-minimap').hidden; return;
         case 'KeyO': openScope(); return;
+        case 'KeyC': setCollecting(!collecting); return;
         case 'Enter': { const sel = model.selectedIndices(); if (sel.length === 1) openPhoto(sel[0]); return; }
         default:
       }

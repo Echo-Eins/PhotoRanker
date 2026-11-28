@@ -16,6 +16,10 @@
 .guide-art .g-badge { fill: var(--pick); }
 .guide-art .g-star { fill: #10241b; }
 .guide-art .g-tick { fill: none; stroke: #10241b; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.guide-art .g-export { fill: #54a3ff; }
+.guide-art .g-export-ring { fill: none; stroke: #54a3ff; stroke-width: 2.5; }
+.guide-art .g-tick-light { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.guide-art .g-cursor { fill: #fff; stroke: #111820; stroke-width: 1.3; stroke-linejoin: round; }
 .guide-art .g-spark { fill: var(--accent); opacity: .7; }
 .guide-art .g-folder { fill: #2b3442; stroke: var(--accent); stroke-width: 1.6; }
 .guide-art .g-arrow, .guide-art .g-link { fill: none; stroke: var(--accent); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }

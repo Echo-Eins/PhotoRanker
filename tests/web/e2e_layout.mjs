@@ -123,9 +123,13 @@ const SIZES = [[1440, 900], [1100, 800], [760, 900], [390, 844]];
 const SCREENS = [
   { name: 'library', go: '#/', ready: "document.querySelector('#view a[href*=\"#/s/\"]')" },
   { name: 'shoot', go: `#/s/${shoot}`, ready: "document.querySelector('#view .grid, #view [data-photo], #view .tile')" },
-  { name: 'export', go: `#/s/${shoot}`, ready: "[...document.querySelectorAll('#toolbar button, #view button')].some((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))",
+  // экспорт — отбор в Атласе: кнопка «Экспорт» съёмки открывает её карту в режиме отбора
+  { name: 'export', heavy: true, go: `#/s/${shoot}`, ready: "[...document.querySelectorAll('#toolbar button, #view button')].some((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))",
     then: "[...document.querySelectorAll('#toolbar button, #view button')].find((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))?.click()",
-    after: "document.querySelector('dialog[open]')" },
+    after: "window.__atlas && window.__atlas.layout() && document.querySelector('.export-panel') && (document.querySelector('.export-thumb') || (document.querySelector('.export-quick [data-add=all]:not([disabled])')?.click(), false))" },
+  { name: 'export-dialog', heavy: true, go: '#/atlas?scope=library&export=1', ready: "window.__atlas && window.__atlas.layout() && document.querySelector('.export-thumb')",
+    then: "document.querySelector('[data-export-go]').click()",
+    after: "document.querySelector('dialog[open] .export-preview') && !document.querySelector('dialog[open] [data-size]').textContent.includes('…')" },
   { name: 'photo', go: `#/s/${shoot}`, ready: "document.querySelector('#view a[href*=\"/p/\"], #view [data-path]')",
     then: "(() => { const a = document.querySelector('#view a[href*=\"/p/\"]'); if (a) location.hash = a.getAttribute('href'); else document.querySelector('#view [data-path]')?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); })()",
     after: "location.hash.includes('/p/')" },
@@ -164,9 +168,10 @@ for (const lang of ['ru', 'en']) {
         await page('Page.navigate', { url: 'about:blank' });
         await page('Page.navigate', { url: `${base}/${s.go}` });
         // Атлас при первом заходе строит раскладку на сервере — ему дольше
-        await waitFor(`!window.__layoutOld && document.readyState === 'complete' && (${s.ready})`, s.name.startsWith('atlas') ? 90000 : 20000);
-        if (s.then) { await ev(s.then); await waitFor(s.after); }
-        await sleep(s.name.startsWith('atlas') ? 1500 : 700);
+        const heavy = s.heavy || s.name.startsWith('atlas');
+        await waitFor(`!window.__layoutOld && document.readyState === 'complete' && (${s.ready})`, heavy ? 90000 : 20000);
+        if (s.then) { await ev(s.then); await waitFor(s.after, heavy ? 90000 : 20000); }
+        await sleep(heavy ? 1500 : 700);
         const found = await ev(PROBE);
         for (const f of found) report.issues.push({ screen: s.name, lang, width: w, ...f });
         if (shots) {

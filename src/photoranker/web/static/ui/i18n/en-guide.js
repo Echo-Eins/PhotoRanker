@@ -17,7 +17,7 @@ export default {
   'люди': 'people',
   'Группы кадров на карте Атласа и связи между ними': 'Groups of photos on the Atlas map and the links between them',
   'отобранное': 'picks',
-  'Отобранные кадры копируются в папку': 'The picked photos are copied to a folder',
+  'Отмеченные на карте кадры копируются в папку': 'Photos ticked on the map are copied to a folder',
   // шаги
   'Отбор фотографий без рутины': 'Photo culling without the grind',
   'PhotoRanker просматривает съёмку за вас: собирает похожие кадры в серии, выбирает в каждой лучший и объясняет почему. Последнее слово — за вами.':
@@ -50,10 +50,6 @@ export default {
   'Башня — все кадры группы по спирали, по порядку': 'The tower shows all of a group’s photos on a spiral, in order',
   'Экскурсия — слайд-шоу по событию': 'A tour is a slideshow through an event',
   'Заберите отобранное': 'Take your picks with you',
-  'Экспорт копирует выбранные кадры в папку с той же структурой подпапок. Можно взять только оставленные, всё, кроме брака, или кадры от нужного числа звёзд.':
-    'Export copies the chosen photos to a folder, keeping the subfolder structure. Take only the kept photos, everything except rejects, or photos with enough stars.',
-  'Исходные файлы не меняются и не удаляются': 'Original files are never changed or deleted',
-  'Список путей — для своих скриптов и других программ': 'A list of paths — for your own scripts and other apps',
   'Раскладка на диск в приложении для ПК пишет звёзды и метки в XMP — их видят Lightroom и darktable':
     'Folder layout in the desktop app writes stars and labels to XMP — Lightroom and darktable read them',
   // окно и страница
@@ -78,4 +74,8 @@ export default {
   'Телефон и другие устройства': 'Phone and other devices',
   'На странице «Сервер» можно сопрячь телефон или другой компьютер кодом и отбирать кадры с них — решения сразу видны везде.':
     'On the “Server” page you can pair a phone or another computer with a code and cull from there — decisions show up everywhere at once.',
+  'Выборку для экспорта собирают прямо на карте Атласа: щелчок по кадру — и он с голубой галочкой в выборке. Разом можно добавить оставленные, лучшие или кадры от нужного числа звёзд — хоть из нескольких съёмок.':
+    'You build the export selection right on the Atlas map: click a photo and it joins the selection with a blue tick. Add kept photos, the best ones or photos with enough stars in one go — even from several shoots.',
+  'Кнопка «Экспорт» на странице съёмки открывает её карту в режиме отбора': 'The Export button on a shoot page opens its map ready for collecting',
+  'Исходные файлы не меняются; RAW копируется вместе со своим JPEG': 'Original files are not changed; RAW files are copied with their JPEG',
 };

@@ -58,13 +58,16 @@ const CARD_FRAGMENT = /* glsl */ `
     float px = fwidth(d); // единиц сцены на пиксель экрана
     float aa = px * 0.75;
     // рамка — в пикселях экрана (как в графе): вблизи не толстеет, вдали не пропадает
-    float ring = (vState.z > 0.5 ? 4.0 : (vState.w > 0.5 ? 3.0 : 2.0)) * px;
+    // vState.z = выделен + 2 × в выборке для экспорта (голубая рамка)
+    float sel = mod(vState.z, 2.0) > 0.5 ? 1.0 : 0.0;
+    float inExp = vState.z > 1.5 ? 1.0 : 0.0;
+    float ring = (sel > 0.5 ? 4.0 : inExp > 0.5 ? 4.0 : (vState.w > 0.5 ? 3.0 : 2.0)) * px;
     if (d > aa) discard;
     vec2 qq = vLocal + 0.5;
     vec2 uv = vec2(mix(vUv.x, vUv.z, qq.x), mix(vUv.y, vUv.w, 1.0 - qq.y));
     if (uFlip > 0.5) uv.y = 1.0 - uv.y;
     vec3 img = uHasMap > 0.5 ? texture2D(uMap, uv).rgb : vRing * 0.35;
-    vec3 ringCol = vState.z > 0.5 ? vec3(1.0) : (vState.w > 0.5 ? mix(vRing, vec3(1.0), 0.5) : vRing);
+    vec3 ringCol = sel > 0.5 ? vec3(1.0) : inExp > 0.5 ? vec3(0.33, 0.64, 1.0) : (vState.w > 0.5 ? mix(vRing, vec3(1.0), 0.5) : vRing);
     float inRing = smoothstep(-ring - aa, -ring + aa, d);
     vec3 col = mix(img, ringCol, inRing);
     // бок башни — темнее, вдали — в фон; подсветка поиска приглушает остальное
@@ -83,7 +86,7 @@ function toLinear(v) {
 export class Tower {
   /**
    * host — рисовальщик графа (Graph2D): его WebGL, страницы и превью.
-   * opts: { onSelect(i), onOpen(i), onClose(), reduceMotion }
+   * opts: { onSelect(i), onPick(i) → обработан ли щелчок, onOpen(i), onClose(), reduceMotion }
    */
   constructor(host, overlay, opts = {}) {
     this.host = host;
@@ -262,7 +265,7 @@ export class Tower {
         const i = this.seq[k];
         st[j * 4] = 1;
         st[j * 4 + 1] = m.highlight ? m.highlight[i] : 1;
-        st[j * 4 + 2] = m.selected[i];
+        st[j * 4 + 2] = m.selected[i] + (m.exported?.[i] ? 2 : 0);
         st[j * 4 + 3] = k === this.hover ? 1 : 0;
       });
       mesh.geometry.attributes.aState.needsUpdate = true;
@@ -583,7 +586,8 @@ export class Tower {
       if (was && was.moved < 5 && e.type === 'pointerup') {
         const k = this.pick(e);
         if (k >= 0) {
-          this.opts.onSelect?.(this.seq[k]);
+          // щелчок: onPick (отбор в выборку) — или выбор кадра
+          if (!this.opts.onPick?.(this.seq[k])) this.opts.onSelect?.(this.seq[k]);
           this.go(k);
         }
       }

@@ -67,13 +67,19 @@ try {
   await wait("st.history.pending === 0 && st.byPath.get(st.focus).flag === 'pick'");
   await key('KeyZ', 'z'); // без Ctrl это масштаб; никаких решений не меняет
   assert.equal(await ev("st.counts().picks"), 1);
-  // Предпросмотр и реальная семантика rated: даже отклонённый кадр со звёздами включается.
-  await ev(`(async () => {await st.decide([paths[1]],{type:'rate',rating:4}); await st.decide([paths[1]],{type:'flag',flag:'reject'}); await (await import('/static/ui/shoot.js')).exportDialog(st)})()`);
+  // Окно экспорта выборки (её собирают в Атласе): число кадров, миниатюра, план сервера.
+  await ev(`(async () => {
+    const { exportSet } = await import('/static/ui/exportset.js');
+    exportSet.clear(); exportSet.add([{ shoot: st.id, id: st.byPath.get(paths[1]).id }]);
+    await (await import('/static/ui/exporting.js')).exportSelectionDialog();
+  })()`);
   assert.equal(await ev("document.querySelector('.export-summary strong').textContent"), '1');
-  await ev(`document.querySelector('.export-choice[data-which=rated]').click()`);
-  assert.equal(await ev("document.querySelector('.export-thumbs img').alt"), await ev('paths[1]'));
+  assert.ok(await ev(`document.querySelector('.export-thumbs img').src.includes(encodeURIComponent(st.byPath.get(paths[1]).id))`));
+  await wait("document.querySelector('dialog[open] [data-names] li')");
+  assert.equal(await ev("document.querySelector('dialog[open] [data-names] li').textContent"), await ev('paths[1]'));
   await screenshot('export-1440');
   await click('dialog [value=cancel]');
+  await ev(`import('/static/ui/exportset.js').then(({ exportSet }) => exportSet.clear())`);
   // Повторная отправка формы не создаёт второе задание, кнопки показывают занятость.
   assert.deepEqual(await ev(`(async()=>{
     const {openDialog}=await import('/static/ui/shell.js'); let calls=0, release;

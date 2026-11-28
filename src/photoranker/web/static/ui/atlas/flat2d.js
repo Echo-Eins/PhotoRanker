@@ -3,7 +3,7 @@
 // лента, мини-карта, граф и экскурсия работают и здесь — модель одна. Для слабой или
 // программной видеокарты и по желанию.
 
-import { EDGE_COLORS, fitCell } from './model.js';
+import { EDGE_COLORS, EXPORT_COLOR, fitCell } from './model.js';
 
 const BG = '#07090f';
 const MAX_CARDS = 2500;
@@ -226,19 +226,21 @@ export class Flat2D {
     // больше 4096 даже в режиме «снимок», где у каждого кадра свой цвет
     const hex = (x) => (Math.max(0, Math.min(15, Math.round(x * 15))) * 17).toString(16).padStart(2, '0');
     for (let i = 0; i < m.n; i++) {
-      if (!m.visible[i] || m.selected[i]) continue;
+      if (!m.visible[i] || m.selected[i] || m.exported?.[i]) continue;
       const k = m.highlight && !m.highlight[i] ? 0.18 : 1;
       const key = `#${hex(c[i * 3] * k)}${hex(c[i * 3 + 1] * k)}${hex(c[i * 3 + 2] * k)}`;
       if (!buckets.has(key)) buckets.set(key, []);
       buckets.get(key).push(i);
     }
     const selected = [];
+    const exported = [];
     for (let i = 0; i < m.n; i++) if (m.visible[i] && m.selected[i]) selected.push(i);
+    for (let i = 0; i < m.n; i++) if (m.visible[i] && !m.selected[i] && m.exported?.[i]) exported.push(i);
     // карточки: лучшие — поверх
     const cards = [];
     for (let i = 0; i < m.n; i++) if (m.visible[i]) cards.push(i);
     cards.sort((a, b) => (m.decision[a] === best) - (m.decision[b] === best));
-    this.buckets = { colors: [...buckets.entries()], selected, cards };
+    this.buckets = { colors: [...buckets.entries()], selected, exported, cards };
   }
 
   cameraState() {
@@ -380,6 +382,10 @@ export class Flat2D {
         }
         ctx.fill();
       }
+      ctx.fillStyle = EXPORT_COLOR; // в выборке для экспорта — голубые и крупнее
+      ctx.beginPath();
+      for (const i of this.buckets.exported) ctx.rect(sx(i) - r * 1.3, sy(i) - r * 1.3, r * 2.6, r * 2.6);
+      ctx.fill();
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       for (const i of this.buckets.selected) ctx.rect(sx(i) - r * 1.5, sy(i) - r * 1.5, r * 3, r * 3);
@@ -410,11 +416,21 @@ export class Flat2D {
         ctx.globalAlpha = k;
         ctx.drawImage(page, tx * sc, ty * sc, fw * sc, fh * sc, x - dw / 2, y - dh / 2, dw, dh);
         ctx.globalAlpha = 1;
-        ctx.strokeStyle = m.selected[i] ? '#ffffff' : color;
-        ctx.lineWidth = m.selected[i] ? 3 : 1;
+        const ex = m.exported?.[i];
+        ctx.strokeStyle = m.selected[i] ? '#ffffff' : ex ? EXPORT_COLOR : color;
+        ctx.lineWidth = m.selected[i] || ex ? 3 : 1;
         ctx.strokeRect(x - dw / 2, y - dh / 2, dw, dh);
+        if (ex && Math.min(dw, dh) > 28) {
+          // значок выборки: голубой круг с галочкой в правом верхнем углу
+          const br = Math.min(10, Math.min(dw, dh) * 0.14);
+          const bx = x + dw / 2 - br - 4; const by = y - dh / 2 + br + 4;
+          ctx.fillStyle = EXPORT_COLOR;
+          ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#ffffff'; ctx.lineWidth = Math.max(1.5, br * 0.26);
+          ctx.beginPath(); ctx.moveTo(bx - br * 0.42, by); ctx.lineTo(bx - br * 0.1, by + br * 0.32); ctx.lineTo(bx + br * 0.42, by - br * 0.3); ctx.stroke();
+        }
       } else {
-        ctx.fillStyle = m.selected[i] ? '#ffffff' : color;
+        ctx.fillStyle = m.selected[i] ? '#ffffff' : m.exported?.[i] ? EXPORT_COLOR : color;
         ctx.fillRect(x - 3, y - 3, 6, 6);
       }
     }

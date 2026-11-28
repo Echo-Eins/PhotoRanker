@@ -17,6 +17,8 @@ export const LAYOUTS = [
 ];
 export const DECISION_NAMES = { best: t('лучший'), keep: t('оставить'), review: t('проверить'), reject: t('брак'), duplicate: t('дубликат') };
 // цвет рамки решения: зелёный — лучший и оставить, жёлтый — проверить, красный — брак, серый — дубликат
+// кадр в выборке для экспорта (exportset.js) — как в шейдере графа (graph2d.js, EXPORT_GLSL)
+export const EXPORT_COLOR = '#54a3ff';
 export const DECISION_COLORS = { best: [0.25, 0.73, 0.31], keep: [0.25, 0.6, 0.35], review: [0.82, 0.6, 0.13], reject: [0.97, 0.32, 0.29], duplicate: [0.5, 0.52, 0.56] };
 // палитра групп, различимая при дальтонизме (Okabe–Ito) и её продолжение
 export const PALETTE = [
@@ -100,6 +102,10 @@ export class AtlasModel extends Emitter {
     this.timeRange = null; // [t0, t1] — фильтр ленты времени
     this.focus = []; // стек групп: уровни «библиотека › событие › серия»
     this.highlight = null; // Uint8Array — совпадения поиска (null — поиска нет)
+    /** @type {((shoot: string, id: string) => boolean) | null} в выборке ли кадр (exportset.js) */
+    this.exportHas = null;
+    this.exported = new Uint8Array(0); // 1 — кадр в выборке для экспорта (markExported)
+    this.exportedCount = 0;
     this.etag = null;
     this.userDecisions = new Map();
     this.history = new DecisionJournal({
@@ -190,6 +196,7 @@ export class AtlasModel extends Emitter {
     this.decisionNames = d.decisions;
     this.decision = Uint8Array.from(p.decision);
     this.rating = Int8Array.from(p.rating);
+    this.pick = Uint8Array.from(p.pick ?? []); // оставлен человеком (P) — как флаг pick отбора
     const f32 = (xs) => Float32Array.from(xs, (x) => (x == null ? NaN : x));
     this.score = f32(p.score);
     this.sharpness = f32(p.sharpness);
@@ -228,6 +235,7 @@ export class AtlasModel extends Emitter {
     this.selected = new Uint8Array(n);
     if (old) this.selected.set(old.selected.subarray(0, Math.min(old.n, n)));
     this.selectedCount = this.selected.reduce((a, b) => a + b, 0);
+    this.markExported(false);
     this.visible = new Uint8Array(n).fill(1);
     if (old) {
       this.focus = this.focus.filter((g) => g < this.groups.length && !this.groups[g].gone);
@@ -359,6 +367,23 @@ export class AtlasModel extends Emitter {
     const out = [];
     for (let i = 0; i < this.n; i++) if (this.selected[i]) out.push(i);
     return out;
+  }
+
+  // ---- выборка для экспорта (exportset.js): отметки кадров на карте ----
+  /** Кадр — ключом выборки: съёмка и кадр. */
+  entry(i) {
+    return { shoot: this.shoots[this.shoot[i]].id, id: this.ids[i] };
+  }
+
+  /** Отметки «в выборке» — заново по всем кадрам: has(съёмка, кадр); emit — сообщить видам. */
+  markExported(emit = true) {
+    const has = this.exportHas;
+    const out = new Uint8Array(this.n);
+    let count = 0;
+    if (has) for (let i = 0; i < this.n; i++) if (has(this.shoots[this.shoot[i]].id, this.ids[i])) { out[i] = 1; count++; }
+    this.exported = out;
+    this.exportedCount = count;
+    if (emit) this.emit('exported');
   }
 
   // ---- локальные рёбра (раздел 4): у выделенных и под курсором, не все сразу (F0, а, вывод 5) ----

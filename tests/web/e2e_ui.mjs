@@ -182,8 +182,14 @@ try {
   await click('dialog[open] button[value=cancel]');
   await sleep(150);
 
-  // экспорт оставленных копиями
+  // экспорт оставленных копиями: кнопка «Экспорт» съёмки — её карта в Атласе в режиме отбора;
+  // «Оставленные (P)» — в выборку (снимок Атласа догоняет решения за секунды), затем окно
   await evaluate(`[...document.querySelectorAll('#toolbar .btn')].find(b => b.textContent === 'Экспорт').click()`);
+  await waitFor(`window.__atlas && window.__atlas.layout() && document.querySelector('.export-panel')`, 90000);
+  await waitFor(`document.querySelector('.export-quick [data-add=picks]:not([disabled])')`, 30000);
+  await click('.export-quick [data-add=picks]');
+  await waitFor(`document.querySelectorAll('.export-thumb').length === 1`);
+  await click('[data-export-go]');
   await waitFor(`document.querySelector('dialog[open] input[name=folder]')`);
   // место по умолчанию (папка снимков пользователя/PhotoRanker/<съёмка>) — заменить своим
   await waitFor(`document.querySelector('dialog[open] input[name=folder]').value !== ''`, 5000).catch(() => {});

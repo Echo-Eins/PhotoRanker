@@ -68,10 +68,9 @@ export const api = {
   splitGroup: (group, photos) => request('POST', `/api/v1/groups/${enc(group)}/split`, { photos }),
   mergeGroup: (group, into) => request('POST', `/api/v1/groups/${enc(group)}/merge`, { into }),
   undoEdit: (id) => request('DELETE', `/api/v1/edits/${id}`),
-  exportCopy: (shoot, folder, which, minRating, flat = false) =>
-    request('POST', `/api/v1/shoots/${enc(shoot)}/export`, { folder, which, min_rating: minRating, flat }),
-  exportListUrl: (shoot, which, minRating) =>
-    `/api/v1/shoots/${enc(shoot)}/export.txt?which=${enc(which)}&min_rating=${minRating}`,
+  /** Выборка из Атласа (съёмка → кадры): план — что выйдет; копия — заданием. */
+  exportPlan: (photos, flat = false) => request('POST', '/api/v1/export/plan', { photos, flat }),
+  exportPhotos: (photos, folder, flat = false) => request('POST', '/api/v1/export', { photos, folder, flat }),
   /** Журнал решений (режим разработчика): ход выбора кадра и хроника съёмки. */
   trace: (shoot, photoId) => request('GET', `/api/v1/shoots/${enc(shoot)}/photos/${enc(photoId)}/trace`),
   journal: (shoot, limit = 300) => request('GET', `/api/v1/shoots/${enc(shoot)}/journal?limit=${limit}`),

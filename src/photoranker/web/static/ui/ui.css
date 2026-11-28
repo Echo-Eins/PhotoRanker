@@ -607,7 +607,7 @@ table.devices tr.revoked td { color: var(--faint); }
 @media (max-width: 760px) {
   .atlas { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto auto; grid-template-areas: 'stage' 'right' 'bottom'; }
   .atlas-right { border-left: 0; border-top: 1px solid var(--line, #2d333b); max-height: 32vh; }
-  .atlas-right:not(:has(.atlas-card)) { display: none; }
+  .atlas-right:not(:has(.atlas-card, .export-panel)) { display: none; }
   .atlas-bottom { grid-template-columns: 1fr auto; }
   .atlas-bottom .atlas-timeline { grid-column: 1 / -1; grid-row: 1; }
   .atlas-minimap { display: none; }

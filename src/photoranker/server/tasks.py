@@ -353,18 +353,30 @@ def _wait_for_more(ctx: JobContext, catalog: Catalog, shoot: ShootId, seen: int)
 def export(library: Library) -> Handler:
     def run(ctx: JobContext) -> Mapping[str, Any]:
         p = ctx.job.params
-        shoot = library.shoot(str(ctx.job.shoot_id))
-        which: Which = p.get("which", "picks")
-        items = library.selection(shoot.id, which, int(p.get("min_rating", 1)))
-        files = library.export_files(
-            shoot, items, device_id=ctx.job.device_id, flat=bool(p.get("flat"))
-        )
+        roots: list[Path]
+        gone = 0
+        if "photos" in p:  # выборка из Атласа: кадры любых съёмок
+            plan = library.export_photos(
+                p["photos"], device_id=ctx.job.device_id, flat=bool(p.get("flat"))
+            )
+            files, roots, gone = plan.files, plan.roots, plan.gone
+        else:
+            shoot = library.shoot(str(ctx.job.shoot_id))
+            which: Which = p.get("which", "picks")
+            items = library.selection(shoot.id, which, int(p.get("min_rating", 1)))
+            files = library.export_files(
+                shoot, items, device_id=ctx.job.device_id, flat=bool(p.get("flat"))
+            )
+            roots = [shoot.root]
         ctx.say(tr("копирование {n} файлов", n=len(files)))
         dest = Path(str(p["dest"]))
-        report = copy_selection(
-            files, shoot.root, dest, progress=ctx.progress, cancelled=ctx.cancelled
-        )
-        return {"dest": str(dest.expanduser().resolve()), "total": len(files), **report.as_json()}
+        report = copy_selection(files, roots, dest, progress=ctx.progress, cancelled=ctx.cancelled)
+        return {
+            "dest": str(dest.expanduser().resolve()),
+            "total": len(files),
+            "gone": gone,
+            **report.as_json(),
+        }
 
     return run
 

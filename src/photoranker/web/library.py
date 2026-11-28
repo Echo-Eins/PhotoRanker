@@ -820,6 +820,41 @@ class Library:
         files = self._export_files(shoot, items, device_id)
         return flatten(files) if flat else files
 
+    def export_photos(
+        self,
+        chosen: Mapping[str, Sequence[str]],
+        *,
+        device_id: str | None = None,
+        flat: bool = False,
+    ) -> PhotoExport:
+        """Выборка из Атласа: кадры любых съёмок (съёмка → её кадры). Кадры одной съёмки —
+        как в export_files; из нескольких — каждая в своей папке по имени съёмки (совпавшие
+        имена — « (2)»…). flat — всё в одну папку. Кадров, которых в съёмке больше нет, — в
+        gone: выборка живёт на устройстве и может пережить удаление."""
+        shoots = [self.shoot(sid) for sid, ids in chosen.items() if ids]
+        many = len(shoots) > 1
+        folders: set[str] = set()
+        files: list[ExportFile] = []
+        gone = 0
+        found: list[tuple[str, str, int]] = []
+        for shoot in shoots:
+            wanted = set(chosen[shoot.id])
+            items = [i for i in self.items(shoot) if i.record.id in wanted]
+            gone += len(wanted) - len(items)
+            found.append((shoot.id, shoot.name, len(items)))
+            part = self._export_files(shoot, items, device_id)
+            if many:
+                folder = _unique(safe_relative(shoot.name).replace("/", " ") or shoot.id, folders)
+                part = [ExportFile(f.source, f"{folder}/{f.name}", f.content) for f in part]
+            files += part
+        return PhotoExport(
+            files=flatten(files) if flat else files,
+            roots=[s.root for s in shoots],
+            photos=sum(n for _, _, n in found),
+            gone=gone,
+            shoots=found,
+        )
+
     def _export_files(
         self, shoot: Shoot, items: Sequence[Item], device_id: str | None
     ) -> list[ExportFile]:
@@ -1144,6 +1179,24 @@ class ExportFile:
     content: str | None  # None — RAW-спутник; хэш вычисляется при копировании
 
 
+@dataclass(frozen=True, slots=True)
+class PhotoExport:
+    files: list[ExportFile]
+    roots: list[Path]  # папки съёмок: копировать внутрь них нельзя
+    photos: int  # кадров найдено
+    gone: int  # кадров выборки, которых в съёмках больше нет
+    shoots: list[tuple[str, str, int]]  # (съёмка, имя, кадров найдено)
+
+
+def _unique(name: str, taken: set[str]) -> str:
+    new, n = name, 2
+    while new.casefold() in taken:
+        new = f"{name} ({n})"
+        n += 1
+    taken.add(new.casefold())
+    return new
+
+
 def flatten(files: Sequence[ExportFile]) -> list[ExportFile]:
     """Всё в одну папку: имя без подпапок. Совпавшие имена из разных подпапок получают
     « (2)», « (3)»…; RAW-спутник и его JPEG (одна подпапка, одно имя без расширения) —
@@ -1158,12 +1211,7 @@ def flatten(files: Sequence[ExportFile]) -> list[ExportFile]:
             stem, suffix = base, ""
         key = (folder.casefold(), stem.casefold())
         if key not in stems:
-            new, n = stem, 2
-            while new.casefold() in taken:
-                new = f"{stem} ({n})"
-                n += 1
-            taken.add(new.casefold())
-            stems[key] = new
+            stems[key] = _unique(stem, taken)
         name = f"{stems[key]}.{suffix}" if suffix else stems[key]
         out.append(ExportFile(f.source, name, f.content))
     return out
@@ -1202,7 +1250,7 @@ class CopyReport:
 
 def copy_selection(
     files: Sequence[ExportFile],
-    shoot_root: Path,
+    shoot_root: Path | Sequence[Path],
     dest: Path,
     *,
     progress: Callable[[int, int], None] | None = None,
@@ -1213,9 +1261,10 @@ def copy_selection(
     временный файл и переименовывается: оборванное копирование не оставляет полфайла под
     настоящим именем."""
     dest = dest.expanduser().resolve()
-    root = shoot_root.resolve()
-    if dest == root or root in dest.parents:
-        raise ValueError(tr("папка экспорта не может лежать внутри съёмки"))
+    for root in [shoot_root] if isinstance(shoot_root, Path) else shoot_root:
+        root = root.resolve()
+        if dest == root or root in dest.parents:
+            raise ValueError(tr("папка экспорта не может лежать внутри съёмки"))
     report = CopyReport(conflicts=[], missing=[])
     assert report.conflicts is not None and report.missing is not None
     for n, f in enumerate(files):

@@ -220,3 +220,22 @@ def test_dirty_folder_does_not_break_anything(tmp_path: Path) -> None:
             if flat:
                 assert all(p.parent == dest for p in dest.rglob("*") if p.is_file())
                 assert "good_0 (2).jpg" in names or "good_0 (2).JPG" in names, names
+
+        # выборка из Атласа: план (кадры, файлы, имена), список, копия; кадра нет — в gone
+        pick = [p["id"] for p in photos if p["path"] in ("good_0.jpg", "day2/good_0.jpg")]
+        body = {"photos": {shoot["id"]: [*pick, "нет-такого"]}, "flat": True}
+        plan = c.post("/api/v1/export/plan", json=body).json()
+        assert (plan["photos"], plan["gone"], plan["files"]) == (2, 1, 2), plan
+        assert sorted(plan["names"]) == ["good_0 (2).jpg", "good_0.jpg"], plan
+        assert plan["bytes"] > 0
+        assert plan["shoots"] == [{"id": shoot["id"], "name": shoot["name"], "photos": 2}], plan
+        listing = c.post("/api/v1/export.txt", json=body)
+        assert listing.status_code == 200 and len(listing.text.splitlines()) == 2, listing.text
+        assert c.post("/api/v1/export/plan", json={"photos": {}}).status_code == 422
+        assert c.post("/api/v1/export/plan", json={"photos": {"нет": ["x"]}}).status_code == 404
+        dest = tmp_path / "export-selection"
+        r = c.post("/api/v1/export", json={**body, "folder": str(dest)})
+        assert r.status_code == 200, r.text
+        res = last(idle(services), "export")["result"]
+        assert (res["copied"], res["gone"]) == (2, 1), res
+        assert sorted(p.name for p in dest.iterdir()) == ["good_0 (2).jpg", "good_0.jpg"]

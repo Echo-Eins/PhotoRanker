@@ -29,7 +29,7 @@ from photoranker.storage.catalog import Catalog
 
 DECISIONS = ("best", "keep", "review", "reject", "duplicate")
 # состав столбцов: сменился — кэш на диске прежнего состава не читается
-COLUMNS_VERSION = "3"
+COLUMNS_VERSION = "4"
 # виды групп Атласа: находки и решения — фильтры по столбцам, а не узлы
 KINDS = ("event", "series", "place", "visual", "person", "animal", "manual", "album")
 
@@ -42,6 +42,8 @@ class Columns:
     t: list[float | None] = field(default_factory=list)  # секунды по часам камеры
     decision: list[int] = field(default_factory=list)  # индекс в DECISIONS
     rating: list[int] = field(default_factory=list)
+    # оставлен человеком (P: «лучший» или «оставить») — как флаг pick страницы отбора
+    pick: list[int] = field(default_factory=list)
     score: list[float | None] = field(default_factory=list)
     sharpness: list[float | None] = field(default_factory=list)  # резкость цели к лучшим серии
     # ширина размытия края цели, пиксели кадра анализа (абсолютная: больше — мягче); у серии из
@@ -89,6 +91,7 @@ def columns(manifest: dict[str, Any]) -> Columns:
         d = p["decision"]
         c.decision.append(DECISIONS.index(d["value"]) if d["value"] in DECISIONS else 1)
         c.rating.append(int(d["rating"]))
+        c.pick.append(int((d.get("user") or {}).get("value") in ("best", "keep")))
         c.score.append(_num(d["system"].get("score")))
         main = p.get("main") or {}
         c.sharpness.append(_num((main.get("sharpness") or {}).get("vs_best")))
@@ -317,6 +320,7 @@ def build(catalog: Catalog, display: Pipeline, scope: str, cache_dir: Path | Non
         "t",
         "decision",
         "rating",
+        "pick",
         "score",
         "sharpness",
         "blur",
@@ -377,6 +381,7 @@ def to_json(a: Atlas, layouts: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "t": [None if t is None else int(t) for t in a.cols["t"]],
             "decision": a.cols["decision"],
             "rating": a.cols["rating"],
+            "pick": a.cols["pick"],
             "score": rounded(a.cols["score"]),
             "sharpness": rounded(a.cols["sharpness"]),
             "exposure": rounded(a.cols["exposure"]),

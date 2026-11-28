@@ -1,5 +1,6 @@
 """Съёмки, кадры, решения, анализ и экспорт (данные страницы отбора и клиентов)."""
 
+import contextlib
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -107,6 +108,29 @@ class ExportIn(BaseModel):
     which: Which = "picks"
     min_rating: int = Field(default=1, ge=1, le=MAX_RATING)
     flat: bool = False  # всё в одну папку, без подпапок съёмки
+
+
+class PhotosIn(BaseModel):
+    """Выборка из Атласа: съёмка → её кадры."""
+
+    photos: dict[str, list[str]] = Field(max_length=2000)
+    flat: bool = False
+
+
+class ExportPhotosIn(PhotosIn):
+    folder: str = Field(min_length=1, max_length=4096)
+
+
+MAX_EXPORT_PHOTOS = 200_000
+
+
+def _chosen(body: PhotosIn) -> dict[str, list[str]]:
+    chosen = {sid: list(dict.fromkeys(ids)) for sid, ids in body.photos.items() if ids}
+    if not chosen:
+        raise HTTPException(422, tr("в выборке нет кадров"))
+    if sum(len(ids) for ids in chosen.values()) > MAX_EXPORT_PHOTOS:
+        raise HTTPException(422, tr("в выборке больше {n} кадров", n=MAX_EXPORT_PHOTOS))
+    return chosen
 
 
 def _visible(request: Request, shoot: dict[str, Any]) -> dict[str, Any]:
@@ -287,6 +311,62 @@ def export(shoot_id: str, body: ExportIn, request: Request, _: LocalOnly) -> dic
     )
     s.runner.wake()
     return {"job": job_json(request, job)}
+
+
+@router.post("/export/plan")
+def export_plan(body: PhotosIn, request: Request) -> dict[str, Any]:
+    """Что выйдет из выборки: кадров, файлов (с RAW), объём, первые имена — для окна экспорта."""
+    s = services(request)
+    who = principal(request)
+    plan = s.library.export_photos(_chosen(body), device_id=who.device_id, flat=body.flat)
+    size = 0
+    for f in plan.files:
+        with contextlib.suppress(OSError):
+            size += f.source.stat().st_size
+    return {
+        "photos": plan.photos,
+        "gone": plan.gone,
+        "files": len(plan.files),
+        "bytes": size,
+        "names": [f.name for f in plan.files[:100]],
+        "shoots": [{"id": sid, "name": name, "photos": n} for sid, name, n in plan.shoots],
+    }
+
+
+@router.post("/export")
+def export_photos(body: ExportPhotosIn, request: Request, _: LocalOnly) -> dict[str, Any]:
+    """Выборка из Атласа — в папку этого компьютера (только локально)."""
+    s = services(request)
+    chosen = _chosen(body)
+    for sid in chosen:
+        s.library.shoot(sid)  # нет съёмки — 404 сразу, а не ошибкой задания
+    dest = Path(clean_path(body.folder)).expanduser()
+    if not dest.is_absolute():
+        raise HTTPException(422, tr("укажите полный путь папки"))
+    job = jobs.submit(
+        s.db.catalog(),
+        JobKind.EXPORT,
+        next(iter(chosen)) if len(chosen) == 1 else None,
+        {"dest": str(dest), "photos": chosen, "flat": body.flat},
+    )
+    s.runner.wake()
+    return {"job": job_json(request, job)}
+
+
+@router.post("/export.txt")
+def export_photos_list(body: PhotosIn, request: Request) -> PlainTextResponse:
+    """Список выборки: на компьютере сервера — пути файлов, устройствам сети — имена."""
+    s = services(request)
+    who = principal(request)
+    plan = s.library.export_photos(_chosen(body), device_id=who.device_id, flat=body.flat)
+    local = who.local and all(
+        s.library.shoot(sid).kind.value == "path" for sid in body.photos if body.photos[sid]
+    )
+    text = "".join(f"{f.source if local else f.name}\n" for f in plan.files)
+    return PlainTextResponse(
+        text,
+        headers={"Content-Disposition": "attachment; filename=photoranker-export.txt"},
+    )
 
 
 @router.get("/shoots/{shoot_id}/export.txt")

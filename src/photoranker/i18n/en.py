@@ -81,6 +81,8 @@ MESSAGES: dict[str, str] = {
     "Корень диска": "File system root",
     "нужен полный путь папки": "a full folder path is required",
     "укажите полный путь папки": "enter a full folder path",
+    "в выборке нет кадров": "the selection has no photos",
+    "в выборке больше {n} кадров": "the selection has more than {n} photos",
     "нет такой папки: {path}": "no such folder: {path}",
     "нет доступа к папке {path}": "no access to folder {path}",
     "папка не читается: {error}": "the folder can't be read: {error}",

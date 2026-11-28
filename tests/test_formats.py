@@ -307,3 +307,56 @@ def test_flat_export_keeps_raw_pairs_together(tmp_path: Path) -> None:
         assert sorted(p.name for p in (tmp_path / "export").iterdir()) == sorted(by_source.values())
     finally:
         library.close()
+
+
+def test_atlas_selection_exports_across_shoots(tmp_path: Path) -> None:
+    """Выборка из Атласа: кадры двух съёмок, чьи имена совпадают без учёта регистра, — каждая
+    в своей папке (« (2)» у второй), RAW — со своим JPEG; «в одну папку» — пары остаются парами;
+    кадра, которого больше нет, — в gone; копировать внутрь любой из съёмок нельзя."""
+    from photoranker.pipeline.defaults import default_pipeline
+    from photoranker.web.library import Library, copy_selection
+    from tests.conftest import write_jpeg
+
+    roots = [tmp_path / "Свадьба", tmp_path / "свадьба-копия"]
+    for root, picture in zip(roots, ("astronaut", "coffee"), strict=True):
+        write_jpeg(root / "IMG.JPG", real_rgb(picture))
+        (root / "IMG.CR2").write_bytes(b"II*\x00" + os.urandom(4000))
+        write_jpeg(root / "other.jpg", real_rgb(picture)[::2, ::2])
+    db = tmp_path / "catalog.db"
+    with Catalog(db) as catalog:
+        shoots = [
+            ingest_directory(catalog, root, name)[0]
+            for root, name in zip(roots, ("Свадьба", "СВАДЬБА"), strict=True)
+        ]
+    library = Library(db, default_pipeline())
+    try:
+        ids = {
+            s.id: [i.record.id for i in library.items(s) if i.location.rel_path == "IMG.JPG"]
+            for s in shoots
+        }
+        chosen = {sid: [*pids, "нет-такого"] for sid, pids in ids.items()}
+        plan = library.export_photos(chosen)
+        assert (plan.photos, plan.gone) == (2, 2)
+        assert sorted(f.name for f in plan.files) == [
+            "СВАДЬБА (2)/IMG.CR2",
+            "СВАДЬБА (2)/IMG.JPG",
+            "Свадьба/IMG.CR2",
+            "Свадьба/IMG.JPG",
+        ]
+        flat = library.export_photos(chosen, flat=True)
+        by_source = {f.source: f.name for f in flat.files}
+        assert sorted(by_source.values()) == ["IMG (2).CR2", "IMG (2).JPG", "IMG.CR2", "IMG.JPG"]
+        for root in roots:
+            assert by_source[root / "IMG.JPG"][:-4] == by_source[root / "IMG.CR2"][:-4]
+        # одна съёмка — имена как в ней, без папки съёмки
+        one = library.export_photos({shoots[0].id: ids[shoots[0].id]})
+        assert sorted(f.name for f in one.files) == ["IMG.CR2", "IMG.JPG"]
+        with pytest.raises(ValueError):
+            copy_selection(plan.files, plan.roots, roots[1] / "out")
+        report = copy_selection(plan.files, plan.roots, tmp_path / "export")
+        assert report.copied == 4
+        assert (tmp_path / "export/СВАДЬБА (2)/IMG.CR2").read_bytes() == (
+            roots[1] / "IMG.CR2"
+        ).read_bytes()
+    finally:
+        library.close()

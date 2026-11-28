@@ -349,6 +349,9 @@ def prune_tests(site: Path) -> int:
 def build_app_packages(target: Path) -> str:
     """photoranker и photoranker_models — отдельным каталогом app, не в site-packages: процесс
     OSEDiff (Python 3.12) берёт оттуда photoranker_models и не должен видеть колёса 3.14."""
+    # setuptools собирает колесо через build/lib и удалённые из исходников файлы оттуда не
+    # убирает: без очистки в установщик попадали бы и они (3D-сцена Атласа после её удаления)
+    shutil.rmtree(REPO / "build", ignore_errors=True)
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(
             [sys.executable, "-m", "pip", "wheel", "--quiet", "--no-deps", "-w", tmp, str(REPO)],

@@ -1139,8 +1139,9 @@ def journal(
                 )
     entries.sort(key=lambda e: (e["at"], 0 if e["kind"] == "system" else 1))
     decided = catalog.fetch_one(
-        "SELECT count(*) FROM decisions WHERE shoot_id = ? AND (choice IS NOT NULL OR rating > 0)",
-        (shoot.id,),
+        "SELECT count(*) FROM decisions WHERE shoot_id = ? AND (choice IS NOT NULL OR rating > 0)"
+        " AND photo_id NOT IN (SELECT photo_id FROM unavailable WHERE shoot_id = ?)",
+        (shoot.id, shoot.id),
     )
     answers = catalog.vlm_answers(shoot.id)
     return {

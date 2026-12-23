@@ -8,5 +8,6 @@ import guide from './en-guide.js';
 import shoot from './en-shoot.js';
 import system from './en-system.js';
 import viewer from './en-viewer.js';
+import studio from './en-studio.js';
 
-export default { ...common, ...shoot, ...viewer, ...system, ...atlas, ...guide };
+export default { ...common, ...shoot, ...viewer, ...system, ...atlas, ...guide, ...studio };

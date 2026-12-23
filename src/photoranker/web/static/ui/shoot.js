@@ -1,5 +1,7 @@
 // Съёмка: общее состояние (кадры, выделение, история решений) и сетка.
 import { api } from './api.js';
+import { chooseExport, confirmSeries, startReview, summary } from './selection.js';
+import { gridRects, moveGrid } from './motion.js';
 import { DecisionJournal } from './decisions.js';
 import { icon } from './icons.js';
 import {
@@ -242,24 +244,30 @@ export class ShootState {
       return null;
     }
     const g = this.burstOf(path);
-    if (!g || g.photos.length < 2) {
+    if (!g || ['untimed', 'outside'].includes(g.key) || g.photos.length < 2) {
       toast(t('Кадр один в серии: P — оставить, X — отклонить'), 'info', 2500);
       return null;
     }
     const next = nextSeriesTarget(this.arranged().groups, path, false, adviceOn());
     const plan = seriesAcceptPlan(g.photos, path);
-    const keys = [plan.best, ...plan.reject].filter(Boolean);
-    if (keys.length) {
-      await this.history.execute(keys, (old) => ({ choice: old.id === plan.best ? 'best' : 'reject' }))
-        .finally(() => this.invalidate());
-    }
+    if (!await confirmSeries(plan.reject.length)) return null;
+    const changed = await this.applySeriesPlan(plan);
     const name = path.split('/').at(-1);
     const head = plan.reject.length
       ? t('Лучший в серии — {name}, в брак — {n}', { name, n: plural(plan.reject.length, 'кадр', 'кадра', 'кадров') })
       : t('Лучший в серии — {name}', { name });
-    toast(`${head}${keys.length ? ` · ${t('Ctrl+Z — отменить')}` : ''}`, 'info', 3500);
+    toast(`${head}${changed ? ` · ${t('Ctrl+Z — отменить')}` : ''}`, 'info', 3500);
     if (!next) toast(t('Серий без решения дальше нет'), 'info', 3000);
     return next;
+  }
+
+  async applySeriesPlan(plan) {
+    const keys = [plan.best, ...plan.reject].filter(Boolean);
+    if (!keys.length) return false;
+    return this.history.execute(keys, old => {
+      if (old.id === plan.best) return { choice: 'best' };
+      return old.flag === 'none' ? { choice: 'reject' } : {};
+    }).finally(() => this.invalidate());
   }
 
   // -- правки серий (docs/GROUPS.md, раздел 3): сервер записывает их связями кадров и
@@ -461,15 +469,25 @@ export class ShootView {
       <button type="button" class="btn quiet reject" data-action="reject">${icon('close')}<span>${t('Отклонить')}</span><kbd>X</kbd></button>
       <button type="button" class="btn quiet" data-action="none" title="${t('Снять решение (U)')}">${icon('undo')}<span>${t('Снять')}</span></button>
       <button type="button" class="btn" data-action="compare">${icon('compare')}<span>${t('Сравнить')}</span><kbd>C</kbd></button>
+      <button type="button" class="btn quiet" data-action="cover" title="${t('Сделать обложкой')}">${icon('image')}<span>${t('Обложка')}</span></button>
       <button type="button" class="btn quiet" data-action="series" title="${t('Выделенные кадры одной серии — отдельной серией')}">${icon('split')}<span>${t('Отдельной серией')}</span></button>
       <button type="button" class="icon-btn" data-action="clear" title="${t('Снять выделение (Esc)')}" aria-label="${t('Снять выделение')}">${icon('close')}</button>`;
+    for (const b of this.selectionBar.querySelectorAll('button')) {
+      const label = b.title || b.querySelector('span')?.textContent;
+      if (label) { b.title = label; b.setAttribute('aria-label', label); }
+    }
     this.selectionBar.onclick = (e) => {
+      if (!(e.target instanceof Element)) return;
       const action = e.target.closest('[data-action]')?.dataset.action;
       if (!action) return;
       if (action === 'clear') { this.st.selection.clear(); this.repaint(); }
+      else if (action === 'cover') {
+        const cover = this.st.byPath.get(this.targets()[0])?.id;
+        if (cover) api.libraryChange(this.st.id, { cover }).then(() => toast(t('Обложка изменена'), 'ok')).catch(reportError);
+      }
       else if (action === 'compare') this.compare();
       else if (action === 'series') this.st.seriesFromSelection(this.targets()).catch(reportError);
-      else this.st.decide(this.targets(), { type: 'flag', flag: action }).catch(reportError);
+      else this.applyDecision({ type: 'flag', flag: action }).catch(reportError);
     };
     root.append(this.scroll, this.status, this.selectionBar);
     // журнал решений съёмки (режим разработчика): справа, сетка уступает ему место
@@ -480,6 +498,7 @@ export class ShootView {
     this.resizer.observe(this.scroll);
     this.grid.addEventListener('click', (e) => this.onClick(e));
     this.grid.addEventListener('dblclick', (e) => {
+      if (!(e.target instanceof Element)) return;
       const cell = e.target.closest('.cell');
       if (cell) go(routes.photo(this.st.id, cell.dataset.path));
     });
@@ -522,7 +541,7 @@ export class ShootView {
       b.onclick = () => {
         this.st.filter.flag = key;
         prefs.set('flag', key);
-        this.st.invalidate();
+        this.applyFilters();
       };
       this.flagButtons[key] = b;
       seg.append(b);
@@ -531,7 +550,7 @@ export class ShootView {
       const b = Object.assign(document.createElement('button'), { type: 'button', className: advice ? 'chip advice' : 'chip', textContent: text, title });
       b.onclick = () => {
         this.st.filter[key] = !this.st.filter[key];
-        this.st.invalidate();
+        this.applyFilters();
       };
       return b;
     };
@@ -549,7 +568,7 @@ export class ShootView {
     sort.value = prefs.get('sort');
     sort.onchange = () => {
       prefs.set('sort', sort.value);
-      this.st.invalidate();
+      this.applyFilters();
     };
     const bursts = document.createElement('select');
     bursts.setAttribute('aria-label', t('Серии'));
@@ -564,7 +583,7 @@ export class ShootView {
         prefs.set('grouping', 'gap');
         prefs.set('gap', Number(v));
       }
-      this.st.invalidate();
+      this.applyFilters();
     };
     this.burstsSelect = bursts;
     this.syncGroupingSelect();
@@ -581,8 +600,8 @@ export class ShootView {
     this.analyzeBtn.classList.add('mobile-icon-action');
     const exportBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: t('Экспорт') });
     exportBtn.classList.add('primary'); exportBtn.innerHTML = `${icon('download')}${t('Экспорт')}`;
-    exportBtn.onclick = () => openExport(this.st).catch(reportError);
-    exportBtn.title = t('Собрать кадры для экспорта на карте Атласа');
+    exportBtn.onclick = () => chooseExport(this.st).catch(reportError);
+    exportBtn.title = t('Какие кадры экспортировать?');
     this.pickBestBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn', textContent: t('Отобрать лучшие') });
     this.pickBestBtn.onclick = () => this.pickBest();
     this.pickBestBtn.classList.add('mobile-icon-action');
@@ -606,7 +625,15 @@ export class ShootView {
     const journalBtn = Object.assign(document.createElement('button'), { type: 'button', className: 'btn dev-only', title: t('Журнал решений съёмки (J)') });
     journalBtn.innerHTML = `${icon('trace')}<span>${t('Журнал решений')}</span>`;
     journalBtn.onclick = () => this.journal.toggle();
-    actions.append(this.undoBtn, this.redoBtn, this.analyzeBtn, this.pickBestBtn, this.refineBtn, journalBtn, exportBtn);
+    const review = Object.assign(document.createElement('button'), { type: 'button', className: 'btn start-review', title: t('По сериям') });
+    review.innerHTML = `${icon('review')}<span>${review.title}</span>`;
+    review.setAttribute('aria-label', review.title);
+    review.onclick = () => startReview(this.st);
+    const recap = Object.assign(document.createElement('button'), { type: 'button', className: 'btn recap-btn', title: t('Итоги отбора') });
+    recap.innerHTML = `${icon('trace')}<span>${t('Итоги')}</span>`;
+    recap.setAttribute('aria-label', recap.title);
+    recap.onclick = () => summary(this.st).catch(reportError);
+    actions.append(this.undoBtn, this.redoBtn, review, recap, exportBtn);
     primary.append(seg, actions);
     const secondary = Object.assign(document.createElement('div'), { className: 'shoot-secondary' });
     secondary.id = 'shoot-filters';
@@ -635,7 +662,9 @@ export class ShootView {
     advice.append(adviceBox, t('Подсказки системы'));
     geometry.querySelector('div').append(bursts, sizeLabel, advice);
     secondary.append(recommendations, this.chips.best, this.chips.disputed, this.chips.boundaries, this.chips.rejected, this.chips.closedEyes, this.chips.soft, sort, geometry);
-    tb.append(primary, this.filtersToggle, secondary);
+    const tools = Object.assign(document.createElement('div'), { className: 'shoot-tools' });
+    tools.append(this.analyzeBtn, this.pickBestBtn, this.refineBtn, journalBtn, this.filtersToggle);
+    tb.append(primary, tools, secondary);
   }
 
   syncToolbar() {
@@ -715,6 +744,12 @@ export class ShootView {
   }
 
   // -- раскладка и отрисовка --
+
+  applyFilters() {
+    const rects = gridRects(this.cells);
+    this.st.invalidate();
+    moveGrid(this.cells, rects);
+  }
 
   relayout() {
     const { groups } = this.st.arranged();
@@ -853,6 +888,12 @@ export class ShootView {
 
   paintCell(el, p) {
     const grade = this.st.grade(p.path);
+    const was = el.dataset.flag;
+    el.dataset.flag = p.flag;
+    if (was && was !== p.flag && p.flag !== 'none' && document.body.dataset.motion === 'full') {
+      el.querySelector('.flag').animate([{ opacity: 0, transform: 'scale(.65)' }, { transform: 'scale(1.12)', offset: 0.6 }, { opacity: 1, transform: 'none' }], { duration: 205 });
+      if (p.flag === 'pick') el.animate([{ boxShadow: '0 0 0 3px #86d9b7' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 240 });
+    }
     el.classList.toggle('reject', p.flag === 'reject');
     el.classList.toggle('selected', this.st.selection.has(p.path));
     el.classList.toggle('focused', this.st.focus === p.path);
@@ -861,7 +902,13 @@ export class ShootView {
     flag.className = `flag ${p.flag}`;
     flag.textContent = flagMark(p.flag);
     el.querySelector('.name').textContent = p.path.split('/').at(-1);
-    el.querySelector('.badges').innerHTML = badgesHtml(p, grade);
+    const badges = el.querySelector('.badges');
+    const html = badgesHtml(p, grade);
+    if (badges.dataset.html !== html) {
+      el.classList.toggle('new-verdict', badges.dataset.html != null);
+      badges.innerHTML = html;
+      badges.dataset.html = html;
+    }
     el.title = photoTitle(p, grade);
   }
 
@@ -880,12 +927,14 @@ export class ShootView {
     const flat = this.layout?.flat ?? [];
     const focused = this.st.focus ? this.st.byPath.get(this.st.focus) : null;
     this.selectionBar.hidden = !sel;
+    this.selectionBar.querySelector('[data-action=cover]').toggleAttribute('hidden', sel !== 1);
+    this.selectionBar.querySelector('[data-action=series]').toggleAttribute('hidden', sel < 2);
     this.selectionBar.querySelector('.selection-count').textContent = t('{n} выбрано', { n: sel });
-    this.selectionBar.querySelector('[data-action=compare]').disabled = !this.targets().length;
+    this.selectionBar.querySelector('[data-action=compare]').toggleAttribute('disabled', !this.targets().length);
     const parts = [t('{shown} / {total} кадров', { shown: num(flat.length), total: num(this.st.photos.length) })];
     if (sel > 1) parts.push(`<span class="status-selected">${t('выделено {n}', { n: sel })}</span>`);
     if (focused) parts.push(`<span class="status-filename">${escapeHtml(focused.path)}</span>`);
-    parts.push(`<span class="status-keys"><kbd>Enter</kbd> ${t('просмотр')} <kbd>P</kbd> ${t('оставить')} <kbd>X</kbd> ${t('отклонить')} <kbd>A</kbd> ${t('лучший в серии')} <kbd>N</kbd> ${t('следующая')} <kbd>?</kbd> ${t('клавиши')}</span>`);
+    parts.push(`<span class="status-keys"><kbd>Enter</kbd> ${t('просмотр')} <kbd>P</kbd> ${t('оставить')} <kbd>X</kbd> ${t('отклонить')} <kbd>A</kbd> ${t('лучший, остальные без решения — в брак')} <kbd>N</kbd> ${t('следующая')} <kbd>?</kbd> ${t('клавиши')}</span>`);
     this.status.innerHTML = parts.map((x) => `<span>${x}</span>`).join('');
   }
 
@@ -935,9 +984,21 @@ export class ShootView {
     return st.focus ? [st.focus] : [];
   }
 
+  async applyDecision(action) {
+    const paths = this.targets();
+    if (!paths.length) return toast(t('Выберите кадр (щелчок или стрелки)'), 'info', 2000);
+    const before = this.indexOf(paths[0]);
+    const focus = this.st.focus;
+    await this.st.decide(paths, action);
+    if (!this.root.isConnected || focus !== this.st.focus || paths.length !== 1 || !prefs.get('advance')) return;
+    const after = this.layout.flat;
+    const index = this.indexOf(paths[0]);
+    if (after.length) this.setFocus(after[Math.min(index < 0 ? before : index + 1, after.length - 1)].path);
+  }
+
   async onKey(e) {
     const a = keyAction(e);
-    if (!a || !this.layout) return;
+    if (!a || !this.layout || (e.repeat && ['accept', 'flag'].includes(a.type))) return;
     const st = this.st;
     const flat = this.layout.flat;
     if (['flag', 'rate', 'undo', 'redo', 'selectAll', 'open', 'compare', 'move', 'back', 'bursts', 'split', 'merge', 'accept', 'nextSeries'].includes(a.type)) e.preventDefault();
@@ -950,20 +1011,7 @@ export class ShootView {
         return;
       }
       case 'flag':
-      case 'rate': {
-        const paths = this.targets();
-        if (!paths.length) return toast(t('Выберите кадр (щелчок или стрелки)'), 'info', 2000);
-        const before = this.indexOf(paths[0]);
-        await st.decide(paths, a);
-        if (paths.length === 1 && prefs.get('advance') && this.layout.flat.length) {
-          // кадр мог уйти из показа (фильтр «без решения») — тогда следующий встал на его место
-          const after = this.layout.flat;
-          const stays = this.indexOf(paths[0]) >= 0;
-          const next = after[Math.min(stays ? before + 1 : before, after.length - 1)];
-          this.setFocus(next.path);
-        }
-        return;
-      }
+      case 'rate': return this.applyDecision(a);
       case 'undo': return st.undo();
       case 'redo': return st.redo();
       case 'selectAll':
@@ -985,7 +1033,7 @@ export class ShootView {
         return;
       }
       case 'nextSeries': {
-        const next = nextSeriesTarget(st.arranged().groups, st.focus, a.back);
+        const next = nextSeriesTarget(st.arranged().groups, st.focus, a.back, adviceOn());
         if (next) this.setFocus(next);
         else toast(a.back ? t('Раньше серий без решения нет') : t('Дальше серий без решения нет'), 'info', 2000);
         return;
@@ -1027,13 +1075,4 @@ export function pickForCompare(st, group, path) {
   others.sort((a, b) => (st.grade(a.path)?.ratio ?? Infinity) - (st.grade(b.path)?.ratio ?? Infinity));
   const chosen = new Set([path, ...others.slice(0, 3).map((p) => p.path)]);
   return group.photos.filter((p) => chosen.has(p.path)).map((p) => p.path);
-}
-
-// ---- экспорт ----
-
-/** Экспорт — в Атласе: карта этой съёмки в режиме отбора (кнопка «Экспорт» Атласа). Ждём, пока
- * правки отбора дойдут до сервера, — иначе «Оставленные» в Атласе их ещё не увидят. */
-export async function openExport(st) {
-  await st.history.idle;
-  go(`#/atlas?scope=${encodeURIComponent(`shoot:${st.id}`)}&export=1`);
 }

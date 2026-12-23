@@ -9,7 +9,7 @@ const $ = (sel) => document.querySelector(sel);
 const PREFS_KEY = 'photoranker.ui.v1';
 const DEFAULT_PREFS = {
   cell: 260, gap: 3, grouping: 'similar', sort: 'time', flag: 'all', bursts: true, advance: true, advice: true,
-  layers: { heat: false, objects: false, faces: false, targets: true, pose: false }, panel: true,
+  layers: { heat: false, objects: false, faces: false, targets: false, pose: false }, panel: true,
 };
 export const prefs = (() => {
   let stored = {};
@@ -436,9 +436,14 @@ jobs.onFinished((j) => {
     const extra = [];
     if (r.conflicts?.length) extra.push(t('не перезаписаны (там другие файлы): {n}', { n: r.conflicts.length }));
     if (r.missing?.length) extra.push(t('исходных файлов нет: {n}', { n: r.missing.length }));
+    if (r.changed?.length) extra.push(t('Изменились после импорта: {n}', { n: r.changed.length }));
+    if (r.errors?.length) extra.push(t('Ошибки копирования: {n}', { n: r.errors.length }));
+    if (r.gone) extra.push(t('Недоступных кадров: {n}', { n: r.gone }));
+    const retry = r.dest && (r.changed?.length || r.errors?.length || r.conflicts?.length || r.missing?.length)
+      ? [{ label: t('Повторить пропущенные'), run: async () => { const { job } = await api.retryExport(j.id); await jobs.track(job); } }] : [];
     const head = t('Экспорт в {dest}: скопировано {copied}, уже были {same}', { dest: r.dest, copied: r.copied, same: r.same });
     toast(`${head}${extra.length ? `\n${extra.join('\n')}` : ''}`, extra.length ? 'warn' : 'ok', 15000,
-      { actions: r.dest ? [{ label: t('Открыть папку'), keep: true, run: () => revealFolder(r.dest) }] : [] });
+      { actions: r.dest ? [...retry, { label: t('Открыть папку'), keep: true, run: () => revealFolder(r.dest) }] : [] });
   }
 });
 
@@ -470,6 +475,9 @@ export function showHelp() {
       <span>${k('M')}</span><span>${t('серия: объединить с предыдущей; отмена — в уведомлении')}</span>
       <span>${k('Ctrl')}+${k('A')}, ${k('Esc')}</span><span>${t('выделить все, снять выделение')}</span>
       <h4>${t('Просмотр и сравнение')}</h4>
+      <span>${k('V')}</span><span>${t('Удерживайте V, чтобы увидеть все слои')}</span>
+      <span>${k('L')}</span><span>${t('Показать без панелей (L)')}</span>
+      <span>${k('D')}</span><span>${t('Лента кадров (D)')}</span>
       <span>${k('←')}${k('→')}</span><span>${t('предыдущий / следующий кадр (в сравнении — панель)')}</span>
       <span>${k('Z')}, ${click}</span><span>${t('100 % (пиксель снимка на пиксель экрана) — к главной цели или туда, где щёлкнули')}</span>
       <span>${t('колесо, перетаскивание')}</span><span>${t('масштаб, сдвиг')}</span>
@@ -497,6 +505,7 @@ export function showHelp() {
 export const routes = {
   library: () => '#/',
   shoot: (s) => `#/s/${encodeURIComponent(s)}`,
+  review: (s, p) => `#/s/${encodeURIComponent(s)}/review/${encodeURIComponent(p)}`,
   photo: (s, p) => `#/s/${encodeURIComponent(s)}/p/${encodeURIComponent(p)}`,
   compare: (s, ps) => `#/s/${encodeURIComponent(s)}/c/${ps.map(encodeURIComponent).join('/')}`,
 };

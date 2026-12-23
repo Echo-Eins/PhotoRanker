@@ -134,6 +134,7 @@ try {
   await click('.measurements > summary');
   await waitFor(`document.querySelector('.measurements').open`);
   out.mainMetric = await evaluate(`[...document.querySelectorAll('.panel section')].find(s => s.querySelector('h3')?.textContent === 'Резкость главной цели')?.querySelector('.big-metric').innerText ?? null`);
+  await key('KeyT', 't');
   out.layersTargets = await evaluate(`document.querySelectorAll('svg .ov-target').length`);
   await key('KeyF', 'f');
   out.layersEyes = await evaluate(`document.querySelectorAll('svg .ov-eye').length`);
@@ -185,6 +186,8 @@ try {
   // экспорт оставленных копиями: кнопка «Экспорт» съёмки — её карта в Атласе в режиме отбора;
   // «Оставленные (P)» — в выборку (снимок Атласа догоняет решения за секунды), затем окно
   await evaluate(`[...document.querySelectorAll('#toolbar .btn')].find(b => b.textContent === 'Экспорт').click()`);
+  await waitFor(`document.querySelector('[data-source=atlas]')`);
+  await click('[data-source=atlas]');
   await waitFor(`window.__atlas && window.__atlas.layout() && document.querySelector('.export-panel')`, 90000);
   await waitFor(`document.querySelector('.export-quick [data-add=picks]:not([disabled])')`, 30000);
   await click('.export-quick [data-add=picks]');

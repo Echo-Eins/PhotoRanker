@@ -8,6 +8,14 @@ import { plural } from '../core.js';
 
 const MAX_LABELS = 40;
 
+// Порог зависит от предыдущего состояния. Прозрачность меняется по времени, а не по масштабу.
+export function showCover(h, width, scale, wasCover) {
+  if (h.kind === 'section') return false;
+  const span = (h.shape === 'disc' ? width : Math.max(width, h.h * scale)) + 0.7 * scale;
+  const margin = wasCover ? 6 : 0;
+  return span >= 49 - margin && span <= 78 + margin && scale < (wasCover ? 18 : 16);
+}
+
 export class Labels {
   constructor(layer, model, renderer, onPick) {
     this.layer = layer;
@@ -16,6 +24,9 @@ export class Labels {
     this.onPick = onPick;
     this.pool = [];
     this.covers = true;
+    this.compact = new Set();
+    this.coverIds = {};
+    this.ghosts = new Set();
     this.scheduled = false;
     this.off = renderer.onChange(() => this.schedule());
   }
@@ -42,7 +53,9 @@ export class Labels {
     const cands = [];
     L.hubs.forEach((h, k) => {
       const wpx = (h.shape === 'disc' ? h.r * 2 : h.w) * r.view.scale;
-      const compact = this.covers && r.view.scale < 18 && h.kind !== 'section' && wpx >= 55;
+      const compact = this.covers && showCover(h, wpx, r.view.scale, this.compact.has(h.key));
+      if (compact) this.compact.add(h.key);
+      else this.compact.delete(h.key);
       const t = r.morph.value * r.morph.value * (3 - 2 * r.morph.value);
       const from = r.hubMesh?.geometry.attributes.aFrom.array;
       const dx = from ? (from[k * 2] - h.x) * (1 - t) : 0;
@@ -52,14 +65,15 @@ export class Labels {
       const big = h.members.length;
       if (wpx < 26 && big < 200) return;
       const level = big >= 1000 ? 3 : big >= 200 ? 2 : 1;
-      cands.push({ h, k, x, y, prio: big * Math.min(1, wpx / 60) + (r.hoverHub === k ? 1e9 : 0), level, wpx, compact });
+      cands.push({ h, k, x, y, prio: big * Math.min(1, wpx / 60) + (r.activeHub === k ? 1e9 : 0), level, wpx, compact });
     });
     cands.sort((a, b) => b.prio - a.prio);
     const placed = [];
     const shown = [];
     for (const c of cands) {
       if (shown.length >= 80) break;
-      const chars = c.h.name.length + String(c.h.members.length).length + 2;
+      const extra = c.h.core && c.h.core < c.h.members.length ? String(c.h.core).length + 2 : 0;
+      const chars = c.h.name.length + String(c.h.members.length).length + extra + 2;
       const w = c.compact ? Math.max(128, Math.min(164, c.wpx)) : Math.min(320, 28 + chars * (c.level === 3 ? 8.6 : c.level === 2 ? 7.6 : 6.8));
       const hgt = c.compact ? 106 : c.level === 3 ? 32 : 28;
       c.width = w;
@@ -88,19 +102,43 @@ export class Labels {
     const free = this.pool.filter((el) => !used.has(el));
     assigned.forEach((el, j) => { if (!el) { assigned[j] = free.shift(); used.add(assigned[j]); } });
     this.pool.forEach((el) => { if (!used.has(el)) { el.hidden = true; delete el.dataset.hub; } });
-    const neighbours = r.hoverHub >= 0 ? r.neighbours(r.hoverHub) : null;
+    const neighbours = r.activeHub >= 0 ? r.neighbours(r.activeHub) : null;
     assigned.forEach((el, j) => {
       const c = shown[j];
+      const changesShape = !el.hidden && el.dataset.key === c.h.key && el.classList.contains('cluster-overview') !== Boolean(c.compact);
+      const animate = changesShape && !r.reduceMotion;
+      if (animate) {
+        const ghost = el.cloneNode(true);
+        ghost.classList.remove('atlas-label');
+        ghost.classList.add('label-ghost');
+        ghost.inert = true;
+        ghost.removeAttribute('data-hub');
+        ghost.setAttribute('aria-hidden', 'true');
+        this.layer.append(ghost);
+        this.ghosts.add(ghost);
+        ghost.animate([{ opacity: Number(el.style.opacity) }, { opacity: 0 }], { duration: 108, easing: 'ease-out', fill: 'forwards' }).onfinish = () => {
+          ghost.remove();
+          this.ghosts.delete(ghost);
+        };
+      }
+      el.dataset.key = c.h.key;
       el.hidden = false;
       el.dataset.hub = String(c.k);
       el.dataset.group = String(c.h.group);
-      const text = `<span class="cluster-title">${escapeHtml(c.h.name)}</span><span class="cluster-count">${c.h.members.length}</span>`;
-      const samples = [...new Set([c.h.members[0], c.h.members[Math.floor(c.h.members.length / 2)], c.h.members.at(-1)])];
+      const near = c.h.core > 0 ? c.h.members.length - c.h.core : 0;
+      const count = near ? `${c.h.core} <small>+${near}</small>` : c.h.members.length;
+      const text = `<span class="cluster-title">${escapeHtml(c.h.name)}</span><span class="cluster-count">${count}</span>`;
+      const group = this.model.groups[c.h.group];
+      const chosen = group && this.model.index.get(this.coverIds[group.id]);
+      const centre = chosen != null && L.hubOf[chosen] === c.k ? chosen : c.h.members[Math.floor(c.h.members.length / 2)];
+      const leftCover = c.h.members[0] === centre ? c.h.members[1] : c.h.members[0];
+      const rightCover = c.h.members.at(-1) === centre ? c.h.members.at(-2) : c.h.members.at(-1);
+      const samples = [leftCover, centre, rightCover].filter((i, j, all) => i != null && all.indexOf(i) === j);
       const covers = c.compact ? `<span class="cluster-covers">${samples.map((i) => `<img alt="" loading="lazy" draggable="false" src="${previewUrl(this.model.ids[i], 320)}">`).join('')}</span>` : '';
       const html = covers + `<span class="cluster-caption">${text}</span>`;
       // Не менять DOM на каждом кадре полёта: изображения и фокус остаются на месте.
       if (el.dataset.content !== html) { el.innerHTML = html; el.dataset.content = html; }
-      el.title = c.h.core < c.h.members.length
+      el.title = near > 0
         ? t('{name}: {core} кадров темы и {near} ближайших по смыслу (снаружи)', { name: c.h.name, core: c.h.core, near: c.h.members.length - c.h.core })
         : `${c.h.name}: ${plural(c.h.members.length, 'кадр', 'кадра', 'кадров')}`;
       el.className = `atlas-label graph level-${c.level} kind-${c.h.kind}${c.pinned ? ' pinned' : ''}${c.compact ? ' cluster-overview' : ''}${L.mode !== 'focus' ? ' draggable' : ''}${r.draggingHub === c.k ? ' dragging' : ''}`;
@@ -111,7 +149,13 @@ export class Labels {
       el.style.transform = c.pinned
         ? `translate(${Math.round(c.x)}px, ${Math.round(c.y)}px) translate(-50%, 0)`
         : `translate(${Math.round(c.x)}px, ${Math.round(c.y)}px) translate(${left ? '0' : '-50%'}, ${c.compact ? '-50%' : '-100%'})`;
-      el.style.opacity = neighbours && !neighbours.has(c.k) ? '0.35' : '1';
+      const opacity = neighbours && !neighbours.has(c.k) ? 0.35 : 1;
+      el.classList.toggle('is-current', c.k === r.activeHub);
+      el.style.opacity = String(opacity);
+      if (changesShape) {
+        el.getAnimations().filter(a => a.id === 'label-in').forEach(a => a.cancel());
+        if (animate) el.animate([{ opacity: 0.3 }, { opacity }], { id: 'label-in', duration: 165, easing: 'ease-out' });
+      }
     });
   }
 
@@ -121,7 +165,10 @@ export class Labels {
       el.type = 'button';
       el.className = 'atlas-label';
       el.style.width = ''; delete el.dataset.content;
-      el.addEventListener('click', () => this.onPick?.(this.target(el), false));
+      el.addEventListener('click', e => {
+        if (e.detail > 1) return;
+        this.onPick?.(this.target(el), false);
+      });
       el.addEventListener('dblclick', () => this.onPick?.(this.target(el), true));
       el.addEventListener('keydown', (e) => {
         if (e.key !== 'Enter') return;
@@ -191,7 +238,12 @@ export class Labels {
     });
   }
 
-  destroy() { this.destroyed = true; this.off(); this.pool.forEach((el) => el.remove()); }
+  destroy() {
+    this.destroyed = true;
+    this.off();
+    this.pool.forEach(el => el.remove());
+    this.ghosts.forEach(el => el.remove());
+  }
 }
 
 function centres2d(r, g) {

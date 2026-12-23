@@ -410,6 +410,28 @@ _MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (shoot_id, candidates, model)
     ) STRICT;
     """,
+    # 13: исчезнувшие оригиналы, выборки и журнал копирования.
+    """
+    CREATE TABLE unavailable (
+        shoot_id TEXT NOT NULL REFERENCES shoots(id) ON DELETE CASCADE,
+        photo_id TEXT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+        rel_path TEXT NOT NULL,
+        PRIMARY KEY (shoot_id, photo_id)
+    ) STRICT;
+    CREATE TABLE export_files (
+        job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+        ordinal INTEGER NOT NULL,
+        source TEXT NOT NULL, name TEXT NOT NULL, content TEXT, outcome TEXT,
+        PRIMARY KEY (job_id, ordinal)
+    ) STRICT;
+    CREATE TABLE export_plans (
+        job_id INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+        roots TEXT NOT NULL, gone INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE export_sets (
+        id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, photos TEXT NOT NULL
+    ) STRICT;
+    """,
 )
 
 SCHEMA_VERSION = len(_MIGRATIONS)
@@ -730,10 +752,17 @@ class Catalog:
         header_version — какой версией чтения заголовка получены записи (exif.HEADER_VERSION);
         None — записи взяты из каталога, версия остаётся прежней."""
         touched: dict[ShootId, set[str]] = {}
+        displaced: dict[ShootId, dict[str, str]] = {}
         with self.transaction() as conn:
             for record, loc in items:
                 if loc.photo != record.id:
                     raise ValueError("расположение относится к другой фотографии")
+                previous = conn.execute(
+                    "SELECT photo_id FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
+                    (loc.shoot, loc.rel_path),
+                ).fetchone()
+                if previous and previous[0] != loc.photo:
+                    displaced.setdefault(loc.shoot, {})[previous[0]] = loc.rel_path
                 conn.execute(
                     """
                     INSERT INTO photos (id, format, byte_size, stored_width, stored_height,
@@ -772,7 +801,7 @@ class Catalog:
                 )
                 touched.setdefault(loc.shoot, set()).add(record.id)
             for shoot, ids in touched.items():
-                self.mark_changes(conn, shoot, photos=ids)
+                self._location_changes(conn, shoot, ids, displaced.get(shoot, {}))
 
     def update_captures(self, items: Sequence[tuple[PhotoId, CaptureInfo]], version: int) -> None:
         """Данные съёмки, перечитанные новой версией чтения заголовка; ревизии — у всех
@@ -814,11 +843,10 @@ class Catalog:
         return out
 
     def remove_locations(self, shoot: ShootId, rel_paths: Sequence[str]) -> None:
-        """Убрать файлы из съёмки. Кадр, у которого в съёмке не осталось ни одного файла,
-        уходит из неё вместе с решением и ключевыми словами (в манифесте — removed)."""
+        """Убрать расположения, сохранив ручной отбор на случай возвращения оригинала."""
         with self.transaction() as conn:
             photos = {
-                r["photo_id"]
+                r["photo_id"]: p
                 for p in rel_paths
                 for r in conn.execute(
                     "SELECT photo_id FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
@@ -829,21 +857,30 @@ class Catalog:
                 "DELETE FROM photo_locations WHERE shoot_id = ? AND rel_path = ?",
                 [(shoot, p) for p in rel_paths],
             )
-            gone = [
-                pid
-                for pid in sorted(photos)
-                if conn.execute(
-                    "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ?",
-                    (shoot, pid),
-                ).fetchone()
-                is None
-            ]
-            for table in ("decisions", "keywords"):
-                conn.executemany(
-                    f"DELETE FROM {table} WHERE shoot_id = ? AND photo_id = ?",
-                    [(shoot, pid) for pid in gone],
-                )
-            self.mark_changes(conn, shoot, removed_photos=gone)
+            self._location_changes(conn, shoot, set(), photos)
+
+    def _location_changes(
+        self, conn: sqlite3.Connection, shoot: ShootId, present: set[str], displaced: dict[str, str]
+    ) -> None:
+        gone = {}
+        for pid, path in displaced.items():
+            if conn.execute(
+                "SELECT 1 FROM photo_locations WHERE shoot_id = ? AND photo_id = ? LIMIT 1",
+                (shoot, pid),
+            ).fetchone():
+                present.add(pid)
+            else:
+                present.discard(pid)
+                gone[pid] = path
+        conn.executemany(
+            "INSERT OR REPLACE INTO unavailable VALUES (?, ?, ?)",
+            [(shoot, pid, path) for pid, path in gone.items()],
+        )
+        conn.executemany(
+            "DELETE FROM unavailable WHERE shoot_id = ? AND photo_id = ?",
+            [(shoot, pid) for pid in present],
+        )
+        self.mark_changes(conn, shoot, photos=present, removed_photos=gone)
 
     def paths_of(self, photo: PhotoId) -> list[Path]:
         """Где лежит файл с этим содержимым: во всех съёмках, по порядку импорта."""
@@ -860,7 +897,9 @@ class Catalog:
     def decisions(self, shoot: ShootId) -> dict[PhotoId, Decision]:
         """Решения отбора съёмки: кадр → решение; кадров без решения в словаре нет."""
         rows = self._conn.execute(
-            "SELECT photo_id, choice, rating, color FROM decisions WHERE shoot_id = ?", (shoot,)
+            "SELECT photo_id, choice, rating, color FROM decisions WHERE shoot_id = ?"
+            " AND photo_id NOT IN (SELECT photo_id FROM unavailable WHERE shoot_id = ?)",
+            (shoot, shoot),
         ).fetchall()
         return {
             PhotoId(r["photo_id"]): Decision(
@@ -1113,7 +1152,10 @@ class Catalog:
 
     def keywords(self, shoot: ShootId) -> dict[PhotoId, tuple[str, ...]]:
         rows = self._conn.execute(
-            "SELECT photo_id, keyword FROM keywords WHERE shoot_id = ? ORDER BY keyword", (shoot,)
+            "SELECT photo_id, keyword FROM keywords WHERE shoot_id = ?"
+            " AND photo_id NOT IN (SELECT photo_id FROM unavailable WHERE shoot_id = ?)"
+            " ORDER BY keyword",
+            (shoot, shoot),
         )
         out: dict[PhotoId, list[str]] = {}
         for r in rows:

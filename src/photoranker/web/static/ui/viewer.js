@@ -1,4 +1,6 @@
 // Просмотр кадра и сравнение: масштаб до 100 %, слои анализа, панель сведений.
+import { filmControls, layerPreview, setPresentation } from './presentation.js';
+import { markViewed } from './viewed.js';
 import { api } from './api.js';
 import {
   centerOn, clampView, compareNumbers, compareText, compareVerdicts, disagreementOptions, featureText, feedbackText, findingText, fitView, formatNumber, keyAction,
@@ -11,7 +13,7 @@ import { RestoreTool } from './restore-ui.js';
 import { TracePanel } from './trace-ui.js';
 import { flagMark, photoTitle, pickForCompare, starsHtml } from './shoot.js';
 import { icon } from './icons.js';
-import { adviceOn, rememberView, resizePanel } from './workbench.js';
+import { adviceOn, motionReduced, rememberView, resizePanel } from './workbench.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const PREVIEWS = [1280, 1920, 2560, 3840];
@@ -44,11 +46,13 @@ export class Stage {
     this.loading = Object.assign(document.createElement('button'), { type: 'button', className: 'loading', textContent: t('загрузка оригинала…'), hidden: true });
     this.el.append(this.canvas, this.badge, this.loading);
     this.photo = null;
+    this.shootId = null;
     this.insets = NO_INSETS;
     this.viewListeners = new Set();
     this.lo.onload = () => {
       this.previewCanvas?.remove(); this.previewCanvas = null;
       performance.mark('photo:preview-ready');
+      if (this.el.isConnected && !document.hidden) markViewed(this.shootId, this.photo?.id);
     };
     this.view = null;
     this.hi.onload = () => {
@@ -128,6 +132,7 @@ export class Stage {
 
   /** Показать кадр; keepView — сохранить масштаб и место (по долям кадра), если приближен. */
   setPhoto(photo, { keepView = false } = {}) {
+    this.canvas.getAnimations().forEach(a => a.cancel());
     this.previewCanvas?.remove(); this.previewCanvas = null;
     const prev = this.photo && this.view ? { view: this.view, dims: this.dims, zoomed: this.zoomed } : null;
     this.photo = photo;
@@ -187,6 +192,7 @@ export class Stage {
     if (!this.hiWanted && Math.max(d.w, d.h) * s * dpr() > this.loRes * 1.05) {
       this.loadOriginal();
     }
+    if (user) this.canvas.getAnimations().forEach(a => a.cancel());
     if (user && before && this.onUserView) this.onUserView(before, this.view);
     for (const fn of this.viewListeners) {
       try { fn(this.view); } catch (e) { console.warn(e); }
@@ -495,7 +501,7 @@ export function verdictHtml(v, disagree = '', equals = 0) {
           : v.best ? `<span class="verdict best">${v.of > 1 ? t('лучший в серии') : t('оставить')}</span>`
             : v.outcome ? `<span class="verdict${v.outcome === 'equal' ? ' equal' : ''}">${OUTCOME_TEXT[v.outcome] ?? ''}</span>` : '';
   const findings = v.findings.length
-    ? `<ul class="findings">${v.findings.map((f) => `<li><b>${findingText(f.code)}</b>
+    ? `<ul class="findings">${v.findings.map((f) => `<li data-diagnostic="${f.code.startsWith('eyes.') ? 'faces' : f.code.startsWith('crop.') ? 'pose' : f.code.startsWith('blur.') ? 'heat' : 'targets'}"><b>${findingText(f.code)}</b>
         <span class="sev" title="${t('тяжесть {v}', { v: formatNumber(f.severity) })}"><i style="width:${Math.round(f.severity * 100)}%"></i></span>
         <span class="muted">${escapeHtml(findingDetail(f, v.mainSubject))}</span></li>`).join('')}</ul>`
     : `<div class="muted">${t('находок нет')}</div>`;
@@ -596,6 +602,7 @@ function layerChips(onToggle) {
   box.className = 'seg layer-chips';
   box.setAttribute('role', 'group');
   box.setAttribute('aria-label', t('Слои'));
+  box.title = t('Удерживайте V, чтобы увидеть все слои');
   const buttons = {};
   for (const [key, text, k] of LAYERS) {
     const b = Object.assign(document.createElement('button'), { type: 'button', title: `${text} (${k})` });
@@ -645,6 +652,11 @@ export class LoupeView {
     this.film = Object.assign(document.createElement('div'), { className: 'filmstrip' });
     box.append(stageEl, this.panel, this.film);
     root.append(box);
+    this.controls = new AbortController();
+    this.visibleLayers = layerPreview(() => this.drawLayers(), this.controls.signal, this.panel);
+    this.stage.shootId = st.id;
+    if (initialStage?.lo.complete && initialStage.lo.naturalWidth) markViewed(st.id, initialStage.photo.id);
+    this.filmToggle = filmControls(this.film, this.controls.signal);
     this.removeResizer = resizePanel(this.panel);
     this.panel.addEventListener('toggle', (e) => {
       if (e.target.matches('details[data-fold]')) prefs.set(`fold.${e.target.dataset.fold}`, e.target.open);
@@ -659,7 +671,7 @@ export class LoupeView {
       const action = e.target.closest('[data-action]')?.dataset.action;
       if (action === 'fit') this.stage.fit();
       else if (action === 'zoom') this.zoomToMain();
-      else if (action) this.decide({ type: 'flag', flag: this.st.byPath.get(this.path).flag === action ? 'none' : action }, false).catch(reportError);
+      else if (action) this.decide({ type: 'flag', flag: this.st.byPath.get(this.path).flag === action ? 'none' : action }).catch(reportError);
     };
     stageEl.append(this.dock);
     // журнал решений (режим разработчика) — слева поверх сцены; вписанный кадр его обходит
@@ -670,10 +682,11 @@ export class LoupeView {
       const dr = this.dock.getBoundingClientRect();
       const tr = this.trace.el.hidden ? null : this.trace.el.getBoundingClientRect();
       this.stage.setInsets({
-        bottom: dr.height ? Math.max(0, sr.bottom - dr.top + DOCK_GAP) : 0,
+        bottom: dr.height && !document.body.classList.contains('immersive') ? Math.max(0, sr.bottom - dr.top + DOCK_GAP) : 0,
         left: tr?.width ? Math.max(0, tr.right - sr.left + DOCK_GAP) : 0,
       });
     };
+    window.addEventListener('presentationchange', dockInset, { signal: this.controls.signal });
     this.dockObserver = new ResizeObserver(dockInset);
     this.dockObserver.observe(this.dock);
     this.dockObserver.observe(this.trace.el);
@@ -733,6 +746,7 @@ export class LoupeView {
     this.unrelabel();
     window.removeEventListener('keyup', this.keyup);
     this.restore.destroy();
+    this.controls.abort();
     this.removeResizer();
     this.dockObserver.disconnect();
     this.trace.destroy();
@@ -767,7 +781,7 @@ export class LoupeView {
     const trace = Object.assign(document.createElement('button'), { type: 'button', className: 'btn dev-only', title: t('Как решала система (J)') });
     trace.innerHTML = `${icon('trace')}<span>${t('Ход решения')}</span>`;
     trace.onclick = () => this.trace.toggle();
-    tb.append(back, prev, this.position, next, this.layers.el, trace, info);
+    tb.append(back, prev, this.position, next, this.layers.el, trace, this.filmToggle, info);
   }
 
   index() {
@@ -856,7 +870,7 @@ export class LoupeView {
   }
 
   drawLayers() {
-    const layers = prefs.get('layers');
+    const layers = this.visibleLayers();
     drawLayers(this.stage.svg, this.details, layers, this.st.grade(this.path));
     this.legend.hidden = !(layers.heat && this.details?.heatmap);
   }
@@ -878,13 +892,24 @@ export class LoupeView {
   }
 
   togglePanel() {
+    const before = this.stage.canvas.getBoundingClientRect();
     if (document.body.classList.contains('focus-mode')) {
-      document.body.classList.remove('focus-mode');
-      document.querySelector('#focus-mode').setAttribute('aria-pressed', 'false');
+      setPresentation(false);
       this.panel.hidden = false;
     } else this.panel.hidden = !this.panel.hidden;
     prefs.set('panel', !this.panel.hidden);
     this.info.setAttribute('aria-pressed', String(!this.panel.hidden));
+    this.stage.onResize();
+    if (!motionReduced()) {
+      if (!this.panel.hidden) this.panel.animate([{ opacity: 0, translate: '20px 0' }, { opacity: 1, translate: '0 0' }], { duration: 190, easing: 'ease-out' });
+      if (this.stage.fitted) {
+        const after = this.stage.canvas.getBoundingClientRect();
+        this.stage.canvas.animate([
+          { transformOrigin: '0 0', transform: `translate(${before.x - after.x}px,${before.y - after.y}px) scale(${before.width / after.width})` },
+          { transformOrigin: '0 0', transform: 'none' },
+        ], { duration: 190, easing: 'cubic-bezier(.2,.72,.24,1)' });
+      }
+    }
   }
 
   async onPanelClick(e) {
@@ -897,17 +922,18 @@ export class LoupeView {
       await api.removeFeedback(this.st.id, Number(b.dataset.unfeedback));
       return this.loadFeedback();
     }
-    if (b.dataset.flag) await this.decide({ type: 'flag', flag: p.flag === b.dataset.flag ? 'none' : b.dataset.flag }, false);
+    if (b.dataset.flag) await this.decide({ type: 'flag', flag: p.flag === b.dataset.flag ? 'none' : b.dataset.flag });
     if (b.dataset.rating) {
       const n = Number(b.dataset.rating);
-      await this.decide({ type: 'rate', rating: p.rating === n ? 0 : n }, false);
+      await this.decide({ type: 'rate', rating: p.rating === n ? 0 : n });
     }
   }
 
   async decide(action, advance = prefs.get('advance')) {
     const before = this.index();
-    await this.st.decide([this.path], action);
-    if (!advance) return;
+    const path = this.path;
+    await this.st.decide([path], action);
+    if (!advance || this.destroyed || this.path !== path) return;
     const order = this.st.order();
     if (!order.length) return go(routes.shoot(this.st.id));
     const stays = this.index() >= 0;
@@ -925,6 +951,7 @@ export class LoupeView {
   }
 
   async onKey(e) {
+    if (e.repeat && ['KeyA', 'KeyP', 'KeyX'].includes(e.code)) return;
     if (this.restore.onKey(e)) return; // Enter, [ ], \, Esc — инструменту исправления, если он занят
     const a = keyAction(e);
     if (!a) return;
@@ -992,6 +1019,8 @@ export class CompareView {
     this.syncing = false;
     this.box = Object.assign(document.createElement('div'), { className: `compare n${this.paths.length}` });
     root.append(this.box);
+    this.controls = new AbortController();
+    this.visibleLayers = layerPreview(() => this.refresh(), this.controls.signal);
     this.panes = this.paths.map((path, i) => this.makePane(path, i));
     setCrumbs([
       { text: t('Библиотека'), href: routes.library() },
@@ -1006,6 +1035,7 @@ export class CompareView {
   destroy() {
     this.destroyed = true;
     this.unsubscribe?.();
+    this.controls?.abort();
     for (const p of this.panes ?? []) p.stage.destroy();
   }
 
@@ -1020,8 +1050,9 @@ export class CompareView {
     this.box.append(pane);
     const p = this.st.byPath.get(path);
     const stage = new Stage(stageEl, { onUserView: (before, after) => this.sync(i, before, after) });
+    stage.shootId = this.st.id;
     stage.setPhoto(p);
-    relabelOnZoom(stage, () => drawLayers(stage.svg, entry.details, prefs.get('layers'), this.st.grade(entry.path)));
+    relabelOnZoom(stage, () => drawLayers(stage.svg, entry.details, this.visibleLayers(), this.st.grade(entry.path)));
     pane.addEventListener('pointerdown', () => this.activate(i));
     const entry = { path, pane, head, stage, why, details: null };
     pane.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) go(routes.photo(this.st.id, entry.path)); });
@@ -1135,7 +1166,7 @@ export class CompareView {
   refresh() {
     if (this.destroyed) return;
     this.explain();
-    const layers = prefs.get('layers');
+    const layers = this.visibleLayers();
     for (const [k, entry] of this.panes.entries()) {
       const p = this.st.byPath.get(entry.path);
       if (!p) { go(routes.shoot(this.st.id), true); return; }

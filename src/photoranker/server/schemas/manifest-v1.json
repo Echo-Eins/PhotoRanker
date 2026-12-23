@@ -324,6 +324,7 @@
               "properties": {
                 "count": {"type": ["integer", "null"], "minimum": 0},
                 "eyes_closed": {"type": ["integer", "null"], "minimum": 0},
+                "eyes_open": {"type": ["integer", "null"], "minimum": 0},
                 "smiling": {"type": ["integer", "null"], "minimum": 0}
               }
             }

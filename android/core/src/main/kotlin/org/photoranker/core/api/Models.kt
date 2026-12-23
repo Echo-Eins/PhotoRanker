@@ -42,6 +42,8 @@ data class ShootSummary(
     val rejects: Int = 0,
     val rated: Int = 0,
     val cover: String? = null,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
     /** ok / stale / analysis / error / none (SERVER.md, раздел 5). */
     val assessment: String = "none",
     val analyzed: Map<String, Int> = emptyMap(),

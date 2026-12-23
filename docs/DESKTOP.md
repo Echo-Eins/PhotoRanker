@@ -288,6 +288,20 @@ DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF, SRW), скрытые и служе�
 
 ## 11. Установщики
 
+Для проверки Windows используйте две чистые одноразовые VM. В обе скопируйте
+`tools/windows_release.ps1`, соседний `windows_release_smoke.py`, установщики и пару
+тестовых оригиналов JPEG и RAW. На первой проверьте чистую установку, на второй — обновление.
+
+```powershell
+.\windows_release.ps1 -Candidate .\candidate.exe -Jpeg .\frame.jpg -Raw .\frame.dng
+.\windows_release.ps1 -Previous .\previous.exe -Candidate .\candidate.exe -Jpeg .\frame.jpg -Raw .\frame.dng
+```
+
+Сценарий проверяет Authenticode кандидата. Для внутренней неподписанной сборки укажите
+`-InternalUnsigned`. Перед обновлением сценарий ставит пять звёзд и флаг «оставить».
+Затем он читает отбор через API установленного сервера, запускает анализ, экспортирует
+оба файла и сверяет их SHA-256 с оригиналами.
+
 | Система | Пакеты | Где собирается |
 |---|---|---|
 | Linux | AppImage (WebKitGTK внутри, 111 МБ), deb (11 МБ, WebKitGTK — зависимостью) | контейнер Debian trixie |

@@ -949,13 +949,14 @@ def _people(subjects: Subjects | None, faces: Faces | None) -> dict[str, Any] | 
     count = None
     if subjects is not None:
         count = sum(s.category is SubjectCategory.PERSON for s in subjects.items)
-    closed = smiling = None
+    closed = smiling = opened = None
     if faces is not None:
         states = [rules.face_eyes_state(f, FINDING_RULES) for f in faces.items]
         closed = states.count("closed")
+        opened = states.count("open")
         smiling = sum(rules.smiling(f, FINDING_RULES) for f in faces.items)
         count = max(count or 0, len(faces.items))
-    return {"count": count, "eyes_closed": closed, "smiling": smiling}
+    return {"count": count, "eyes_closed": closed, "eyes_open": opened, "smiling": smiling}
 
 
 def _exposure(r: ExposureReport | None, v: PhotoVerdict | None) -> dict[str, Any] | None:

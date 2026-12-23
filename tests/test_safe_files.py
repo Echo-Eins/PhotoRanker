@@ -10,6 +10,21 @@ from photoranker.storage import files
 from photoranker.web.library import ExportFile, copy_selection
 
 
+def test_copy_reports_changed_source_and_finishes_remaining_files(tmp_path: Path) -> None:
+    source = tmp_path / "src"
+    source.mkdir()
+    first, second = source / "1.jpg", source / "2.jpg"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    plan = [ExportFile(p, p.name, content_id(p)) for p in (first, second)]
+    first.write_bytes(b"modified")
+    dest = tmp_path / "out"
+    report = copy_selection(plan, source, dest)
+    assert report.changed == ["1.jpg"] and report.copied == 1
+    assert not (dest / "1.jpg").exists()
+    assert (dest / "2.jpg").read_bytes() == b"second"
+
+
 def test_copy_preserves_bytes_time_and_conflicts(tmp_path: Path) -> None:
     source = tmp_path / "photo.jpg"
     source.write_bytes(b"photo")

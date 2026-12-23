@@ -23,7 +23,7 @@ from photoranker.atlas import data as atlas_data
 from photoranker.i18n import lang
 
 ROW_COLUMNS = (
-    "t", "decision", "rating", "pick", "score", "sharpness", "blur", "exposure",
+    "t", "decision", "rating", "pick", "people", "score", "sharpness", "blur", "exposure",
     "w", "h", "gps", "findings",
 )  # fmt: skip
 # ушедших групп (размер 0, номер занят) больше этой доли — новая база: список не пухнет
@@ -161,6 +161,7 @@ def photos_json(
         "decision": col("decision"),
         "rating": col("rating"),
         "pick": col("pick"),
+        "people": col("people"),
         "score": rounded(col("score")),
         "sharpness": rounded(col("sharpness")),
         "blur": rounded(col("blur"), 3),

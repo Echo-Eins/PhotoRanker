@@ -168,13 +168,13 @@ const HUB_FRAGMENT = /* glsl */ `
     } else {
       d = length(vLocal) - (vShape.x + 0.35);
     }
-    float fill = (1.0 - smoothstep(-px, px, d)) * 0.055;
-    float line = (1.0 - smoothstep(0.0, 1.5 * px, abs(d))) * 0.32;
+    float fill = (1.0 - smoothstep(-px, px, d)) * 0.046;
+    float line = (1.0 - smoothstep(0.0, 1.5 * px, abs(d))) * 0.245;
     float core = 0.0;
     if (vShape.y == 0.0 && vShape.z > 0.0 && vShape.z < vShape.x - 0.5) {
       // граница ядра сгустка: снаружи — соседи по смыслу
       float dc = abs(length(vLocal) - vShape.z - 0.35);
-      core = (1.0 - smoothstep(0.0, 1.2 * px, dc)) * 0.28;
+      core = (1.0 - smoothstep(0.0, 1.2 * px, dc)) * 0.32;
     }
     float a = max(fill, max(line, core)) * vDim;
     if (a < 0.004) discard;
@@ -303,6 +303,7 @@ export class Graph2D {
   setLayout(L, animate = true) {
     const prev = this.layout ? this.currentFlat() : null;
     this.layout = L;
+    this.hoverHub = -1;
     this.draggingHub = -1;
     this.layoutVersion++;
     this.adjacency = L.hubs.map((_, k) => new Set([k]));
@@ -551,7 +552,7 @@ export class Graph2D {
       a.set([ha.x + (dx / d) * (ha.r + 0.6), ha.y + (dy / d) * (ha.r + 0.6)], j * 2);
       b.set([hb.x - (dx / d) * (hb.r + 0.6), hb.y - (dy / d) * (hb.r + 0.6)], j * 2);
       color.set(base, j * 3);
-      alpha[j] = 0.16 + 0.32 * Math.max(0, Math.min(1, e.w ?? 0.5));
+      alpha[j] = 0.09 + 0.21 * Math.max(0, Math.min(1, e.w ?? 0.5));
     });
     this.linkAlpha = alpha.slice();
     g.setAttribute('aFromA', new THREE.InstancedBufferAttribute(a, 2));
@@ -563,7 +564,7 @@ export class Graph2D {
     g.setAttribute('aKind', new THREE.InstancedBufferAttribute(new Float32Array(k), 1));
     g.setAttribute('aLen', new THREE.InstancedBufferAttribute(new Float32Array(k), 1));
     const mat = new THREE.ShaderMaterial({
-      uniforms: { ...this.common, uWidth: { value: 1.8 }, uCurve: { value: 1 }, uTime: { value: 0 } },
+      uniforms: { ...this.common, uWidth: { value: 1.35 }, uCurve: { value: 1 }, uTime: { value: 0 } },
       vertexShader: LINK_VERTEX, fragmentShader: LINK_FRAGMENT,
       // полоса строится в экранных координатах (y вниз): обход треугольников зависит от
       // направления связи — без двусторонности половина связей отсекалась бы как изнанка
@@ -656,6 +657,10 @@ export class Graph2D {
   refreshState() {
     const m = this.model;
     const size = sizeFactors(m);
+    this.activeHub = this.hoverHub;
+    if (this.activeHub < 0 && m.selectedCount === 1 && this.layout && this.layout.mode !== 'focus') {
+      this.activeHub = this.layout.hubOf[m.selected.indexOf(1)] ?? -1;
+    }
     const dim = this.dimOf();
     for (const mesh of this.cards) {
       const { members } = mesh.userData;
@@ -674,16 +679,17 @@ export class Graph2D {
     }
     if (this.hubMesh) {
       const hd = this.hubMesh.geometry.attributes.aDim.array;
-      const near = this.hoverHub >= 0 ? this.neighbours(this.hoverHub) : null;
-      for (let k = 0; k < hd.length; k++) hd[k] = near ? (near.has(k) ? 1 : 0.35) : 1;
+      const near = this.activeHub >= 0 ? this.neighbours(this.activeHub) : null;
+      for (let k = 0; k < hd.length; k++) hd[k] = near && !near.has(k) ? 0.35 : 1;
       this.hubMesh.geometry.attributes.aDim.needsUpdate = true;
     }
     if (this.linkMesh) {
       this.linkMesh.visible = this.linkMode !== 'none';
       const al = this.linkMesh.geometry.attributes.aAlpha.array;
       this.layout.edges.forEach((e, j) => {
-        const on = this.hoverHub < 0 || e.a === this.hoverHub || e.b === this.hoverHub;
-        al[j] = this.hoverHub < 0 ? (this.linkMode === 'context' ? 0 : this.linkAlpha[j]) : on ? 0.85 : this.linkMode === 'context' ? 0 : 0.035;
+        const on = e.a === this.activeHub || e.b === this.activeHub;
+        if (this.activeHub < 0) al[j] = this.linkMode === 'context' ? 0 : this.linkAlpha[j];
+        else al[j] = on ? 0.75 : this.linkMode === 'context' ? 0 : 0.035;
       });
       this.linkMesh.geometry.attributes.aAlpha.needsUpdate = true;
     }
@@ -759,8 +765,8 @@ export class Graph2D {
   }
 
   dimOf() {
-    if (this.hoverHub < 0) return null;
-    const near = this.neighbours(this.hoverHub);
+    if (!(this.activeHub >= 0)) return null;
+    const near = this.neighbours(this.activeHub);
     const out = new Float32Array(this.model.n).fill(0.3);
     const hubOf = this.layout.hubOf;
     for (let i = 0; i < out.length; i++) if (near.has(hubOf[i])) out[i] = 1;
@@ -881,8 +887,9 @@ export class Graph2D {
     const b = this.layout?.bounds;
     if (!b) return Promise.resolve();
     // Вписываем прямоугольник всей карты с местом для подписей и управления.
-    const scale = Math.min(Math.max(100, this.width - 120) / Math.max(1, b.x1 - b.x0),
-      Math.max(100, this.height - 180) / Math.max(1, b.y1 - b.y0));
+    const clean = document.body.classList.contains('immersive');
+    const scale = Math.min(Math.max(100, this.width - (clean ? 48 : 120)) / Math.max(1, b.x1 - b.x0),
+      Math.max(100, this.height - (clean ? 48 : 180)) / Math.max(1, b.y1 - b.y0));
     return this.flyTo([(b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2, 0], Math.min(this.width, this.height) / (2 * scale * 1.08), ms);
   }
 
@@ -947,6 +954,7 @@ export class Graph2D {
     const [wx, wy] = [g.x + (px - this.width / 2) / g.scale, g.y + (py - this.height / 2) / g.scale];
     const scale = clamp(g.scale * factor, this.minScale(), MAX_SCALE);
     // точка под курсором остаётся под курсором
+    if (!this.goal) this.lastZoom = performance.now();
     this.goal = { scale, x: wx - (px - this.width / 2) / scale, y: wy - (py - this.height / 2) / scale };
     this.invalidate();
   }
@@ -1037,13 +1045,17 @@ export class Graph2D {
     const animated = this.animations.size > 0;
     for (const a of [...this.animations]) a(now);
     if (this.goal) {
-      // плавное приближение: за кадр — треть пути (по логарифму масштаба), без замедления у цели
+      // Одинаковое время реакции на 60/120 Гц. Центр интерполируем по обратному
+      // масштабу, чтобы точка под курсором не двигалась и в промежуточных кадрах.
       const g = this.goal;
-      const k = this.reduceMotion ? 1 : 0.35;
-      const ls = Math.log(this.view.scale) + (Math.log(g.scale) - Math.log(this.view.scale)) * k;
-      this.view.scale = Math.exp(ls);
-      this.view.x += (g.x - this.view.x) * k;
-      this.view.y += (g.y - this.view.y) * k;
+      const elapsed = Math.max(0, now - this.lastZoom);
+      this.lastZoom = now;
+      const k = this.reduceMotion ? 1 : 1 - Math.exp(-elapsed / 39);
+      const start = this.view.scale;
+      this.view.scale = start * Math.pow(g.scale / start, k);
+      const pan = Math.abs(g.scale - start) < 1e-8 ? k : (1 / this.view.scale - 1 / start) / (1 / g.scale - 1 / start);
+      this.view.x += (g.x - this.view.x) * pan;
+      this.view.y += (g.y - this.view.y) * pan;
       if (Math.abs(Math.log(g.scale / this.view.scale)) < 0.002 && Math.abs(g.x - this.view.x) * this.view.scale < 0.3 && Math.abs(g.y - this.view.y) * this.view.scale < 0.3) {
         Object.assign(this.view, g);
         this.goal = null;

@@ -103,6 +103,14 @@ class Api(
 
     suspend fun shoots(): List<ShootSummary> = get("/api/v1/shoots", ShootsOut.serializer()).shoots
 
+    suspend fun updateLibrary(shootId: String, pinned: Boolean? = null, archived: Boolean? = null) {
+        val body = buildJsonObject {
+            pinned?.let { put("pinned", JsonPrimitive(it)) }
+            archived?.let { put("archived", JsonPrimitive(it)) }
+        }
+        put("/api/v1/shoots/$shootId/library", JsonObject.serializer(), body, JsonObject.serializer())
+    }
+
     suspend fun manifest(shootId: String, since: Long? = null, etag: String? = null): ManifestFetch {
         var path = "/api/v1/shoots/$shootId/manifest?format=json"
         if (since != null) path += "&since=$since"

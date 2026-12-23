@@ -224,8 +224,8 @@ def test_atlas_in_browser(tmp_path: Path) -> None:
         assert r["layout"] == "time" and r["layoutButton"] == "time"
         assert r["hashHasLayout"] and r["camRestored"], (mode, r)
         assert f"Проверка {mode}" in r["views"]
-    best = {p["photo_id"] for p in decided["photos"] if p["decision"]["value"] == "best"}
-    assert set(reports["graph"]["selectedIds"]) <= best  # P записал «лучший» на сервер
+    kept = {p["photo_id"] for p in decided["photos"] if p["decision"]["value"] == "keep"}
+    assert set(reports["graph"]["selectedIds"]) <= kept  # P записал «оставить» на сервер
     rated = {p["photo_id"] for p in decided["photos"] if p["decision"]["rating"] == 4}
     assert set(reports["graph"]["selectedIds"]) <= rated  # Shift + 4 — рейтинг на сервере
 

@@ -98,6 +98,7 @@ private fun ImportCard(
             when (record.state) {
                 ImportState.QUEUED -> Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.upload_queued), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onResume) { Text(stringResource(R.string.resume)) }
                     TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
                 }
                 ImportState.RUNNING -> {

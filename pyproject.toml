@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "photoranker"
-version = "0.1.0"
+version = "0.2.0"
 description = "Группировка серий фотографий и ранжирование кадров по качеству"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -55,7 +55,7 @@ photoranker = "photoranker.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"photoranker.web" = ["static/*", "static/ui/*", "static/ui/atlas/*", "static/ui/i18n/*", "static/vendor/three/*"]
+"photoranker.web" = ["static/*", "static/demo/*", "static/ui/*", "static/ui/atlas/*", "static/ui/i18n/*", "static/vendor/three/*"]
 "photoranker.server" = ["schemas/*.json"]
 
 [tool.pytest.ini_options]

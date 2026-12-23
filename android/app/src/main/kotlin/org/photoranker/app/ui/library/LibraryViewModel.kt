@@ -81,6 +81,20 @@ class LibraryViewModel(private val graph: Graph, serverId: String) : ViewModel()
 
     fun clearError() = _state.update { it.copy(error = null) }
 
+    fun updateLibrary(id: String, pinned: Boolean? = null, archived: Boolean? = null) {
+        val api = api ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                api.updateLibrary(id, pinned, archived)
+                refresh()
+            } catch (e: ApiError) {
+                _state.update { it.copy(error = e.message, unauthorized = e.unauthorized) }
+            } catch (e: java.io.IOException) {
+                _state.update { it.copy(error = e.message ?: e.javaClass.simpleName) }
+            }
+        }
+    }
+
     private fun listen() {
         val api = api ?: return
         viewModelScope.launch(Dispatchers.IO) {

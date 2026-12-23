@@ -95,6 +95,20 @@ def env(tmp_path: Path, photo_factory: Callable[..., Path]) -> Iterator[Env]:
         yield Env(tmp_path, shoot.id, client, services)
 
 
+def test_library_state_survives_refresh_and_rejects_unknown_cover(env: Env) -> None:
+    url = f"/api/v1/shoots/{env.shoot_id}/library"
+    cover = env.pid("a/1.jpg")
+    assert env.client.put(url, json={"pinned": True, "cover": cover}, headers=H).is_success
+    assert env.client.put(url, json={"archived": True}, headers=H).is_success
+    (shoot,) = env.client.get("/api/v1/shoots").json()["shoots"]
+    assert shoot["pinned"] and shoot["archived"] and shoot["cover"] == cover
+    bad = env.client.put(url, json={"cover": "missing", "pinned": False}, headers=H)
+    assert bad.status_code == 404
+    assert env.client.put(url, json={"cover": None, "archived": False}, headers=H).is_success
+    (shoot,) = env.client.get("/api/v1/shoots").json()["shoots"]
+    assert shoot["pinned"] and not shoot["archived"] and shoot["cover"] != cover
+
+
 def test_shoots_and_photos_summary(env: Env) -> None:
     (s,) = env.client.get("/api/v1/shoots").json()["shoots"]
     assert (s["name"], s["photos"], s["rootExists"]) == ("Съёмка", 4, True)
@@ -229,15 +243,71 @@ def test_export_list_and_copy(env: Env) -> None:
 
     done = env.wait(export(str(dest)).json()["job"])
     assert done["state"] == "done" and done["result"]["copied"] == 2
+    assert done["done"] == done["total"] == 2
     assert done["title"] == "экспорт «Съёмка»"
     assert (dest / "a" / "1.jpg").read_bytes() == (env.root / "shoot" / "a" / "1.jpg").read_bytes()
     (dest / "b" / "4.jpg").write_bytes(b"other")  # чужой файл под тем же именем
     again = env.wait(export(str(dest)).json()["job"])
     assert again["result"]["same"] == 1 and again["result"]["conflicts"] == ["b/4.jpg"]
     assert (dest / "b" / "4.jpg").read_bytes() == b"other"  # не перезаписан
+    assert again["result"]["partial"]
+    history = env.client.get(f"/api/v1/jobs/{again['id']}/files").json()["files"]
+    assert {row["name"]: row["outcome"] for row in history} == {
+        "a/1.jpg": "same",
+        "b/4.jpg": "conflict",
+    }
+    (dest / "b" / "4.jpg").unlink()
+    retry = env.wait(env.client.post(f"/api/v1/jobs/{again['id']}/retry", headers=H).json()["job"])
+    assert retry["result"]["copied"] == retry["result"]["total"] == 1
+    assert not retry["result"]["partial"]
     inside = env.wait(export(str(env.root / "shoot" / "x")).json()["job"])
     assert inside["state"] == "failed" and "внутри съёмки" in inside["error"]
     assert export("out").status_code == 422
+
+
+def test_relocate_and_load_named_selection(env: Env) -> None:
+    chosen = {env.shoot_id: [env.pid("a/1.jpg"), env.pid("b/4.jpg")]}
+    response = env.client.post(
+        "/api/v1/export/sets", headers=H, json={"name": "Album", "photos": chosen}
+    )
+    assert response.status_code == 201
+    entry = response.json()
+    assert env.client.get("/api/v1/export/sets").json()["sets"] == [entry]
+    assert env.client.get(f"/api/v1/export/sets/{entry['id']}").json()["photos"] == chosen
+    src = env.root / "shoot"
+    moved = env.root / "renamed"
+    src.rename(moved)
+    wrong = env.root / "wrong"
+    (wrong / "a").mkdir(parents=True)
+    (wrong / "a/1.jpg").write_bytes(b"other")
+    endpoint = f"/api/v1/shoots/{env.shoot_id}/relocate"
+    assert (
+        env.wait(env.client.post(endpoint, headers=H, json={"path": str(wrong)}).json()["job"])[
+            "state"
+        ]
+        == "failed"
+    )
+    assert env.library.shoot(env.shoot_id).root == src
+    assert (
+        env.wait(env.client.post(endpoint, headers=H, json={"path": str(moved)}).json()["job"])[
+            "state"
+        ]
+        == "done"
+    )
+    assert env.library.shoot(env.shoot_id).root == moved
+    assert (
+        env.client.post("/api/v1/export/plan", headers=H, json={"photos": chosen}).json()["photos"]
+        == 2
+    )
+    (moved / "a/1.jpg").unlink()
+    reimport = env.client.post(
+        "/api/v1/shoots", headers=H, json={"path": str(moved), "name": "Съёмка"}
+    )
+    assert env.wait(reimport.json()["job"])["state"] == "done"
+    assert env.client.get(f"/api/v1/shoots/{env.shoot_id}/unavailable").json() == {
+        "paths": ["a/1.jpg"],
+        "more": False,
+    }
 
 
 def test_ingest_and_analyze_jobs(env: Env, photo_factory: Callable[..., Path]) -> None:

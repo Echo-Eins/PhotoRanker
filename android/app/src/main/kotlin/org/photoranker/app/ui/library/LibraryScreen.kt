@@ -1,5 +1,7 @@
 package org.photoranker.app.ui.library
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,12 +24,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +51,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +92,12 @@ fun LibraryScreen(
     val active = remember(imports) { imports.count { it.spec.serverId == serverId && (it.state == ImportState.RUNNING || it.state == ImportState.QUEUED) } }
     val snackbar = remember { SnackbarHostState() }
     val server = state.server
+    var archive by rememberSaveable(serverId) { mutableStateOf(false) }
+    val archivedCount = state.shoots.count { it.archived }
+    val showArchive = archive && archivedCount > 0
+    val visible = remember(state.shoots, showArchive) {
+        state.shoots.filter { it.archived == showArchive }.sortedByDescending { it.pinned }
+    }
 
     LaunchedEffect(state.error) {
         val text = state.error ?: return@LaunchedEffect
@@ -158,14 +174,27 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(state.shoots, key = { it.id }) { s ->
+                        if (archivedCount > 0) {
+                            item(key = "collections") {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(selected = !showArchive, onClick = { archive = false },
+                                        label = { Text(stringResource(R.string.library_title)) })
+                                    FilterChip(selected = showArchive, onClick = { archive = true },
+                                        label = { Text(stringResource(R.string.library_archive_count, archivedCount)) })
+                                }
+                            }
+                        }
+                        items(visible, key = { it.id }) { s ->
                             ShootCard(
+                                modifier = Modifier.animateItem(),
                                 shoot = s,
                                 job = state.jobOf(s.id),
                                 coverUrl = s.cover?.let { graph.api(server).previewUrl(it, 320) },
                                 imageLoader = graph.imageLoader(server),
                                 onClick = { onOpenShoot(s.id) },
                                 onAnalyze = { vm.analyze(s.id) },
+                                onPin = { vm.updateLibrary(s.id, pinned = !s.pinned) },
+                                onArchive = { vm.updateLibrary(s.id, archived = !s.archived) },
                             )
                         }
                     }
@@ -177,15 +206,19 @@ fun LibraryScreen(
 
 @Composable
 private fun ShootCard(
+    modifier: Modifier,
     shoot: ShootSummary,
     job: ServerJob?,
     coverUrl: String?,
     imageLoader: coil3.ImageLoader,
     onClick: () -> Unit,
     onAnalyze: () -> Unit,
+    onPin: () -> Unit,
+    onArchive: () -> Unit,
 ) {
+    var menu by remember { mutableStateOf(false) }
     Card(
-        Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -196,7 +229,11 @@ private fun ShootCard(
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(shoot.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (shoot.pinned) Icon(Icons.Filled.PushPin, stringResource(R.string.library_pinned),
+                        Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(shoot.name, style = MaterialTheme.typography.titleMedium, maxLines = 2)
+                }
                 val when_ = listOfNotNull(shoot.first?.let { Format.date(it) }).joinToString()
                 Text(
                     listOf(pluralStringResource(R.plurals.frames, shoot.photos, shoot.photos), when_).filter { it.isNotEmpty() }.joinToString(" · "),
@@ -233,12 +270,40 @@ private fun ShootCard(
                         if (parts.isNotEmpty()) {
                             Text(parts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        if (shoot.photos > 0) {
+                            val done = shoot.picks + shoot.rejects
+                            val progress by animateFloatAsState(
+                                (done.toFloat() / shoot.photos).coerceIn(0f, 1f),
+                                animationSpec = tween(220), label = "selection",
+                            )
+                            LinearProgressIndicator(
+                                progress = { progress }, modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                                color = MaterialTheme.colorScheme.tertiary,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            )
+                            Text(stringResource(R.string.library_pending, (shoot.photos - done).coerceAtLeast(0)),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
+                }
+            }
+            Box {
+                IconButton(onClick = { menu = true }) {
+                    Icon(Icons.Filled.MoreVert, stringResource(R.string.library_manage))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (shoot.pinned) R.string.library_unpin else R.string.library_pin)) },
+                        onClick = { menu = false; onPin() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(if (shoot.archived) R.string.library_restore else R.string.library_archive)) },
+                        onClick = { menu = false; onArchive() },
+                    )
                 }
             }
         }
     }
-    Spacer(Modifier.height(0.dp))
 }
 
 @Composable

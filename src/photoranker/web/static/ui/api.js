@@ -46,6 +46,8 @@ const enc = encodeURIComponent;
 export const api = {
   env: () => request('GET', '/api/v1/env'),
   shoots: () => request('GET', '/api/v1/shoots'),
+  demo: () => request('POST', '/api/v1/demo', {}),
+  libraryChange: (id, fields) => request('PUT', `/api/v1/shoots/${enc(id)}/library`, fields),
   addShoot: (path, name, analyze = false) => request('POST', '/api/v1/shoots', { path, name: name || null, analyze }),
   /** Папки компьютера сервера (только с него самого): выбор папки импорта и экспорта. */
   folders: (path = '') => request('GET', `/api/v1/folders?path=${enc(path)}`),
@@ -69,6 +71,14 @@ export const api = {
   mergeGroup: (group, into) => request('POST', `/api/v1/groups/${enc(group)}/merge`, { into }),
   undoEdit: (id) => request('DELETE', `/api/v1/edits/${id}`),
   /** Выборка из Атласа (съёмка → кадры): план — что выйдет; копия — заданием. */
+  exportSets: () => request('GET', '/api/v1/export/sets'),
+  exportSet: (id) => request('GET', `/api/v1/export/sets/${enc(id)}`),
+  saveExportSet: (name, photos) => request('POST', '/api/v1/export/sets', { name, photos }),
+  exportHistory: (offset) => request('GET', `/api/v1/export/history?offset=${offset}`),
+  exportFiles: (id, offset = 0) => request('GET', `/api/v1/jobs/${enc(id)}/files?offset=${offset}`),
+  retryExport: (id) => request('POST', `/api/v1/jobs/${enc(id)}/retry`),
+  relocate: (id, path) => request('POST', `/api/v1/shoots/${enc(id)}/relocate`, { path }),
+  unavailable: (id, offset) => request('GET', `/api/v1/shoots/${enc(id)}/unavailable?offset=${offset}`),
   exportPlan: (photos, flat = false) => request('POST', '/api/v1/export/plan', { photos, flat }),
   exportPhotos: (photos, folder, flat = false) => request('POST', '/api/v1/export', { photos, folder, flat }),
   /** Журнал решений (режим разработчика): ход выбора кадра и хроника съёмки. */

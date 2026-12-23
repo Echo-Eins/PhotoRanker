@@ -408,6 +408,7 @@ body.focus-mode .loupe .panel, body.focus-mode .loupe .panel-resizer { display: 
 .export-panel-actions { position: sticky; bottom: -22px; display: flex; gap: 8px; padding: 12px 0 2px; background: linear-gradient(#191d2200, #191d22 30%); }
 .export-panel-actions .btn { flex: 1; min-height: 36px; justify-content: center; }
 .export-panel-actions .btn.primary { flex: 2; }
+.export-panel-actions:not(:last-child) { position: static; flex-wrap: wrap; background: none; }
 @media (max-width: 520px) { .atlas.collecting.has-selection .atlas-right { max-height: 36vh; } .export-panel-hint { display: none; } }
 .restore-setup { font-size: 11px; color: var(--muted); }
 .restore-setup summary { cursor: pointer; padding-block: 5px; }
@@ -502,7 +503,6 @@ form[aria-busy=true] .buttons .primary { animation: busy-action 1s ease-in-out i
 body[data-motion=full] { --fast: 140ms; --move: 230ms; }
 @media(max-width:900px) { .status-keys { display: none; } }
 @media(max-width:600px) {
-  .shoot-actions { flex-wrap: nowrap; }
   .shoot-actions .mobile-icon-action { width: 36px; padding-inline: 8px; flex: none; }
   .mobile-icon-action > span { display: none; }
   .filters-toggle { display: inline-flex; width: 100%; justify-content: flex-start; color: var(--muted); font-size: 11px; background: transparent; }

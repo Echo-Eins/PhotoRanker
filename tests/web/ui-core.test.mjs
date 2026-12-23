@@ -1,6 +1,7 @@
 // node --test tests/web/ui-core.test.mjs — чистая логика интерфейса отбора.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { phraseSearch } from '../../src/photoranker/web/static/ui/atlas/search.js';
 import {
   History, arrange, assessmentNote, boundaryText, cellAspect, disagreementOptions, feedbackText, centerOn, compareNumbers, compareText, compareVerdicts, relativeSync, viewCenter, clampView, decide, doubtfulGroups, fitView, formatNumber, gradeSharpness,
   featureText, findingText, gridLayout, groupBursts, groupPhotos, hasFinding, keyAction, matches, moveFocus, pickCandidates, plural,
@@ -10,6 +11,23 @@ import {
 
 const photo = (path, ts, extra = {}) => ({ path, ts, flag: 'none', rating: 0, analysis: 'done', closed: 0, main: null, ...extra });
 const eye = (sigma) => ({ level: 'eye', sigma });
+
+test('поиск по фразе учитывает видимую область, данные глаз, резкость и все условия', () => {
+  const model = {
+    n: 4, visible: [1, 1, 1, 0], sharpness: [0.98, 1, 0.4, 1], rating: [4, 3, 5, 5],
+    t: [18, 19, 9, 20].map(hour => hour * 3600),
+    raw: { photos: { people: [[1, 1, 0, 0], [1, 0, 1, 0], [null, null, null, null], [1, 1, 0, 1]] } },
+    groups: [{ name: 'Портреты' }, { name: 'Парк' }], photoGroups: [[0, 1], [0], [1], [0]],
+    findings: [[], ['eyes.closed'], ['focus.missed'], []],
+  };
+  assert.deepEqual(phraseSearch(model, 'Покажи вечерние фотографии на улице, где есть люди, с открытыми глазами и хорошей резкостью'), [0]);
+  assert.deepEqual(phraseSearch(model, 'резкие портреты вечером'), [0, 1]);
+  assert.deepEqual(phraseSearch(model, 'лица с открытыми глазами и несуществующим условием'), []);
+  assert.deepEqual(phraseSearch(model, 'от 4 звёзд'), [0, 2]);
+  assert.deepEqual(phraseSearch(model, 'people with closed eyes'), [1]);
+  assert.deepEqual(phraseSearch(model, 'without people'), []);
+  assert.equal(phraseSearch(model, 'Парк'), null);
+});
 
 test('серии — по паузам; без времени — в конце; gap 0 — одна группа', () => {
   const ps = [photo('a', 0), photo('b', 1), photo('c', 1.5), photo('d', 10), photo('e', null)];

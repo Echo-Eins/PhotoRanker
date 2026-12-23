@@ -18,6 +18,12 @@ from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 type CopyOutcome = Literal["copied", "same", "conflict"]
+
+
+class SourceChangedError(ValueError):
+    """Содержимое или размер файла изменились после импорта."""
+
+
 _CHUNK = 1 << 20
 # Windows не умеет utime(follow_symlinks=False) — NotImplementedError. Там это и не нужно:
 # временный файл создан здесь же (O_EXCL, случайное имя) в папке, проверенной на ссылки.
@@ -136,7 +142,7 @@ def copy_verified(source: Path, root: Path, name: str, expected: str | None) -> 
                     or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
                     or size != before.st_size
                 ):
-                    raise ValueError(f"исходный файл изменился; повторите импорт: {source}")
+                    raise SourceChangedError(f"исходный файл изменился; повторите импорт: {source}")
                 output.flush()
                 os.fsync(output.fileno())
             os.utime(

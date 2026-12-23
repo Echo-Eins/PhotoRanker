@@ -10,6 +10,7 @@
 серии видны, пока остальное ещё загружается (PLATFORM, раздел 0, принцип 4).
 """
 
+import json
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,7 @@ from photoranker.atlas import data as atlas_data
 from photoranker.atlas.service import AtlasService, photo_source
 from photoranker.domain.photo import ShootId, ShootKind
 from photoranker.i18n import tr
-from photoranker.ingest import ShootRootMismatchError, ingest_directory
+from photoranker.ingest import ShootRootMismatchError, ingest_directory, relocate
 from photoranker.pipeline.models import ModelsUnavailableError, WorkerDiedError
 from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.runner import Runner, RunReport, WorkersBrokenError, default_workers
@@ -33,7 +34,7 @@ from photoranker.server.objects import ObjectStore
 from photoranker.server.regroup import refresh_library, refresh_shoot
 from photoranker.server.uploads import BATCH_IDLE_S
 from photoranker.storage.catalog import Catalog
-from photoranker.web.library import Library, Which, copy_selection
+from photoranker.web.library import ExportFile, Library, Which, copy_selection
 
 PORTION = 32  # новых кадров, ради которых стоит перезапускать анализ
 PORTION_WAIT_S = 10.0
@@ -72,6 +73,11 @@ def ingest(ctx: JobContext) -> Mapping[str, Any]:
     name = ctx.job.params.get("name") or None
     ctx.say(tr("чтение файлов"))
     try:
+        if ctx.job.params.get("relocate"):
+            previous = ctx.catalog.shoot_by_id(ShootId(str(ctx.job.shoot_id)))
+            if previous is None:
+                raise ValueError(tr("нет такой съёмки"))
+            relocate(ctx.catalog, previous, folder, ctx.check)
         shoot, report = ingest_directory(
             ctx.catalog, folder, name, progress=ctx.progress, check=ctx.check
         )
@@ -351,10 +357,23 @@ def _wait_for_more(ctx: JobContext, catalog: Catalog, shoot: ShootId, seen: int)
 
 
 def export(library: Library) -> Handler:
-    def run(ctx: JobContext) -> Mapping[str, Any]:
+    def save_plan(ctx: JobContext) -> None:
         p = ctx.job.params
         roots: list[Path]
         gone = 0
+        if "retry_of" in p:
+            with ctx.catalog.transaction() as conn:
+                conn.execute(
+                    "INSERT INTO export_plans SELECT ?, roots, 0 FROM export_plans WHERE job_id=?",
+                    (ctx.job.id, p["retry_of"]),
+                )
+                conn.execute(
+                    "INSERT INTO export_files SELECT ?, ordinal, source, name, content, NULL"
+                    " FROM export_files WHERE job_id=? AND outcome IN"
+                    " ('missing','error','changed','conflict')",
+                    (ctx.job.id, p["retry_of"]),
+                )
+            return
         if "photos" in p:  # выборка из Атласа: кадры любых съёмок
             plan = library.export_photos(
                 p["photos"], device_id=ctx.job.device_id, flat=bool(p.get("flat"))
@@ -368,14 +387,63 @@ def export(library: Library) -> Handler:
                 shoot, items, device_id=ctx.job.device_id, flat=bool(p.get("flat"))
             )
             roots = [shoot.root]
-        ctx.say(tr("копирование {n} файлов", n=len(files)))
+        with ctx.catalog.transaction() as conn:
+            conn.execute(
+                "INSERT INTO export_plans VALUES (?,?,?)",
+                (ctx.job.id, json.dumps([str(r) for r in roots]), gone),
+            )
+            conn.executemany(
+                "INSERT INTO export_files VALUES (?,?,?,?,?,NULL)",
+                ((ctx.job.id, n, str(f.source), f.name, f.content) for n, f in enumerate(files)),
+            )
+
+    def run(ctx: JobContext) -> Mapping[str, Any]:
+        p = ctx.job.params
+        key = (ctx.job.id,)
+        if ctx.catalog.fetch_one("SELECT 1 FROM export_plans WHERE job_id=?", key) is None:
+            save_plan(ctx)
+        plan = ctx.catalog.fetch_one("SELECT roots, gone FROM export_plans WHERE job_id=?", key)
+        assert plan is not None
+        rows = ctx.catalog.fetch("SELECT * FROM export_files WHERE job_id=? ORDER BY ordinal", key)
+        pending = [row for row in rows if row["outcome"] is None]
+        total = len(rows)
+        completed = total - len(pending)
+        ctx.say(tr("копирование {n} файлов", n=total))
+        ctx.progress(completed, total)
         dest = Path(str(p["dest"]))
-        report = copy_selection(files, roots, dest, progress=ctx.progress, cancelled=ctx.cancelled)
+
+        def record(n: int, outcome: str) -> None:
+            with ctx.catalog.transaction() as conn:
+                conn.execute(
+                    "UPDATE export_files SET outcome=? WHERE job_id=? AND ordinal=?",
+                    (outcome, ctx.job.id, pending[n]["ordinal"]),
+                )
+            ctx.progress(completed + n + 1, total)
+
+        copy_selection(
+            [ExportFile(Path(r["source"]), r["name"], r["content"]) for r in pending],
+            [Path(r) for r in json.loads(plan["roots"])],
+            dest,
+            cancelled=ctx.cancelled,
+            recorded=record,
+        )
+        ctx.check()
+        outcomes: dict[str, list[str]] = {}
+        for r in ctx.catalog.fetch(
+            "SELECT name,outcome FROM export_files WHERE job_id=? ORDER BY ordinal", key
+        ):
+            outcomes.setdefault(r["outcome"], []).append(r["name"])
         return {
             "dest": str(dest.expanduser().resolve()),
-            "total": len(files),
-            "gone": gone,
-            **report.as_json(),
+            "total": total,
+            "gone": plan["gone"],
+            "copied": len(outcomes.get("copied", [])),
+            "same": len(outcomes.get("same", [])),
+            "conflicts": outcomes.get("conflict", []),
+            "missing": outcomes.get("missing", []),
+            "changed": outcomes.get("changed", []),
+            "errors": outcomes.get("error", []),
+            "partial": bool(plan["gone"] or outcomes.keys() - {"copied", "same"}),
         }
 
     return run

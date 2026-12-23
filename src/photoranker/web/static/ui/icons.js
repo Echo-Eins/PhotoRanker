@@ -1,5 +1,11 @@
 // Собственные SVG-иконки: один размер и штрих во всех режимах, без сетевых шрифтов.
 const paths = {
+  archive: '<path d="M3 4h18v4H3zM5 8v12h14V8m-10 4h6"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  film: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 14h18m-12 0v6m6-6v6"/>',
+  expand: '<path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4"/>',
+  review: '<path d="M3 7v12a2 2 0 0 0 2 2h12"/><rect x="7" y="3" width="14" height="14" rx="3"/><path d="m11 10 2 2 4-4"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
   atlas: '<circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="20" cy="6" r="2"/><circle cx="6" cy="20" r="2"/><circle cx="21" cy="19" r="1.5"/><path d="m6.5 6.5 3.4 3.4m4.7.2 3.8-2.7m-8 7-3.3 4m7.5-4.5 5.2 3.9"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',

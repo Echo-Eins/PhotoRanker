@@ -2,6 +2,7 @@
 // фильтры, поиск, выделение, уровни, цвет и размер. Граф и плоский режим — два
 // рисовальщика одной модели: что умеет один, умеет и другой.
 
+import { phraseSearch } from './search.js';
 import { DecisionJournal } from '../decisions.js';
 import { t } from '../i18n.js';
 import { api } from '../api.js';
@@ -94,6 +95,7 @@ export class AtlasModel extends Emitter {
     super();
     this.scope = scope;
     this.layout = 'similarity';
+    this.focusOrder = 'defects';
     this.layouts = new Map(); // имя → Float32Array(N*3)
     this.exact = new Map(); // имя → раскладка окончательная (не временная)
     this.customAxes = ['score', 'sharpness', 't'];
@@ -450,15 +452,16 @@ export class AtlasModel extends Emitter {
       .sort((a, b) => (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || b.size - a.size);
     const mask = new Uint8Array(this.n);
     for (const g of groups) for (const i of g.members) mask[i] = 1;
-    let photos = [];
-    if (/[:<>=]/.test(query)) {
+    const structured = /[:<>=]/.test(query);
+    let photos = structured ? [] : phraseSearch(this, low) ?? [];
+    if (structured) {
       // все совпадения (а не первые 500): подсветка — по всем кадрам области
       const r = await fetch(`/api/v1/query?limit=0&q=${encodeURIComponent(query)}`).then((x) => x.json());
       if (token !== this.searchToken) return this.results; // набрали дальше — этот ответ устарел
       if (!r.ok) throw new Error(t('запрос: {error} (знак {pos})', { error: r.error, pos: r.position + 1 }));
       photos = r.photos.map((id) => this.index.get(id)).filter((i) => i != null);
-      for (const i of photos) mask[i] = 1;
     }
+    for (const i of photos) mask[i] = 1;
     this.highlight = mask;
     this.results = [...groups.map((g) => ({ kind: 'group', group: g })), ...(photos.length ? [{ kind: 'photos', photos }] : [])];
     this.emit('highlight');

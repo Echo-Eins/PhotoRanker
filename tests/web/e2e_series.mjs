@@ -137,6 +137,8 @@ try {
   await key('KeyP', 'p');
   await clickCell('03.jpg');
   await key('KeyA', 'a');
+  await waitFor("document.querySelector('dialog[open] [value=accept]')");
+  await evaluate("document.querySelector('dialog [value=accept]').click()");
   await waitFor(`[...document.querySelectorAll('.toast .text')].some(t => t.textContent.startsWith('Лучший в серии'))`);
   out.acceptToast = await lastToast();
   out.afterAccept = await decisions();
@@ -158,6 +160,7 @@ try {
   await key('KeyG', 'g');
   await waitFor(`document.querySelectorAll('.cell').length === 8`);
   const visible = (sel) => `[...document.querySelectorAll(${JSON.stringify(sel)})].filter(e => e.offsetParent !== null).length`;
+  await evaluate("if (!document.querySelector('.filters-open')) document.querySelector('.filters-toggle').click()");
   out.adviceBefore = await evaluate(visible('.cell .verdict'));
   await evaluate(`(() => { const box = [...document.querySelectorAll('.view-options input[type=checkbox]')].find(i => i.parentElement.textContent.includes('Подсказки системы')); box.click(); })()`);
   await sleep(300);

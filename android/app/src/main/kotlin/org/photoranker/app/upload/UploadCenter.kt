@@ -60,6 +60,7 @@ class UploadCenter(private val context: Context, private val graph: Graph) {
 
     fun resume(id: String) {
         if (currentId == id) current?.control?.resume()
+        else if (graph.imports.get(id)?.state == ImportState.QUEUED) start()
     }
 
     fun cancel(id: String) {

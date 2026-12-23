@@ -1,6 +1,8 @@
 """Съёмки, кадры, решения, анализ и экспорт (данные страницы отбора и клиентов)."""
 
 import contextlib
+import json
+import sqlite3
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -15,7 +17,7 @@ from photoranker.i18n import tr
 from photoranker.server import jobs
 from photoranker.server.api import services
 from photoranker.server.api.folders import clean_path
-from photoranker.server.app import LocalOnly, principal
+from photoranker.server.app import STATIC, LocalOnly, principal
 from photoranker.server.jobs import JobKind
 from photoranker.server.tasks import queue_assessment
 from photoranker.storage.catalog import DecisionConflict
@@ -121,6 +123,10 @@ class ExportPhotosIn(PhotosIn):
     folder: str = Field(min_length=1, max_length=4096)
 
 
+class NamedSelection(PhotosIn):
+    name: str = Field(min_length=1, max_length=160)
+
+
 MAX_EXPORT_PHOTOS = 200_000
 
 
@@ -141,6 +147,71 @@ def _visible(request: Request, shoot: dict[str, Any]) -> dict[str, Any]:
 @router.get("/shoots")
 def list_shoots(request: Request) -> dict[str, Any]:
     return {"shoots": [_visible(request, s) for s in services(request).library.shoots()]}
+
+
+@router.post("/shoots/{shoot_id}/relocate")
+def relocate_shoot(
+    shoot_id: str, body: PathShootIn, request: Request, _: LocalOnly
+) -> dict[str, Any]:
+    s = services(request)
+    shoot = s.library.shoot(shoot_id)
+    folder = Path(clean_path(body.path)).expanduser()
+    if not folder.is_absolute():
+        raise HTTPException(422, tr("укажите полный путь папки"))
+    job = jobs.submit(
+        s.db.catalog(),
+        JobKind.INGEST,
+        shoot.id,
+        {"path": str(folder), "name": shoot.name, "relocate": True},
+    )
+    s.runner.wake()
+    return {"job": job_json(request, job)}
+
+
+@router.get("/shoots/{shoot_id}/unavailable")
+def unavailable(shoot_id: str, request: Request, _: LocalOnly, offset: int = 0) -> dict[str, Any]:
+    s = services(request)
+    shoot = s.library.shoot(shoot_id)
+    rows = s.db.catalog().fetch(
+        "SELECT rel_path FROM unavailable WHERE shoot_id=? ORDER BY rel_path, photo_id"
+        " LIMIT 101 OFFSET ?",
+        (shoot.id, max(0, offset)),
+    )
+    return {"paths": [r["rel_path"] for r in rows[:100]], "more": len(rows) > 100}
+
+
+@router.get("/export/sets")
+def list_sets(request: Request) -> dict[str, Any]:
+    rows = services(request).db.catalog().fetch("SELECT id,name FROM export_sets ORDER BY name,id")
+    return {"sets": [dict(row) for row in rows]}
+
+
+@router.get("/export/sets/{set_id}")
+def load_set(set_id: int, request: Request) -> dict[str, Any]:
+    row = (
+        services(request)
+        .db.catalog()
+        .fetch_one("SELECT photos FROM export_sets WHERE id=?", (set_id,))
+    )
+    if row is None:
+        raise HTTPException(404, tr("выборка не найдена"))
+    return {"photos": json.loads(row["photos"])}
+
+
+@router.post("/export/sets", status_code=201)
+def save_set(body: NamedSelection, request: Request) -> dict[str, Any]:
+    chosen = _chosen(body)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, tr("укажите название выборки"))
+    try:
+        with services(request).db.catalog().transaction() as conn:
+            result = conn.execute(
+                "INSERT INTO export_sets(name,photos) VALUES (?,?)", (name, json.dumps(chosen))
+            )
+    except sqlite3.IntegrityError as e:
+        raise HTTPException(409, tr("выборка с таким названием уже есть")) from e
+    return {"id": result.lastrowid, "name": name}
 
 
 @router.post("/shoots")
@@ -180,6 +251,38 @@ def photos(shoot_id: str, request: Request, warm: bool = True) -> dict[str, Any]
     if warm and s.warmer is not None:
         s.warmer.submit([p["id"] for p in data["photos"]], [GRID_THUMB])
     return data
+
+
+@router.post("/demo")
+def import_demo(request: Request, local: LocalOnly) -> dict[str, Any]:
+    folder = STATIC / "demo"
+    if not folder.is_dir():
+        raise HTTPException(404, tr("нет такой папки: {path}", path=folder))
+    body = PathShootIn(path=str(folder), name="Apolda · 2017", analyze=True)
+    return add_path_shoot(body, request, local)
+
+
+class LibraryChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pinned: bool | None = None
+    archived: bool | None = None
+    cover: str | None = Field(default=None, max_length=64)
+
+
+@router.put("/shoots/{shoot_id}/library")
+def library_change(shoot_id: str, body: LibraryChange, request: Request) -> dict[str, bool]:
+    s = services(request)
+    shoot = s.library.shoot(shoot_id)
+    if body.cover and not any(i.record.id == body.cover for i in s.library.items(shoot)):
+        raise HTTPException(404, tr("Кадр не найден в съёмке"))
+    with s.db.catalog().transaction() as conn:
+        for field, value in body.model_dump(exclude_unset=True).items():
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (f"library:{shoot.id}:{field}", "1" if value is True else str(value or "")),
+            )
+    return {"ok": True}
 
 
 @router.get("/shoots/{shoot_id}/photos/{photo_id}")

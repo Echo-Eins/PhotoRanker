@@ -1,7 +1,7 @@
 // Знакомство и справка «Как это работает» (docs/I18N.md — словарь en-guide.js): шесть шагов
 // работы с картинками. При первом запуске (библиотека пуста, знакомство не смотрели) — окном
-// поверх экрана, потом — страницей #/guide из левой панели. Картинки — свои схемы на SVG, без
-// настоящих снимков: установщик распространяется, а снимки людей в нём не место.
+// поверх экрана, потом — страницей #/guide. На обложке кадры демонстрационной съёмки.
+import { demoDialog, parkImage } from './collection.js';
 import { LANGS, lang, setLang, t } from './i18n.js';
 import { prefs } from './shell.js';
 
@@ -147,7 +147,7 @@ export function steps() {
       points: [
         t('P — оставить, X — брак, 1–5 — звёзды'),
         t('Сравнение кадров бок о бок, с увеличением до 100 %'),
-        t('Журнал решений показывает, как выбирала система (J)'),
+        t('«По сериям» показывает кандидатов рядом. Клавиша V временно включает слои анализа в просмотре.'),
       ],
     },
     {
@@ -165,7 +165,7 @@ export function steps() {
       title: t('Заберите отобранное'),
       text: t('Выборку для экспорта собирают прямо на карте Атласа: щелчок по кадру — и он с голубой галочкой в выборке. Разом можно добавить оставленные, лучшие или кадры от нужного числа звёзд — хоть из нескольких съёмок.'),
       points: [
-        t('Кнопка «Экспорт» на странице съёмки открывает её карту в режиме отбора'),
+        t('В меню «Экспорт» выберите оставленные кадры, выделение или подборку из Атласа'),
         t('Исходные файлы не меняются; RAW копируется вместе со своим JPEG'),
         t('Раскладка на диск в приложении для ПК пишет звёзды и метки в XMP — их видят Lightroom и darktable'),
       ],
@@ -191,7 +191,7 @@ function bindLang(root) {
 export const welcomeSeen = () => Boolean(prefs.get(SEEN));
 
 /** Окно знакомства: шаги по одному, ← → и точки — листать, Esc — закрыть. */
-export function showWelcome() {
+export function showWelcome(canImport = Boolean(document.querySelector('.demo-link:not([hidden])'))) {
   document.querySelector('.welcome')?.remove();
   const all = steps();
   let k = 0;
@@ -206,13 +206,13 @@ export function showWelcome() {
       <div class="welcome-nav">
         <button type="button" class="btn" data-prev>${t('Назад')}</button>
         <div class="welcome-dots" role="tablist" aria-label="${t('Шаги')}">${all.map((s, i) => `<button type="button" role="tab" data-dot="${i}" aria-label="${t('Шаг {n} из {total}', { n: i + 1, total: all.length })}"></button>`).join('')}</div>
-        <button type="button" class="btn primary" data-next></button>
+        <div class="welcome-actions">${canImport ? `<button type="button" class="btn" data-demo>${t('Демосъёмка')}</button>` : ''}<button type="button" class="btn primary" data-next></button></div>
       </div>
     </div>`;
   const slide = box.querySelector('.welcome-slide');
   const draw = () => {
     const s = all[k];
-    slide.innerHTML = `<div class="welcome-art">${ART[s.id]()}</div>
+    slide.innerHTML = `<div class="welcome-art">${k === 0 ? `<div class="welcome-photos">${[28, 84, 100].map(n => `<img alt="" src="${parkImage(n)}">`).join('')}</div>` : ART[s.id]()}</div>
       <div class="welcome-text">${k ? `<span class="welcome-step">${t('Шаг {n} из {total}', { n: k, total: all.length - 1 })}</span>` : ''}
         <h2 id="welcome-title">${s.title}</h2><p>${s.text}</p>${pointsHtml(s)}</div>`;
     box.querySelector('[data-prev]').hidden = k === 0;
@@ -233,6 +233,7 @@ export function showWelcome() {
     else if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); go(k - 1); }
     else if (!box.contains(e.target)) e.stopPropagation(); // клавиши экрана под окном не срабатывают
   };
+  box.querySelector('[data-demo]')?.addEventListener('click', () => { close(); demoDialog(); });
   box.querySelector('[data-close]').addEventListener('click', close);
   box.querySelector('[data-prev]').addEventListener('click', () => go(k - 1));
   box.querySelector('[data-next]').addEventListener('click', () => (k === all.length - 1 ? close() : go(k + 1)));
@@ -248,9 +249,9 @@ export function showWelcome() {
 }
 
 /** Первый запуск: библиотека пуста и знакомство не смотрели — показать окно. */
-export function maybeWelcome(libraryEmpty) {
+export function maybeWelcome(libraryEmpty, canImport) {
   // библиотека перерисовывается и с открытым окном — второе не открывать
-  if (libraryEmpty && !welcomeSeen() && !document.querySelector('.welcome')) showWelcome();
+  if (libraryEmpty && !welcomeSeen() && !document.querySelector('.welcome')) showWelcome(canImport);
 }
 
 // ---- справка: страница #/guide ----

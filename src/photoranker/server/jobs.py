@@ -318,7 +318,7 @@ class JobContext:
 
     def progress(self, done: int, total: int) -> None:
         self._done, self._total = done, total
-        self._flush()
+        self._flush(force=done == total)
 
     def say(self, message: str) -> None:
         self._message = message
@@ -402,6 +402,8 @@ class JobRunner:
         catalog = self._db.catalog()
         ctx = JobContext(self._db, job, self._notify)
         self._current = ctx
+        if self._stop.is_set():
+            ctx.cancel_event.set()
         self._notify(job)
         handler = self._handlers.get(job.kind)
         try:

@@ -8,9 +8,11 @@ export class DecisionJournal {
     this.done = [];
     this.undone = [];
     this.pending = 0;
+    /** @type {Promise<unknown>} */
     this.idle = Promise.resolve();
   }
 
+  /** @template T @param {() => Promise<T>} run */
   enqueue(run) {
     this.pending++;
     const result = this.idle.then(run);

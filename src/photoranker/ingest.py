@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from photoranker.domain.photo import PhotoId, PhotoLocation, PhotoRecord, Shoot
+from photoranker.domain.photo import PhotoId, PhotoLocation, PhotoRecord, Shoot, ShootKind
 from photoranker.imaging.exif import HEADER_VERSION, read_header
 from photoranker.imaging.sniff import RAW_SUFFIXES
 from photoranker.pipeline.limits import watch_parent
@@ -78,6 +78,41 @@ def scan(root: Path, check: Callable[[], None] = lambda: None) -> Iterator[str]:
         for name in sorted(filenames):
             if not name.startswith(".") and Path(name).suffix.lower() in SUPPORTED_SUFFIXES:
                 yield (Path(dirpath) / name).relative_to(root).as_posix()
+
+
+def relocate(catalog: Catalog, shoot: Shoot, root: Path, check: Callable[[], None]) -> None:
+    """Сверить доступные оригиналы по содержимому перед сменой корня съёмки."""
+    root = root.resolve(strict=True)
+    if shoot.kind is not ShootKind.PATH or not root.is_dir():
+        raise ValueError("перемещать можно только съёмку из папки")
+    if root == shoot.root:
+        return
+    expected: dict[str, set[str]] = {}
+    for row in catalog.fetch(
+        "SELECT rel_path, photo_id FROM unavailable WHERE shoot_id=?", (shoot.id,)
+    ):
+        expected.setdefault(row["rel_path"], set()).add(row["photo_id"])
+    for loc in catalog.locations(shoot.id):
+        expected[loc.rel_path] = {loc.photo}
+    matched = False
+    for rel, ids in expected.items():
+        check()
+        try:
+            digest = content_id(root / rel)
+        except FileNotFoundError:
+            continue
+        if digest not in ids:
+            raise ValueError(f"содержимое файла не совпадает с каталогом: {rel}")
+        matched = True
+    if not matched:
+        raise ValueError("в новой папке нет совпадающих оригиналов")
+    with catalog.transaction() as conn:
+        updated = conn.execute(
+            "UPDATE shoots SET root=?, revision=revision+1 WHERE id=? AND root=? AND revision=?",
+            (str(root), shoot.id, str(shoot.root), shoot.revision),
+        )
+        if not updated.rowcount:
+            raise ValueError("съёмка изменилась во время проверки папки")
 
 
 def _read(

@@ -18,7 +18,7 @@ import math
 import re
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -59,7 +59,7 @@ from photoranker.pipeline.pipeline import Pipeline
 from photoranker.pipeline.stage import PhotoStage
 from photoranker.storage.catalog import Catalog, capture_sort_key, photo_scope, shoot_scope
 from photoranker.storage.codec import decode
-from photoranker.storage.files import copy_verified
+from photoranker.storage.files import SourceChangedError, copy_verified
 from photoranker.storage.objects import object_relative
 
 # Правила и пороги — общие с ранжированием (analysis.findings), предварительные до разметки.
@@ -526,6 +526,13 @@ class Library:
             items = self.items(shoot)
             with self._lock:
                 decisions = self._catalog.decisions(shoot.id)
+                key = f"library:{shoot.id}:"
+                cover = self._catalog.setting(key + "cover")
+                pinned = self._catalog.setting(key + "pinned") == "1"
+                archived = self._catalog.setting(key + "archived") == "1"
+                unavailable = self._catalog.fetch_one(
+                    "SELECT count(*) FROM unavailable WHERE shoot_id=?", (shoot.id,)
+                )
                 done = self._catalog.shoot_statuses(
                     shoot.id, [(role, self._fp[role]) for role in STATUS_ROLES]
                 )
@@ -538,6 +545,7 @@ class Library:
                     "kind": shoot.kind.value,
                     "root": str(shoot.root),
                     "rootExists": shoot.root.is_dir(),
+                    "unavailable": unavailable[0] if unavailable else 0,
                     "photos": len(items),
                     "first": min(times, key=camera_clock).isoformat() if times else None,
                     "last": max(times, key=camera_clock).isoformat() if times else None,
@@ -551,7 +559,17 @@ class Library:
                     "picks": sum(flag_of(d) == "pick" for d in decisions.values()),
                     "rejects": sum(flag_of(d) == "reject" for d in decisions.values()),
                     "rated": sum(d.rating > 0 for d in decisions.values()),
-                    "cover": items[len(items) // 2].record.id if items else None,
+                    "pinned": pinned,
+                    "archived": archived,
+                    "cover": cover
+                    if cover and any(i.record.id == cover for i in items)
+                    else items[len(items) // 2].record.id
+                    if items
+                    else None,
+                    "samples": [
+                        items[k * len(items) // min(5, len(items))].record.id
+                        for k in range(min(5, len(items)))
+                    ],
                     "assessment": self.assessment(shoot.id),
                 }
             )
@@ -1238,6 +1256,8 @@ class CopyReport:
     same: int = 0  # такой файл уже лежит в папке назначения
     conflicts: list[str] | None = None  # там лежит другой файл с тем же именем — не тронут
     missing: list[str] | None = None  # исходного файла нет
+    changed: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -1245,6 +1265,8 @@ class CopyReport:
             "same": self.same,
             "conflicts": self.conflicts or [],
             "missing": self.missing or [],
+            "changed": self.changed,
+            "errors": self.errors,
         }
 
 
@@ -1255,6 +1277,7 @@ def copy_selection(
     *,
     progress: Callable[[int, int], None] | None = None,
     cancelled: Callable[[], bool] = lambda: False,
+    recorded: Callable[[int, str], None] | None = None,
 ) -> CopyReport:
     """Скопировать файлы в dest под их именами. Ничего не перезаписывает: такой же файл (по
     содержимому) пропускается, другой с тем же именем — в conflicts. Копия пишется во
@@ -1270,16 +1293,27 @@ def copy_selection(
     for n, f in enumerate(files):
         if cancelled():
             break
-        if not f.source.exists():
-            report.missing.append(f.name)
-        else:
+        try:
             outcome = copy_verified(f.source, dest, f.name, f.content)
+        except SourceChangedError:
+            status = "changed"
+            report.changed.append(f.name)
+        except FileNotFoundError:
+            status = "missing"
+            report.missing.append(f.name)
+        except OSError:
+            status = "error"
+            report.errors.append(f.name)
+        else:
+            status = outcome
             if outcome == "copied":
                 report.copied += 1
             elif outcome == "same":
                 report.same += 1
             else:
                 report.conflicts.append(f.name)
+        if recorded is not None:
+            recorded(n, status)
         if progress is not None:
             progress(n + 1, len(files))
     return report

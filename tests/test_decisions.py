@@ -66,9 +66,7 @@ def test_unknown_photo_rolls_back_the_batch(shoot: tuple[Catalog, Shoot]) -> Non
     assert catalog.decisions(s.id) == {} and catalog.revision(s.id) == before
 
 
-def test_decision_lives_and_dies_with_the_photo(
-    shoot: tuple[Catalog, Shoot], tmp_path: Path
-) -> None:
+def test_decision_returns_with_the_photo(shoot: tuple[Catalog, Shoot], tmp_path: Path) -> None:
     catalog, s = shoot
     p = ids(catalog, s)
     catalog.set_decisions(
@@ -76,12 +74,18 @@ def test_decision_lives_and_dies_with_the_photo(
     )
     catalog.set_keywords(s.id, p["sub/2.jpg"], ["кот", " кот ", ""])
     assert catalog.keywords(s.id) == {p["sub/2.jpg"]: ("кот",)}
-    (tmp_path / "shoot" / "sub" / "2.jpg").unlink()
+    original = tmp_path / "shoot" / "sub" / "2.jpg"
+    moved = tmp_path / "away.jpg"
+    original.rename(moved)
     ingest_directory(catalog, tmp_path / "shoot", "s")  # повторный импорт: файла 2 больше нет
     assert catalog.decisions(s.id) == {p["sub/0.jpg"]: Decision(Choice.KEEP)}
     assert catalog.keywords(s.id) == {}
     removed = [c for c in catalog.changes(s.id) if c.deleted]
     assert [(c.entity, c.entity_id) for c in removed] == [("photo", p["sub/2.jpg"])]
+    moved.rename(original.with_name("renamed.jpg"))
+    ingest_directory(catalog, s.root, s.name)
+    assert catalog.decisions(s.id)[p["sub/2.jpg"]] == Decision(Choice.REJECT)
+    assert catalog.keywords(s.id)[p["sub/2.jpg"]] == ("кот",)
 
 
 def test_byte_copies_share_one_decision(tmp_path: Path, photo_factory: Callable[..., Path]) -> None:

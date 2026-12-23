@@ -45,7 +45,7 @@ export const exportSet = {
   entries: () => [...items.values()],
   /** Для сервера: съёмка → её кадры. */
   byShoot() {
-    const out = {};
+    const out = Object.create(null);
     for (const { shoot, id } of items.values()) (out[shoot] ??= []).push(id);
     return out;
   },

@@ -65,6 +65,34 @@ try {
   await click('.cell'); await wait("!document.querySelector('.selection-bar').hidden");
   await click('.selection-bar [data-action=pick]');
   await wait("st.history.pending === 0 && st.byPath.get(st.focus).flag === 'pick'");
+  await page('Emulation.setDeviceMetricsOverride', {width:1024,height:640,deviceScaleFactor:1,mobile:false});
+  await wait("innerWidth === 1024 && document.querySelector('.selection-bar').offsetWidth < 1000");
+  assert.equal(await ev(`[...document.querySelectorAll('.selection-bar button:not([hidden])')].every(b => {
+    const r = b.getBoundingClientRect();
+    return r.x >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  })`), true);
+  await page('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await click('.start-review');
+  await wait("document.querySelector('.review-work .canvas') && !document.querySelector('[data-review=accept]').hidden");
+  const beforeReview = await ev("st.counts()");
+  await click('[data-review=accept]');
+  await wait("document.querySelector('dialog[open] [value=accept]')");
+  await ev("window.cancelled = new Promise(resolve => document.querySelector('dialog').addEventListener('close', () => resolve(true), { once: true })); true");
+  await click('dialog [value=cancel]');
+  await ev('window.cancelled');
+  assert.deepEqual(await ev("st.counts()"), beforeReview);
+  await key('KeyA','a');
+  await wait("document.querySelector('dialog[open] [value=accept]')");
+  await click('dialog [value=accept]');
+  await wait("!st.history.pending && st.counts().picks > 1 && st.counts().rejects > 0");
+  await click('[data-review=undo]');
+  await wait("!st.history.pending && st.counts().picks === 1 && st.counts().rejects === 0");
+  await click('[data-review=summary]');
+  await wait("document.querySelector('dialog[open] .summary-stats')");
+  assert.equal(await ev("document.querySelectorAll('.summary-picks img').length"), 1);
+  await click('dialog [value=cancel]');
+  await key('KeyG','g');
+  await wait("document.querySelector('.selection-bar')");
   await key('KeyZ', 'z'); // без Ctrl это масштаб; никаких решений не меняет
   assert.equal(await ev("st.counts().picks"), 1);
   // Окно экспорта выборки (её собирают в Атласе): число кадров, миниатюра, план сервера.
@@ -88,6 +116,14 @@ try {
     release(true); await Promise.resolve(); return [calls,busy];
   })()`), [1,'true']);
   await route(`#/s/${shoot}/p/red_0.jpg`, "document.querySelector('.loupe .panel .measurements')");
+  await key('KeyD','d');
+  assert.equal(await ev("document.querySelector('.filmstrip').hidden"), true);
+  await key('KeyD','d');
+  assert.equal(await ev("document.querySelector('.filmstrip').hidden"), false);
+  await key('KeyL','l');
+  await wait("document.body.classList.contains('lights-out')");
+  await key('Escape','Escape');
+  await wait("!document.body.classList.contains('immersive')");
   await ev("document.querySelector('.panel-resizer').focus()");
   const oldWidth = await ev("document.querySelector('.panel').offsetWidth");
   await key('ArrowLeft', 'ArrowLeft');
@@ -129,9 +165,31 @@ try {
   assert.equal(await ev('__atlas.renderer().linkMode'), 'none');
   await ev(`document.querySelector('[data-links]').value='context'; document.querySelector('[data-links]').dispatchEvent(new Event('change'))`);
   assert.equal(await ev('__atlas.renderer().linkMode'), 'context');
-  // Обложки появляются при отдалении, подписи остаются интерактивными с клавиатуры.
-  await ev(`(()=>{const r=__atlas.renderer();r.setCameraState([r.view.x,r.view.y,15,0,0,0]);})()`);
-  await wait("document.querySelector('.cluster-overview:not([hidden])')");
+  // На пути к диску и обратно обложка растворяется до того, как круг вырастет за её края.
+  await click('[data-layout=similarity]');
+  await wait("__atlas.layout()?.mode === 'similarity' && __atlas.renderer().morph.value === 1 && !__atlas.renderer().goal");
+  const discAt = async diameter => ev(`(async () => {
+    const r = __atlas.renderer();
+    const hub = r.layout.hubs.reduce((a, b) => a.r > b.r ? a : b);
+    r.setCameraState([hub.x, hub.y, ${diameter} / (2 * hub.r + 0.7), 0, 0, 0]);
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const label = document.querySelector('.atlas-label[data-hub="' + r.layout.hubs.indexOf(hub) + '"]:not([hidden])');
+    const box = r.canvas.getBoundingClientRect();
+    const x = box.left + box.width / 2, y = box.top + box.height / 2;
+    return { cover: label.classList.contains('cluster-overview'), opacity: Number(getComputedStyle(label).opacity),
+      above: label.getBoundingClientRect().bottom < y, blocksCentre: label.contains(document.elementFromPoint(x, y)) };
+  })()`);
+  const widths = [60, 68, 76, 84, 92, 112];
+  const zoomIn = [];
+  for (const width of widths) zoomIn.push(await discAt(width));
+  assert.ok(zoomIn[0].cover);
+  assert.ok(zoomIn.every(s => s.opacity === 1), 'подписи видны при остановке в любом масштабе');
+  assert.ok(zoomIn.slice(-2).every(s => !s.cover && s.above && !s.blocksCentre));
+  // Порог при возврате отличается: микродвижение не переключает вид туда-обратно.
+  assert.equal((await discAt(81)).cover, false);
+  assert.equal((await discAt(60)).cover, true);
+  assert.equal((await discAt(81)).cover, true);
+  assert.equal((await discAt(86)).cover, false);
   // События есть и до завершения фоновой смысловой группировки.
   await click('[data-layout=time]');
   await wait("__atlas.layout()?.mode === 'time' && document.querySelector('.atlas-label[data-group]:not([data-group=\"-1\"]):not([hidden])')");

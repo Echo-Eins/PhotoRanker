@@ -3253,7 +3253,7 @@ dependencies = [
 
 [[package]]
 name = "photoranker-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -3276,7 +3276,7 @@ dependencies = [
 
 [[package]]
 name = "photoranker-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake2b_simd",
  "bytes",

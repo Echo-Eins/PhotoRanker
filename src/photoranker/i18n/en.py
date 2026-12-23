@@ -11,6 +11,11 @@ PATTERNS — шаблоны для текстов, сохранённых по-�
 import re
 
 MESSAGES: dict[str, str] = {
+    "нет пропущенных файлов": "no skipped files",
+    "выборка не найдена": "selection not found",
+    "укажите название выборки": "enter a selection name",
+    "выборка с таким названием уже есть": "a selection with this name already exists",
+    "нет такой съёмки": "shoot not found",
     # ---- общее: единицы, ошибки «нет …» -------------------------------------------------
     "{n} %": "{n}%",
     "{n} мс": "{n} ms",
@@ -92,6 +97,7 @@ MESSAGES: dict[str, str] = {
         "no VLM model set: photoranker serve --vlm-model NAME"
     ),
     "удалённая съёмка": "deleted shoot",
+    "Кадр не найден в съёмке": "Photo not found in the shoot",
     "{kind} «{name}»": "{kind} “{name}”",
     "карты резкости для кадра нет": "no sharpness map for the photo",
     "исходный файл изменился: запустите проверку новых файлов съёмки": (

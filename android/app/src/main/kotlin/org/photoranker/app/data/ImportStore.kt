@@ -1,6 +1,7 @@
 package org.photoranker.app.data
 
 import android.content.Context
+import android.util.AtomicFile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -50,7 +51,7 @@ class ImportStore(context: Context) {
     @Serializable
     private data class Saved(val imports: List<ImportRecord> = emptyList())
 
-    private val file = File(context.applicationContext.filesDir, "imports.json")
+    private val file = AtomicFile(File(context.applicationContext.filesDir, "imports.json"))
     private val json = Json { ignoreUnknownKeys = true }
     private val _state = MutableStateFlow(load())
     val state: StateFlow<List<ImportRecord>> = _state
@@ -77,18 +78,25 @@ class ImportStore(context: Context) {
         _state.value.filter { it.state == ImportState.QUEUED || it.state == ImportState.RUNNING }.asReversed()
 
     private fun load(): List<ImportRecord> = runCatching {
-        if (file.exists()) json.decodeFromString(Saved.serializer(), file.readText()).imports else emptyList()
+        json.decodeFromString(Saved.serializer(), file.readFully().decodeToString()).imports
     }.getOrDefault(emptyList())
         // прерванное перезапуском — снова в очередь
         .map { if (it.state == ImportState.RUNNING) it.copy(state = ImportState.QUEUED) else it }
 
     @Synchronized
     private fun save() {
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(json.encodeToString(Saved.serializer(), Saved(_state.value.take(50))))
-        if (!tmp.renameTo(file)) {
-            file.delete()
-            tmp.renameTo(file)
+        var finished = 0
+        val retained = _state.value.filter {
+            it.state == ImportState.QUEUED || it.state == ImportState.RUNNING || finished++ < 50
+        }
+        val bytes = json.encodeToString(Saved.serializer(), Saved(retained)).encodeToByteArray()
+        val stream = file.startWrite()
+        try {
+            stream.write(bytes)
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
         }
     }
 }

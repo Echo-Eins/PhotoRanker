@@ -35,10 +35,94 @@ async function downloadList(photos, flat) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
-export async function exportSelectionDialog() {
-  const entries = exportSet.entries();
+export async function savedSelectionsDialog() {
+  const { sets } = await api.exportSets();
+  openDialog(`<h2>${t('Сохранённые выборки')}</h2>
+    <label class="field">${t('Название выборки')}<input name="name" maxlength="160"></label>
+    <button class="btn" value="save" ${exportSet.size ? '' : 'disabled'}>${t('Сохранить текущую выборку')}</button>
+    <label class="field">${t('Выборка на сервере')}<select name="saved">${sets.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('')}</select></label>
+    <div class="buttons"><button class="btn" value="cancel">${t('Отмена')}</button>
+    <button class="btn primary" value="load" ${sets.length ? '' : 'disabled'}>${t('Добавить в выборку')}</button></div>`, async (data, action) => {
+    if (action === 'save') {
+      const name = String(data.get('name') ?? '').trim();
+      if (!name) { toast(t('Введите название выборки'), 'warn'); return false; }
+      await api.saveExportSet(name, exportSet.byShoot());
+    } else {
+      const { photos } = await api.exportSet(data.get('saved'));
+      exportSet.add(Object.entries(photos).flatMap(([shoot, ids]) => ids.map((id) => ({ shoot, id }))));
+    }
+    return true;
+  });
+}
+
+const outcomes = () => ({ copied: t('Скопирован'), same: t('Уже был'), conflict: t('Конфликт имён'),
+  missing: t('Исходный файл отсутствует'), changed: t('Исходный файл изменился'), error: t('Ошибка копирования') });
+
+export async function exportHistoryDialog() {
+  const first = await api.exportHistory(0);
+  const form = openDialog(`<h2>${t('История экспорта')}</h2><label class="field">${t('Экспорт')}<select name="job"></select></label>
+    <button type="button" class="btn" data-older>${t('Предыдущие задания')}</button>
+    <button type="button" class="btn" data-retry hidden>${t('Повторить пропущенные')}</button>
+    <ul class="export-files" data-files></ul><button type="button" class="btn" data-more>${t('Показать ещё')}</button>
+    <div class="buttons"><button class="btn" value="cancel">${t('Закрыть')}</button></div>`, () => true);
+  let jobsShown = 0;
+  const retry = form.querySelector('[data-retry]');
+  const retryable = new Set();
+  let filesShown = 0;
+  let run = 0;
+  const more = form.querySelector('[data-more]');
+  const older = form.querySelector('[data-older]');
+  const select = form.elements.job;
+  const list = form.querySelector('[data-files]');
+  const addJobs = (page) => {
+    for (const j of page.jobs) {
+      select.add(new Option(`#${j.id} · ${new Date(j.created_at).toLocaleString(locale)}`, String(j.id)));
+      if (j.retryable) retryable.add(String(j.id));
+    }
+    jobsShown += page.jobs.length;
+    older.hidden = !page.more;
+  };
+  async function files(reset) {
+    const id = ++run;
+    retry.hidden = !retryable.has(select.value);
+    if (reset) { filesShown = 0; list.replaceChildren(); }
+    more.hidden = true;
+    if (!select.value) { list.textContent = t('История пуста'); return; }
+    const page = await api.exportFiles(select.value, filesShown);
+    if (id !== run) return;
+    const labels = outcomes();
+    for (const f of page.files) {
+      const li = document.createElement('li');
+      li.textContent = `${f.name} · ${labels[f.outcome] ?? t('В очереди')}`;
+      list.append(li);
+    }
+    filesShown += page.files.length;
+    more.hidden = !page.more;
+  }
+  addJobs(first);
+  older.onclick = async () => {
+    older.disabled = true;
+    try { addJobs(await api.exportHistory(jobsShown)); } catch (e) { reportError(e); }
+    finally { older.disabled = false; }
+  };
+  retry.onclick = async () => {
+    retry.disabled = true;
+    try {
+      const { job } = await api.retryExport(select.value);
+      await jobs.track(job);
+      toast(t('Копирование запущено'), 'info');
+    } catch (e) { reportError(e); }
+    finally { retry.disabled = false; }
+  };
+  select.onchange = () => files(true).catch(reportError);
+  more.onclick = () => files(false).catch(reportError);
+  await files(true);
+}
+
+export async function exportSelectionDialog(entries = exportSet.entries()) {
   if (!entries.length) { toast(t('Выборка пуста: щёлкните по кадрам в Атласе'), 'info'); return; }
-  const photos = exportSet.byShoot();
+  const photos = Object.create(null);
+  for (const { shoot, id } of entries) (photos[shoot] ??= []).push(id);
   const shootIds = Object.keys(photos).sort();
   const env = await api.env();
   const canCopy = env.capabilities.copy_export;

@@ -123,9 +123,15 @@ const SIZES = [[1440, 900], [1100, 800], [760, 900], [390, 844]];
 const SCREENS = [
   { name: 'library', go: '#/', ready: "document.querySelector('#view a[href*=\"#/s/\"]')" },
   { name: 'shoot', go: `#/s/${shoot}`, ready: "document.querySelector('#view .grid, #view [data-photo], #view .tile')" },
-  // экспорт — отбор в Атласе: кнопка «Экспорт» съёмки открывает её карту в режиме отбора
+  { name: 'review', go: `#/s/${shoot}/review/`, ready: "document.querySelector('.review-pane .canvas')" },
+  { name: 'summary', go: `#/s/${shoot}`, ready: "document.querySelector('.recap-btn')",
+    then: "document.querySelector('.recap-btn').click()", after: "document.querySelector('dialog[open] .summary-stats')" },
+  // Выбор источника экспорта, сбор на карте, подтверждение копирования.
   { name: 'export', heavy: true, go: `#/s/${shoot}`, ready: "[...document.querySelectorAll('#toolbar button, #view button')].some((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))",
-    then: "[...document.querySelectorAll('#toolbar button, #view button')].find((b) => b.querySelector('svg') && /Экспорт|Export/.test(b.textContent))?.click()",
+    then: "document.querySelector('.shoot-actions .primary').click()",
+    after: "document.querySelector('[data-source=atlas]')" },
+  { name: 'export-map', heavy: true, go: `#/atlas?scope=shoot%3A${shoot}&export=1`, ready: "document.querySelector('.export-panel')",
+    then: "document.querySelector('.export-quick [data-add=all]:not([disabled])')?.click()",
     after: "window.__atlas && window.__atlas.layout() && document.querySelector('.export-panel') && (document.querySelector('.export-thumb') || (document.querySelector('.export-quick [data-add=all]:not([disabled])')?.click(), false))" },
   { name: 'export-dialog', heavy: true, go: '#/atlas?scope=library&export=1', ready: "window.__atlas && window.__atlas.layout() && document.querySelector('.export-thumb')",
     then: "document.querySelector('[data-export-go]').click()",

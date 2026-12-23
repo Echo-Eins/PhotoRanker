@@ -1,3 +1,4 @@
+import { presentationControls, setPresentation } from './presentation.js';
 import { icon } from './icons.js';
 import { LANGS, lang, setLang, t } from './i18n.js';
 import { openDialog, prefs } from './shell.js';
@@ -23,17 +24,19 @@ export function applyAdvice() {
 export const adviceOn = () => prefs.get('advice') !== false;
 
 export function setScreen(name) {
+  if (document.body.classList.contains('immersive')) setPresentation(false);
   document.body.dataset.screen = name;
   document.querySelectorAll('.rail-link').forEach((a) => {
-    const on = a.dataset.screen === name || (a.dataset.screen === 'library' && ['shoot', 'photo', 'compare'].includes(name));
+    const on = a.dataset.screen === name || (a.dataset.screen === 'library' && ['shoot', 'photo', 'compare', 'review'].includes(name));
     if (on) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
 }
 
-export function rememberView(shoot, path = null) {
+export function rememberView(shoot, path = null, review = false) {
   const previous = prefs.get('recentViews') ?? [];
   const recent = previous.filter((x) => x.id !== shoot.id);
-  recent.unshift({ id: shoot.id, name: shoot.name, path: path ?? previous.find((x) => x.id === shoot.id)?.path ?? null, time: Date.now() });
+  const last = previous.find(x => x.id === shoot.id);
+  recent.unshift({ id: shoot.id, name: shoot.name, path: path ?? last?.path ?? null, review: path ? review : !!last?.review, time: Date.now() });
   prefs.set('recentViews', recent.slice(0, 20));
 }
 
@@ -60,10 +63,8 @@ export function installWorkbench() {
   document.querySelector('#rail-toggle').onclick = () => {
     prefs.set('railExpanded', !prefs.get('railExpanded')); applyPreferences();
   };
-  document.querySelector('#focus-mode').onclick = () => {
-    const on = document.body.classList.toggle('focus-mode');
-    document.querySelector('#focus-mode').setAttribute('aria-pressed', String(on));
-  };
+  presentationControls();
+  document.querySelector('#focus-mode').onclick = () => setPresentation(!document.body.classList.contains('focus-mode'));
   document.querySelector('#appearance-button').onclick = () => {
     const form = openDialog(`<div class="dialog-eyebrow">${t('РАБОЧЕЕ ПРОСТРАНСТВО')}</div><h2>${t('Настроить под себя')}</h2>
       <p class="muted">${t('Параметры сохраняются на этом устройстве.')}</p>
@@ -71,16 +72,23 @@ export function installWorkbench() {
       <label class="field"><span>${LANG_LABEL}</span><select name="lang">${LANGS.map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></label>
       <label class="field"><span>${t('Движение')}</span><select name="motion"><option value="system">${t('Как в системе')}</option><option value="full">${t('Плавные переходы')}</option><option value="reduce">${t('Минимум анимации')}</option></select></label>
       <label class="radio"><input type="checkbox" name="advance">${t('После решения переходить к следующему кадру')}</label>
+      <label class="radio"><input type="checkbox" name="confirmSeries">${t('Подтверждать отклонение остальных кадров серии')}</label>
+      <label class="radio"><input type="checkbox" name="personal">${t('По сериям: учитывать мой выбор среди равноценных кадров')}</label>
+      <p class="note">${t('После трёх серий с оставленными и отклонёнными кадрами порядок кандидатов учитывает ваш выбор в этой съёмке.')}</p>
       <div class="buttons"><button class="btn" value="cancel">${t('Отмена')}</button><button class="btn primary" value="save">${t('Сохранить')}</button></div>`, (data) => {
       prefs.set('density', data.get('density')); prefs.set('motion', data.get('motion'));
       prefs.set('advance', Boolean(data.get('advance'))); applyPreferences();
       window.dispatchEvent(new CustomEvent('appearancechange'));
+      prefs.set('acceptWithoutPrompt', !data.has('confirmSeries'));
+      prefs.set('personalReview', data.has('personal'));
       setLang(String(data.get('lang'))); // другой язык — перезагрузка страницы
       return true;
     });
     form.elements.density.value = prefs.get('density') ?? 'comfortable';
     form.elements.lang.value = lang;
     form.elements.motion.value = prefs.get('motion') ?? 'system';
+    form.elements.confirmSeries.checked = !prefs.get('acceptWithoutPrompt');
+    form.elements.personal.checked = Boolean(prefs.get('personalReview'));
     form.elements.advance.checked = prefs.get('advance');
   };
 }

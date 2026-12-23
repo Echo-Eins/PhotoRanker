@@ -256,6 +256,24 @@ def test_removed_photos_and_groups(env: Env) -> None:
     assert diff["summary"]["photos"] == 3
 
 
+@pytest.mark.parametrize("keep_copy", [False, True])
+def test_replacement_delta_matches_full_manifest(env: Env, keep_copy: bool) -> None:
+    root = env.root / "shoot"
+    original = root / "b/4.jpg"
+    if keep_copy:
+        (root / "kept.jpg").write_bytes(original.read_bytes())
+        ingest_directory(env.services.db.catalog(), root, "Съёмка")
+    before = env.manifest()
+    original.write_bytes((root / "a/1.jpg").read_bytes())
+    ingest_directory(env.services.db.catalog(), root, "Съёмка")
+    delta = env.manifest(since=before["revision"])
+    merged = {p["photo_id"]: p for p in before["photos"]}
+    for pid in delta["removed"]["photos"]:
+        del merged[pid]
+    merged.update((p["photo_id"], p) for p in delta["photos"])
+    assert merged == {p["photo_id"]: p for p in env.manifest()["photos"]}
+
+
 def test_csv_gzip_etag_and_schema_route(env: Env) -> None:
     url = f"/api/v1/shoots/{env.shoot}/manifest"
     r = env.client.get(url, params={"format": "csv"})

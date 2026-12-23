@@ -73,6 +73,8 @@ try {
   await waitFor(`[...document.querySelectorAll('#toolbar .btn')].some((b) => b.textContent === 'Экспорт')`, 30000);
   await evaluate(`localStorage.removeItem('photoranker.export.v1')`);
   await evaluate(`[...document.querySelectorAll('#toolbar .btn')].find((b) => b.textContent === 'Экспорт').click()`);
+  await waitFor("document.querySelector('[data-source=atlas]')");
+  await evaluate("document.querySelector('[data-source=atlas]').click()");
   await waitFor(`location.hash.includes('export=1') && window.__atlas && window.__atlas.layout() && document.querySelector('.export-panel')`, 90000);
   out.entry = await evaluate(`({
     scope: decodeURIComponent(location.hash).includes('scope=shoot:'),
@@ -170,6 +172,26 @@ try {
   await evaluate(`document.querySelector('dialog[open] [value=copy]').click()`);
   await waitFor(`[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes('Экспорт в'))`, 30000);
   out.toast = await evaluate(`[...document.querySelectorAll('.toast')].map((t) => t.textContent).find((t) => t.includes('Экспорт в'))`);
+  // Серверная выборка открывается с пустым локальным отбором.
+  await evaluate("document.querySelector('[data-sets]').click()");
+  await waitFor("document.querySelector('dialog[open] [name=name]')");
+  await evaluate("document.querySelector('dialog [name=name]').value = 'QA'; document.querySelector('dialog [value=save]').click()");
+  await waitFor("!document.querySelector('dialog[open]')");
+  await evaluate("document.querySelector('[data-export-clear]').click(); document.querySelector('[data-sets]').click()");
+  await waitFor("document.querySelector('dialog[open] [name=saved] option')");
+  await evaluate("document.querySelector('dialog [value=load]').click()");
+  await waitFor(`!document.querySelector('dialog[open]') && ${count} > 0`);
+  await evaluate("document.querySelector('[data-history]').click()");
+  await waitFor("document.querySelector('dialog[open] [data-files] li')");
+  await evaluate("document.querySelector('dialog [value=cancel]').click()");
+  await evaluate(`location.hash = '#/s/' + JSON.parse(localStorage.getItem('photoranker.export.v1'))[0].s`);
+  await waitFor("document.querySelector('.selection-bar')");
+  await evaluate("document.querySelector('[aria-selected]').click()");
+  await waitFor("document.querySelector('.selection-bar:not([hidden])')");
+  await evaluate("document.querySelector('.shoot-actions .primary').click()");
+  await waitFor("document.querySelector('[data-source=selection]:enabled')");
+  await evaluate("document.querySelector('[data-source=selection]').click()");
+  await waitFor("document.querySelector('dialog[open] [data-names] li')");
 } catch (e) {
   out.failure = String(e.stack ?? e);
 }

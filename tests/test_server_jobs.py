@@ -139,6 +139,57 @@ def test_stopped_server_resumes_the_job(db: Database) -> None:
     assert sorted(done) == list(range(100)) and len(done) == 100
 
 
+def test_export_resumes_original_plan_after_shutdown(
+    db: Database, tmp_path: Path, photo_factory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from photoranker.domain.decisions import Choice, Decision
+    from photoranker.ingest import ingest_directory
+    from photoranker.pipeline.defaults import default_pipeline
+    from photoranker.server.tasks import export
+    from photoranker.web import library as lib
+
+    for name in ("coffee", "astronaut"):
+        photo_factory(name + ".jpg", name)
+    catalog = db.catalog()
+    shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
+    ids = [loc.photo for loc in catalog.locations(shoot.id)]
+    catalog.set_decisions(shoot.id, [(pid, Decision(Choice.KEEP)) for pid in ids])
+    library = lib.Library(db.path, default_pipeline())
+    job = jobs.submit(catalog, JobKind.EXPORT, shoot.id, {"dest": str(tmp_path / "out")})
+    copied = threading.Event()
+    release = threading.Event()
+    original = lib.copy_verified
+
+    def gated(*args: Any) -> Any:
+        result = original(*args)
+        copied.set()
+        assert release.wait(10)
+        return result
+
+    runner = JobRunner(db, {JobKind.EXPORT: export(library)})
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(lib, "copy_verified", gated)
+            runner.start()
+            assert copied.wait(10)
+            stop = threading.Thread(target=runner.stop)
+            stop.start()
+            wait_for(lambda: runner._current is not None and runner._current.cancel_event.is_set())
+            release.set()
+            stop.join(10)
+        assert state(db, job.id) is JobState.RUNNING
+        catalog.set_decisions(shoot.id, [(pid, Decision()) for pid in ids])
+        runner = JobRunner(db, {JobKind.EXPORT: export(library)}).start()
+        wait_for(lambda: state(db, job.id) is JobState.DONE)
+        result = jobs.get(catalog, job.id)
+        assert result and result.result and result.result["copied"] == 2
+        assert len(list((tmp_path / "out").glob("*.jpg"))) == 2
+    finally:
+        release.set()
+        runner.stop()
+        library.close()
+
+
 def test_cancel_requested_before_a_crash_stays_cancelled(db: Database) -> None:
     c = db.catalog()
     job = jobs.submit(c, JobKind.ANALYZE, None)

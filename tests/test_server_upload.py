@@ -645,6 +645,23 @@ def test_network_sees_no_server_paths(tmp_path: Path) -> None:
         ).json()
         assert photos["shoot"]["root"] is None
         pid = photos["photos"][0]["id"]
+        saved = client.post(
+            "/api/v1/export/sets", headers=H, json={"name": "Album", "photos": {shoot.id: [pid]}}
+        )
+        saved.raise_for_status()
+        entry = saved.json()
+        assert entry in client.get(f"{NETWORK_URL}/api/v1/export/sets", headers=auth).json()["sets"]
+        shared = client.get(f"{NETWORK_URL}/api/v1/export/sets/{entry['id']}", headers=auth)
+        assert shared.json()["photos"] == {shoot.id: [pid]}
+        remote_shoot = f"{NETWORK_URL}/api/v1/shoots/{shoot.id}"
+        assert client.get(f"{remote_shoot}/unavailable", headers=auth).status_code == 403
+        assert (
+            client.post(
+                f"{remote_shoot}/relocate", headers=auth, json={"path": str(folder)}
+            ).status_code
+            == 403
+        )
+        assert client.post(f"{NETWORK_URL}/api/v1/jobs/1/retry", headers=auth).status_code == 403
         client.put(
             f"{NETWORK_URL}/api/v1/shoots/{shoot.id}/decisions",
             json={"items": [{"photo_id": pid, "choice": "keep"}]},

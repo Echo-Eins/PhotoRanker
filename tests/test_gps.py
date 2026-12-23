@@ -11,7 +11,7 @@ from PIL import Image
 from photoranker.domain.photo import GeoPoint
 from photoranker.imaging.exif import HEADER_VERSION, gps_point, read_header
 from photoranker.ingest import ingest_directory
-from photoranker.storage.catalog import Catalog
+from photoranker.storage.catalog import _MIGRATIONS, Catalog
 from tests.conftest import real_rgb, write_jpeg
 
 
@@ -59,19 +59,20 @@ def test_old_catalog_gets_gps_on_reingest_without_rehashing(
     with_gps(tmp_path / "shoot" / "a.jpg", 55.7963, 49.1088)
     write_jpeg(tmp_path / "shoot" / "b.jpg", real_rgb("astronaut"), taken=datetime(2026, 10, 7, 12))
     path = tmp_path / "lib.db"
-    with Catalog(path) as catalog:
+    seed = tmp_path / "imported.db"
+    with Catalog(seed) as catalog:
         shoot, _ = ingest_directory(catalog, tmp_path / "shoot", "s")
-    # как будто прочитано до Ф2: версия 0, в данных съёмки нет gps; схема 6 — без того, что
-    # добавили миграции после неё (10: artifacts.device, stage_costs; 11: feedback;
-    # 12: vlm_choices)
+    # Создать настоящую схему 6 и перенести в неё кадры тестовой съёмки.
     with sqlite3.connect(path) as conn:
+        for script in _MIGRATIONS[:6]:
+            conn.executescript(script)
+        conn.execute("ATTACH DATABASE ? AS seed", (str(seed),))
+        for table in ("shoots", "photos", "photo_locations"):
+            columns = ", ".join(r[1] for r in conn.execute(f"PRAGMA main.table_info({table})"))
+            conn.execute(f"INSERT INTO main.{table} ({columns}) SELECT {columns} FROM seed.{table}")
         conn.execute(
             "UPDATE photos SET header_version = 0, capture = json_remove(capture, '$.gps')"
         )
-        conn.execute("ALTER TABLE artifacts DROP COLUMN device")
-        conn.execute("DROP TABLE stage_costs")
-        conn.execute("DROP TABLE feedback")
-        conn.execute("DROP TABLE vlm_choices")
         conn.execute("PRAGMA user_version = 6")
     hashed: list[Path] = []
     real = ingest.content_id

@@ -1,4 +1,7 @@
 // Маршрутизатор интерфейса отбора: какой экран показать по адресу.
+import { SeriesReview } from './review.js';
+import { trackEditing } from './selection.js';
+import { connectPhoto, photoOrigin, stopFlight } from './motion.js';
 import { renderAtlas } from './atlas/atlas.js';
 import { inApp, installDesktop, renderImport, renderLayout } from './desktop.js';
 import { ViewLifetime } from './lifetime.js';
@@ -32,6 +35,7 @@ export function parseRoute(hash) {
   if (parts[0] === 'layout' && parts[1]) return { name: 'layout', shoot: decodeURIComponent(parts[1]) };
   if (parts[0] !== 's' || !parts[1]) return { name: 'library' };
   const shoot = decodeURIComponent(parts[1]);
+  if (parts[2] === 'review') return { name: 'review', shoot, path: decodeURIComponent(parts[3] ?? '') };
   if (parts[2] === 'p' && parts[3]) return { name: 'photo', shoot, path: decodeURIComponent(parts[3]) };
   if (parts[2] === 'c' && parts.length > 3) return { name: 'compare', shoot, paths: parts.slice(3).map(decodeURIComponent) };
   return { name: 'shoot', shoot };
@@ -42,6 +46,7 @@ let lifetime = null;
 
 async function route() {
   const token = ++routing;
+  const source = photoOrigin();
   lifetime?.dispose();
   // окно прежнего экрана (импорт, экспорт…) с переходом не остаётся висеть над новым
   const dialog = $('#dialog');
@@ -87,14 +92,17 @@ async function route() {
       }
       const state = await loadShoot(r.shoot);
       if (token !== routing) return;
+      trackEditing(state.id, scope.signal);
       rememberView(state.shoot, r.name === 'photo' ? state.resolve(r.path) : null);
       // кадр — по пути или по photo_id (ссылки ui_path манифеста)
       if (r.name !== 'photo') atlasReturn.hash = null; // вернуться в Атлас — только из кадра
-      if (r.name === 'shoot') {
+      if (r.name === 'review') {
+        rendered = new SeriesReview(view, state, r.path);
+      } else if (r.name === 'shoot') {
         rendered = new ShootView(view, state);
         if (inApp) {
           const b = Object.assign(document.createElement('a'), { className: 'btn', href: `#/layout/${encodeURIComponent(r.shoot)}`, textContent: t('Разложить на диск') });
-          $('#toolbar').append(b);
+          $('#toolbar .shoot-tools').append(b);
         }
       }
       else if (r.name === 'photo') {
@@ -105,6 +113,7 @@ async function route() {
       }
       else rendered = new CompareView(view, state, r.paths.map((p) => state.resolve(p)));
     }
+    if (r.name === 'photo' || r.name === 'shoot') connectPhoto(source, rendered?.path ?? rendered?.st?.focus);
     scope.own(() => rendered?.destroy?.());
     if (token === routing) active = rendered;
   } catch (e) {
@@ -115,7 +124,10 @@ async function route() {
 }
 
 window.addEventListener('hashchange', route);
+window.addEventListener('pointerdown', stopFlight, { passive: true });
+window.addEventListener('wheel', stopFlight, { passive: true });
 window.addEventListener('keydown', (e) => {
+  stopFlight();
   if (e.defaultPrevented) return;
   if (e.target.closest?.('input, select, textarea, dialog[open]')) return;
   if (['Enter', ' '].includes(e.key) && e.target.closest?.('button, a, summary')) return;

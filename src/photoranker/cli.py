@@ -868,6 +868,7 @@ def cmd_fetch_geo(args: argparse.Namespace) -> int:
 
 def cmd_backup(args: argparse.Namespace) -> int:
     """Онлайн-копия каталога (решения, разметка, устройства) — и при работающем сервере."""
+    import sqlite3
     from datetime import datetime
 
     from photoranker.storage.catalog import SCHEMA_VERSION
@@ -877,10 +878,35 @@ def cmd_backup(args: argparse.Namespace) -> int:
         print(f"нет каталога {data.catalog}", file=sys.stderr)
         return 1
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    if args.with_originals:
+        from photoranker.server.backup import portable_backup
+
+        target = args.to or data.backups / f"library-{stamp}"
+        try:
+            portable_backup(data, target)
+        except (OSError, ValueError, sqlite3.Error) as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(f"копия библиотеки: {target}")
+        return 0
     target = args.to or data.backups / f"catalog-v{SCHEMA_VERSION}-{stamp}.db"
     with Catalog(data.catalog, backup_dir=data.backups) as catalog:
         catalog.backup(target)
     print(f"копия каталога: {target}")
+    return 0
+
+
+def cmd_restore_backup(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from photoranker.server.backup import restore_backup
+
+    try:
+        restore_backup(args.source, args.to)
+    except (OSError, ValueError, KeyError, sqlite3.Error) as e:
+        print(e, file=sys.stderr)
+        return 1
+    print(f"библиотека восстановлена: {args.to}")
     return 0
 
 
@@ -1083,6 +1109,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--to", type=Path, help="файл копии (по умолчанию — в backups/ каталога данных)")
     p.set_defaults(func=cmd_backup)
+    p.add_argument(
+        "--with-originals",
+        action="store_true",
+        help="переносимая папка с каталогом и загруженными оригиналами",
+    )
+
+    p = sub.add_parser("restore-backup", help="восстановить переносимую копию в новую папку")
+    p.add_argument("source", type=Path)
+    p.add_argument("--to", type=Path, required=True)
+    p.set_defaults(func=cmd_restore_backup)
 
     p = sub.add_parser("app-update", help="обновления приложения на ПК, которые раздаёт сервер")
     p.add_argument("action", choices=["publish"])

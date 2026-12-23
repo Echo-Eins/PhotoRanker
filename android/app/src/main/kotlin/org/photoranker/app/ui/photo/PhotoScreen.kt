@@ -108,7 +108,7 @@ fun PhotoScreen(serverId: String, shootId: String, photoId: String, filter: Stri
     val pager = rememberPagerState(initialPage = start) { photos.size }
     val api = remember(server) { graph.api(server) }
     val loader = remember(server) { graph.imageLoader(server) }
-    var showRegions by rememberSaveable { mutableStateOf(true) }
+    var showRegions by rememberSaveable { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
     val dev by graph.dev.on.collectAsState()
     var trace by rememberSaveable { mutableStateOf(false) }
